@@ -1,0 +1,15 @@
+{
+  "comment": "Packages hyclone-rootfs installs into the prefix. 'include' is the base set (enough for bash and the command-line tools, like upstream's build_hprefix.sh list, without firmware). 'exclude' lists packages that only make sense with a real kernel or hardware; selecting one is an error.",
+  "include": [
+    "haiku", "haiku_datatranslators", "airos_release",
+    "bash", "bzip2", "ca_root_certificates", "coreutils", "expat", "fontconfig",
+    "freetype", "gawk", "gcc_syslibs", "gettext_libintl", "graphite2", "gzip",
+    "harfbuzz", "icu74", "libedit", "libiconv", "libpng16", "libxml2", "ncurses6",
+    "noto", "noto_sans_cjk_jp", "openssl3", "readline", "tar", "unzip", "zlib", "zstd"
+  ],
+  "exclude": [
+    "*_drm", "*_firmwares", "nvidia_rm*", "haiku_loader", "amdxdna",
+    "userland_fs", "smbfs", "wpa_supplicant",
+    "linuxvm", "docker_*", "dockerdesktop", "containerd", "snap"
+  ]
+}

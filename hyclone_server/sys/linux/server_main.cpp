@@ -161,8 +161,12 @@ int server_main(int argc, char **argv)
     }
 
     close(pipefd[1]);
+    // Returns at EOF once the child has called execv (the pipe is CLOEXEC).
     // Should be safe as we blocked SIGPIPE.
-    read(pipefd[0], &pid, sizeof(pid));
+    if (read(pipefd[0], &pid, sizeof(pid)) < 0)
+    {
+        perror("read");
+    }
 
 
     std::vector<pollfd> pollfds;
@@ -243,7 +247,10 @@ int server_main(int argc, char **argv)
                             dispatchBuffer[3], dispatchBuffer[4], dispatchBuffer[5],
                             dispatchBuffer[6]);
 
-                    write(dispatchFd, &returnValue, sizeof(returnValue));
+                    if (write(dispatchFd, &returnValue, sizeof(returnValue)) != sizeof(returnValue))
+                    {
+                        // The client is gone; the poll loop closes the connection.
+                    }
                 };
 
                 server_worker_run(dispatch, fd, std::move(buffer));

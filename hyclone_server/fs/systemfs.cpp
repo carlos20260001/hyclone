@@ -16,7 +16,9 @@ SystemfsDevice::SystemfsDevice(const std::filesystem::path& root,
     _info.free_blocks = 0;
     _info.total_nodes = 0;
     _info.free_nodes = 0;
-    strncpy(_info.volume_name, root.filename().c_str(), sizeof(_info.volume_name));
+    // Names of 256 bytes or more would leave volume_name without a NUL.
+    strncpy(_info.volume_name, root.filename().c_str(), sizeof(_info.volume_name) - 1);
+    _info.volume_name[sizeof(_info.volume_name) - 1] = '\0';
     strncpy(_info.fsh_name, "systemfs", sizeof(_info.fsh_name));
 
     server_fill_fs_info(hostRoot, &_info);

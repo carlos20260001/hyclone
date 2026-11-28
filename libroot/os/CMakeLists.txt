@@ -1,5 +1,8 @@
 project(libroot_os)
 
+# Guest objects come from the verified export (root CMakeLists.txt).
+hyclone_objects_dir(HYCLONE_OBJ_DIR)
+
 include_directories(${CMAKE_SOURCE_DIR}/shared_headers)
 include_directories(${CMAKE_SOURCE_DIR}/shared_headers/${HYCLONE_ARCH})
 
@@ -22,57 +25,57 @@ set(root_os_arch_objects)
 if(HYCLONE_ARCH STREQUAL "x86_64")
     set(root_os_arch_objects
         # Architecture-specific stuff
-        ${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/byteorder.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/get_stack_frame.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/system_info.o
-        #${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/system_time.o
-        #${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/thread.o
-        #${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/time.o
-        #${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/tls.o
+        ${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/byteorder.o
+        ${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/get_stack_frame.o
+        ${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/system_info.o
+        #${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/system_time.o
+        #${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/thread.o
+        #${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/time.o
+        #${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/tls.o
 
         # sources from generic
-		${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/generic_atomic.o
-		${CMAKE_CURRENT_SOURCE_DIR}/arch/${HYCLONE_ARCH}/generic_stack_trace.o)
+		${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/generic_atomic.o
+		${HYCLONE_OBJ_DIR}/arch/${HYCLONE_ARCH}/generic_stack_trace.o)
 endif()
 
 set_property(TARGET root_os_objects PROPERTY
     IMPORTED_OBJECTS
-        ${CMAKE_CURRENT_SOURCE_DIR}/Architecture.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/area.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/atomic.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/debug.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/driver_settings.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/extended_system_info.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/find_directory.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/find_paths.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/fs_attr.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/fs_index.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/fs_info.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/fs_query.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/fs_volume.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/image.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/launch.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/memory.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/parsedate.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/port.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/scheduler.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/sem.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/stack_protector.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/system_info.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/system_revision.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/team.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/thread.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/time.o
+        ${HYCLONE_OBJ_DIR}/Architecture.o
+        ${HYCLONE_OBJ_DIR}/area.o
+        ${HYCLONE_OBJ_DIR}/atomic.o
+        ${HYCLONE_OBJ_DIR}/debug.o
+        ${HYCLONE_OBJ_DIR}/driver_settings.o
+        ${HYCLONE_OBJ_DIR}/extended_system_info.o
+        ${HYCLONE_OBJ_DIR}/find_directory.o
+        ${HYCLONE_OBJ_DIR}/find_paths.o
+        ${HYCLONE_OBJ_DIR}/fs_attr.o
+        ${HYCLONE_OBJ_DIR}/fs_index.o
+        ${HYCLONE_OBJ_DIR}/fs_info.o
+        ${HYCLONE_OBJ_DIR}/fs_query.o
+        ${HYCLONE_OBJ_DIR}/fs_volume.o
+        ${HYCLONE_OBJ_DIR}/image.o
+        ${HYCLONE_OBJ_DIR}/launch.o
+        ${HYCLONE_OBJ_DIR}/memory.o
+        ${HYCLONE_OBJ_DIR}/parsedate.o
+        ${HYCLONE_OBJ_DIR}/port.o
+        ${HYCLONE_OBJ_DIR}/scheduler.o
+        ${HYCLONE_OBJ_DIR}/sem.o
+        ${HYCLONE_OBJ_DIR}/stack_protector.o
+        ${HYCLONE_OBJ_DIR}/system_info.o
+        ${HYCLONE_OBJ_DIR}/system_revision.o
+        ${HYCLONE_OBJ_DIR}/team.o
+        ${HYCLONE_OBJ_DIR}/thread.o
+        ${HYCLONE_OBJ_DIR}/time.o
         # Do NOT add this one.
         # syscalls.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/wait_for_objects.o
+        ${HYCLONE_OBJ_DIR}/wait_for_objects.o
 
-        ${CMAKE_CURRENT_SOURCE_DIR}/init_once.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/mutex.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/recursive_lock.o
-        ${CMAKE_CURRENT_SOURCE_DIR}/rw_lock.o
+        ${HYCLONE_OBJ_DIR}/init_once.o
+        ${HYCLONE_OBJ_DIR}/mutex.o
+        ${HYCLONE_OBJ_DIR}/recursive_lock.o
+        ${HYCLONE_OBJ_DIR}/rw_lock.o
 
-        ${CMAKE_CURRENT_SOURCE_DIR}/KMessage.o
+        ${HYCLONE_OBJ_DIR}/KMessage.o
 
         ${root_os_arch_objects}
         )

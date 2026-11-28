@@ -11,81 +11,54 @@ Currently, HyClone only supports x86_64.
 
 ## Build instructions
 
-### Building Haiku objects
+This fork builds hermetically from pinned inputs, listed in
+`tools/airos-objects/pins.env`: the system tree the guest objects come from, the
+toolchain (buildtools) commit, and the release manifest the prefix is filled
+from. Nothing is fetched or built behind your back, and nothing is written into
+the source tree.
 
-HyClone uses precompiled objects from a Haiku build. Therefore, the first step is to fetch a copy of Haiku sources and build it.
+### 1. Building the guest objects
 
-On an Ubuntu machine:
-
-```
-sudo apt install -y git nasm bc autoconf automake texinfo flex bison gawk build-essential unzip wget zip less zlib1g-dev libzstd-dev xorriso libtool python3
-
-cd hyclone
-./copy_objects.sh
-```
-
-`copy_objects.sh` fetches a copy of the Haiku official source code, builds the neccessary targets, and copies the required precompiled object files to the HyClone source tree.
-
-By default, `copy_objects.sh` stores the cloned source code (`haiku` for the OS, `buildtools` for the Haiku cross-compilers) at HyClone's parent directory, for example:
-```
-CodingProjects
-|
-|--- hyclone
-    |
-    |--- copy_objects.sh
-|--- haiku
-|--- buildtools
-```
-
-If you want to change the Haiku source and Build tools source locations, or if you are a Haiku developer wishing to use your existing Haiku work environment, you can set these
-environment variables to change where `copy_objects.sh` looks for objects:
-
-- `HAIKU_ARCH`: The Haiku build architecture. Only the default value, `x86_64` is currently supported.
-- `HAIKU_BUILD_ENVIRONMENT_ROOT`: The root folder of the Haiku build environment. By default, it is the parent directory of the HyClone source.
-- `HAIKU_BUILD_SOURCE_DIRECTORY`: The folder where Haiku's source code should be stored. Defaults to `$HAIKU_BUILD_ENVIRONMENT_ROOT/haiku`.
-- `HAIKU_BUILD_TOOLS_DIRECTORY`: The folder where the source code for Haiku's build tools should be stored. Defaults to `$HAIKU_BUILD_ENVIRONMENT_ROOT/buildtools`.
-- `HAIKU_BUILD_OUTPUT_ROOT`: The folder where Haiku's build output should be stored. Defaults to `$HAIKU_BUILD_SOURCE_DIRECTORY/generated.$HAIKU_ARCH`.
-
-### Building HyClone
-
-Building HyClone requires a modern C++ compiler that supports C++20 library features. For GCC, the minimum version required is **GCC 11**.
-
-If you're building on older Linux distros, you might have to update your compiler. For Ubuntu 20.04, follow these steps:
+HyClone links against precompiled objects from a system build (libroot,
+runtime_loader, the syscall table). Build them once, in the container from
+`tools/airos-objects/Containerfile`:
 
 ```
-sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-sudo apt install -y gcc-11 g++-11
-# Overrides the default compiler version
-sudo update-alternatives \
-    --install /usr/bin/gcc gcc /usr/bin/gcc-11 100 \
-    --slave /usr/bin/g++ g++ /usr/bin/g++-11
+podman build -t hyclone-objects-env -f tools/airos-objects/Containerfile tools/airos-objects
+. tools/airos-objects/pins.env
+git clone $SOURCE_REPO system && git -C system checkout --detach $SOURCE_COMMIT
+git clone $BUILDTOOLS_REPO buildtools && git -C buildtools checkout --detach $BUILDTOOLS_COMMIT
+podman run --rm --userns=keep-id -v $PWD:$PWD -w $PWD hyclone-objects-env \
+    $PWD/tools/airos-objects/build-objects.sh system buildtools generated.x86_64 objects
 ```
 
-HyClone also requires a modern version of CMake (CMake 3.24). On older Linux distros, you'll have to install the latest CMake from Kitware
-by following [this guide](https://apt.kitware.com/).
+This builds the cross-toolchain (about an hour), then the needed objects, and
+exports them into `objects/` with a `MANIFEST` that records both commits and the
+sha256 of every file.
 
-Once a compatible compiler and CMake is set up, you can build HyClone using these commands:
+### 2. Building HyClone
+
+Building HyClone requires a C++20 compiler (GCC 11 or newer) and CMake 3.24 or
+newer.
 
 ```
-cd hyclone
-sudo apt install -y cmake libgmp-dev libmpfr-dev zlib1g-dev libzstd-dev
-mkdir build; cd build
-cmake ..
-# For test builds, do this to install everything to the build directory:
-# cmake .. -DCMAKE_INSTALL_PREFIX=.
-sudo make install
-cd ..
+sudo apt install -y cmake ninja-build libgmp-dev libmpfr-dev zlib1g-dev libzstd-dev
+. tools/airos-objects/pins.env
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DHYCLONE_HAIKU_OBJECTS=$PWD/objects -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT
+ninja -C build
 ```
 
-The HyClone source directory must be placed in the same directory as Haiku, so that it could detect and copy the required object files.
+CMake checks every object against the export's `MANIFEST` and refuses a changed,
+missing or extra file, or an export built from another commit.
 
-`make install` no longer gives `hyclone_server` file capabilities (`setcap`): those
+To build only the host side (`hyclone_server`, `libhpkg` and the tests), which
+needs no guest objects, configure with `-DHYCLONE_BUILD_GUEST=OFF`, then run the
+tests with `TMPDIR=/tmp ctest --test-dir build`.
+
+Installing no longer gives `hyclone_server` file capabilities (`setcap`): those
 applied to every user on the machine and made a local root escalation possible.
 The server runs as an ordinary process of the user who starts it.
-
-To build only the host side (`hyclone_server`, `libhpkg` and the security tests),
-which needs no Haiku tree, configure with `-DHYCLONE_BUILD_GUEST=OFF` and run
-`ctest`.
 
 ### Runtime directory
 
@@ -99,30 +72,24 @@ connections only from processes of its own user, identified by the kernel
 
 ### Running HyClone
 
-In order to get Haiku apps running (`bash`, `gcc`,...), we need a Haiku installation with basic system directories, libraries, and configuration files.
-
-To build this environment, HyClone comes with a `build_hprefix.sh` script.
-The script assumes that a copy of Haiku source code is available at `$HAIKU_BUILD_SOURCE_DIRECTORY`
+Applications need a prefix with the system packages. `tools/hyclone-rootfs`
+fills it from the pinned release manifest. It checks the manifest's own sha256
+before reading it, downloads over HTTPS only, and checks every package's size
+and sha256 before moving it into place:
 
 ```
-# Set this to the path where you want to store your Haiku root.
+. tools/airos-objects/pins.env
 export HPREFIX=~/.hprefix
-# If you have altered the CMAKE_INSTALL_PREFIX option in the configure step, do this.
-# If you set -DCMAKE_INSTALL_PREFIX=., HyClone should be installed in the build directory.
-# export HYCLONE_INSTALL_PREFIX=build
-# Assuming you're at the root of the HyClone source tree
-./build_hprefix.sh
+python3 -I tools/hyclone-rootfs install --prefix "$HPREFIX" \
+    --manifest $MANIFEST --manifest-sha256 $(cut -d' ' -f1 $MANIFEST.sha256) \
+    --select tools/rootfs-select.json
 ```
 
-`build_hprefix.sh` installs just enough packages to start a `bash` shell. To install other packages, use the `-A` option, or the `-S` option if
-the packages belong to the system repository.
-
-```
-# Strings are comma-separated.
-./build_hprefix.sh \
-    -A="gcc,binutils,gmp,mpc,mpfr,zlib" \
-    -S="haiku_devel"
-```
+`tools/rootfs-select.json` lists the base set: enough for `bash` and the
+command-line tools. It also lists packages that only make sense with a real
+kernel or hardware (drivers, firmware); selecting one of those is an error. Use
+`list` instead of `install` to see what would be installed. `--local NAME=PATH`
+installs a locally built package instead of the manifest's.
 
 Now, assuming that you're at `$CMAKE_INSTALL_PREFIX`, run:
 

@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+# Fills a HyClone prefix with system packages from a pinned release manifest.
+#
+# Replaces build_hprefix.sh, which asked a package depot for the latest
+# version of each package, parsed the answer with sed, and trusted whatever
+# curl downloaded. Here:
+#
+# - The release manifest (update.json) is pinned by its sha256, which the
+#   caller passes; nothing in it is used before that hash matches.
+# - Every package is downloaded over HTTPS only (redirects included) into a
+#   temporary file, checked against the manifest's size and sha256, and only
+#   then moved into place. A failed or interrupted download leaves nothing
+#   behind under the final name.
+# - What is installed comes from a selection file: an explicit package list,
+#   and patterns that must never be installed (kernel-only packages).
+#
+# Run it with python3 -I. It uses only the standard library.
+#
+# usage:
+#   hyclone-rootfs install --prefix DIR --manifest FILE|URL --manifest-sha256 HEX
+#                          --select FILE [--local NAME=PATH ...] [--cacert FILE]
+#   hyclone-rootfs list    --manifest FILE|URL --manifest-sha256 HEX --select FILE
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import ssl
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+STATE_FILE = ".hyclone-rootfs.json"
+RELEASE_FILE = ".hyclone-release"
+PACKAGES_DIR = os.path.join("boot", "system", "packages")
+MAX_REDIRECTS = 3
+TIMEOUT = 60
+CHUNK = 1 << 20
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*(\.[a-z0-9_]+)*$")
+FILE_RE = re.compile(r"^[A-Za-z0-9_.~+-]+\.hpkg$")
+SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class RootfsError(Exception):
+    pass
+
+
+class HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    max_redirections = MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise RootfsError("refusing redirect to a non-HTTPS URL: %s" % newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def opener(cafile):
+    context = ssl.create_default_context(cafile=cafile)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=context), HttpsOnlyRedirects())
+
+
+def open_url(url, cafile):
+    if not url.lower().startswith("https://"):
+        raise RootfsError("refusing a non-HTTPS URL: %s" % url)
+    try:
+        return opener(cafile).open(url, timeout=TIMEOUT)
+    except urllib.error.URLError as e:
+        raise RootfsError("cannot fetch %s: %s" % (url, e.reason))
+
+
+def load_manifest(source, expected_sha256, cafile):
+    if not SHA_RE.match(expected_sha256):
+        raise RootfsError("--manifest-sha256 must be 64 lowercase hex digits")
+    if re.match(r"^[a-z]+://", source):
+        with open_url(source, cafile) as response:
+            data = response.read(64 << 20)
+    else:
+        with open(source, "rb") as f:
+            data = f.read(64 << 20)
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected_sha256:
+        raise RootfsError("the manifest's sha256 is %s, expected %s" % (actual, expected_sha256))
+    manifest = json.loads(data)
+    if manifest.get("format") != 1 or not isinstance(manifest.get("packages"), list):
+        raise RootfsError("unsupported manifest format")
+    packages = {}
+    for entry in manifest["packages"]:
+        name = entry.get("name", "")
+        if not NAME_RE.match(name) or not FILE_RE.match(entry.get("file", "")) \
+                or not SHA_RE.match(entry.get("sha256", "")) \
+                or not isinstance(entry.get("size"), int) or entry["size"] <= 0:
+            raise RootfsError("malformed package entry: %r" % (entry,))
+        if name in packages:
+            raise RootfsError("package %s is listed twice" % name)
+        packages[name] = entry
+    return manifest, packages, actual
+
+
+def load_selection(path):
+    with open(path) as f:
+        selection = json.load(f)
+    include = selection.get("include", [])
+    exclude = selection.get("exclude", [])
+    if not all(isinstance(n, str) and NAME_RE.match(n) for n in include):
+        raise RootfsError("%s: invalid package name in include" % path)
+    return include, exclude
+
+
+def select(packages, include, exclude, local):
+    chosen = []
+    for name in include:
+        for pattern in exclude:
+            if fnmatch.fnmatchcase(name, pattern):
+                raise RootfsError("%s is selected but matches the exclusion %s" % (name, pattern))
+        if name in local:
+            continue
+        if name not in packages:
+            raise RootfsError("%s is selected but not in the manifest" % name)
+        chosen.append(packages[name])
+    return chosen
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(CHUNK), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def download(entry, directory, cafile):
+    """Downloads one package into directory under entry["file"], verified."""
+    fd, partial = tempfile.mkstemp(prefix=".partial-", dir=directory)
+    try:
+        digest = hashlib.sha256()
+        size = 0
+        with os.fdopen(fd, "wb") as out, open_url(entry["url"], cafile) as response:
+            while True:
+                block = response.read(CHUNK)
+                if not block:
+                    break
+                size += len(block)
+                if size > entry["size"]:
+                    raise RootfsError("%s: larger than the %d bytes listed"
+                                      % (entry["name"], entry["size"]))
+                digest.update(block)
+                out.write(block)
+            out.flush()
+            os.fsync(out.fileno())
+        if size != entry["size"]:
+            raise RootfsError("%s: got %d bytes, the manifest lists %d"
+                              % (entry["name"], size, entry["size"]))
+        if digest.hexdigest() != entry["sha256"]:
+            raise RootfsError("%s: sha256 mismatch (got %s)" % (entry["name"], digest.hexdigest()))
+        os.chmod(partial, 0o644)
+        os.replace(partial, os.path.join(directory, entry["file"]))
+        partial = None
+    finally:
+        if partial is not None and os.path.exists(partial):
+            os.unlink(partial)
+
+
+def install(args):
+    manifest, packages, manifest_sha = load_manifest(args.manifest, args.manifest_sha256, args.cacert)
+    include, exclude = load_selection(args.select)
+
+    local = {}
+    for spec in args.local or []:
+        name, _, path = spec.partition("=")
+        if not NAME_RE.match(name) or not path.endswith(".hpkg") or not os.path.isfile(path):
+            raise RootfsError("--local expects NAME=PATH to an existing .hpkg: %s" % spec)
+        local[name] = path
+
+    chosen = select(packages, include, exclude, local)
+
+    directory = os.path.join(args.prefix, PACKAGES_DIR)
+    os.makedirs(directory, exist_ok=True)
+
+    state_path = os.path.join(args.prefix, STATE_FILE)
+    previous = {}
+    if os.path.exists(state_path):
+        with open(state_path) as f:
+            previous = json.load(f).get("files", {})
+
+    installed = {}
+    for entry in chosen:
+        target = os.path.join(directory, entry["file"])
+        accepted = {entry["sha256"], *entry.get("equivalent", [])}
+        if os.path.isfile(target) and not os.path.islink(target) \
+                and sha256_file(target) in accepted:
+            print("  have %s" % entry["file"])
+        else:
+            print("  get  %s (%d bytes)" % (entry["file"], entry["size"]))
+            download(entry, directory, args.cacert)
+        installed[entry["file"]] = entry["sha256"]
+
+    for name, path in sorted(local.items()):
+        file_name = os.path.basename(path)
+        digest = sha256_file(path)
+        fd, partial = tempfile.mkstemp(prefix=".partial-", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as out, open(path, "rb") as src:
+                for block in iter(lambda: src.read(CHUNK), b""):
+                    out.write(block)
+            if sha256_file(partial) != digest:
+                raise RootfsError("%s changed while it was copied" % path)
+            os.chmod(partial, 0o644)
+            os.replace(partial, os.path.join(directory, file_name))
+            partial = None
+        finally:
+            if partial is not None and os.path.exists(partial):
+                os.unlink(partial)
+        print("  local %s (%s)" % (file_name, digest))
+        installed[file_name] = digest
+
+    # Remove what this tool installed earlier and is no longer selected.
+    # Files it did not install (by pkgman, or by hand) are left alone.
+    for file_name in previous:
+        if file_name not in installed:
+            path = os.path.join(directory, file_name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                print("  drop %s" % file_name)
+                os.unlink(path)
+
+    for stale in os.listdir(directory):
+        if stale.startswith(".partial-"):
+            os.unlink(os.path.join(directory, stale))
+
+    state = {"manifest_id": manifest.get("id"), "manifest_sha256": manifest_sha,
+             "haiku_commit": manifest.get("haiku", {}).get("commit"),
+             "local": {n: os.path.basename(p) for n, p in local.items()},
+             "files": installed}
+    write_atomic(state_path, json.dumps(state, indent=2, sort_keys=True) + "\n")
+    write_atomic(os.path.join(args.prefix, RELEASE_FILE),
+                 "manifest %s\nmanifest_sha256 %s\nmanifest_haiku_commit %s\n"
+                 % (manifest.get("id"), manifest_sha, state["haiku_commit"])
+                 + "".join("local %s %s\n" % (n, installed[os.path.basename(p)])
+                           for n, p in sorted(local.items())))
+    print("%d packages in %s" % (len(installed), directory))
+
+
+def write_atomic(path, text):
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path) or ".")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def list_selection(args):
+    _, packages, _ = load_manifest(args.manifest, args.manifest_sha256, args.cacert)
+    include, exclude = load_selection(args.select)
+    chosen = select(packages, include, exclude, {})
+    total = 0
+    for entry in chosen:
+        print("%-32s %-28s %10d" % (entry["name"], entry["version"], entry["size"]))
+        total += entry["size"]
+    print("%d packages, %.1f MiB" % (len(chosen), total / (1 << 20)))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="hyclone-rootfs")
+    sub = parser.add_subparsers(dest="command", required=True)
+    for command in ("install", "list"):
+        p = sub.add_parser(command)
+        p.add_argument("--manifest", required=True)
+        p.add_argument("--manifest-sha256", required=True)
+        p.add_argument("--select", required=True)
+        p.add_argument("--cacert", help="trust this CA file instead of the system store")
+        if command == "install":
+            p.add_argument("--prefix", required=True)
+            p.add_argument("--local", action="append",
+                           help="NAME=PATH: install this .hpkg instead of the manifest's")
+    args = parser.parse_args()
+    try:
+        install(args) if args.command == "install" else list_selection(args)
+    except (RootfsError, OSError, ValueError) as e:
+        print("hyclone-rootfs: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

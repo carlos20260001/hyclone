@@ -1,15 +1,28 @@
-project(HyClone)
 cmake_minimum_required(VERSION 3.24)
+project(HyClone)
 
 # OFF builds only the host side (hyclone_server, libhpkg and the tests), which
 # needs no Haiku objects. Used for the security tests.
 option(HYCLONE_BUILD_GUEST "Build the parts that need Haiku build objects" ON)
 
-if(HYCLONE_BUILD_GUEST)
-add_custom_target(CopyHaikuObjects
-    ALL
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/copy_objects.sh)
-endif()
+# The guest side links objects from a system build. They come from an export
+# directory made by tools/airos-objects/export-objects.sh, checked against its
+# MANIFEST. The build never fetches, builds or copies the system tree itself,
+# and never writes into this source tree.
+set(HYCLONE_HAIKU_OBJECTS "" CACHE PATH "Export directory with the guest objects (see tools/airos-objects)")
+# Optional: the system commit the export must have been built from, so that the
+# objects always match the system packages in the prefix.
+set(HYCLONE_EXPECTED_SOURCE_COMMIT "" CACHE STRING "Required source commit of the guest objects")
+
+# Kept as an empty target: several subdirectories depend on it by name.
+add_custom_target(CopyHaikuObjects)
+
+# hyclone_objects_dir(<var>): the export directory matching the calling
+# CMakeLists.txt, for example <export>/libroot/os for libroot/os.
+function(hyclone_objects_dir var)
+    file(RELATIVE_PATH rel "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
+    set(${var} "${HYCLONE_HAIKU_OBJECTS}/${rel}" PARENT_SCOPE)
+endfunction()
 
 if(NOT DEFINED HYCLONE_ARCH)
     set(HYCLONE_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
@@ -19,6 +32,19 @@ if(NOT DEFINED HYCLONE_ARCH)
 endif()
 
 add_compile_definitions(HYCLONE_ARCH=${HYCLONE_ARCH})
+
+if(HYCLONE_BUILD_GUEST)
+    if(HYCLONE_HAIKU_OBJECTS STREQUAL "")
+        message(FATAL_ERROR
+            "HYCLONE_HAIKU_OBJECTS is not set. Build and export the guest objects with "
+            "tools/airos-objects/build-objects.sh, then pass -DHYCLONE_HAIKU_OBJECTS=<export dir>. "
+            "Use -DHYCLONE_BUILD_GUEST=OFF to build only the host side.")
+    endif()
+    get_filename_component(HYCLONE_HAIKU_OBJECTS "${HYCLONE_HAIKU_OBJECTS}" ABSOLUTE)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/HyCloneObjects.cmake)
+    hyclone_verify_objects("${HYCLONE_HAIKU_OBJECTS}" "${HYCLONE_ARCH}" "${HYCLONE_EXPECTED_SOURCE_COMMIT}")
+endif()
+
 
 if(NOT DEFINED HYCLONE_HOST)
     set(HYCLONE_HOST "${CMAKE_SYSTEM_NAME}")
@@ -46,7 +72,36 @@ if(HYCLONE_BUILD_GUEST)
 endif()
 add_subdirectory(hyclone_server)
 
+# Hardening for the host-side programs (fork fix F6). monika, the guest
+# libraries and haiku_loader keep their own flags: they run before or beside the
+# guest's TLS setup, where the stack protector cannot work.
+function(hyclone_harden target)
+    set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(${target} PRIVATE
+        -fstack-protector-strong
+        -fstack-clash-protection
+        $<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3>)
+    get_target_property(type ${target} TYPE)
+    if(type STREQUAL "EXECUTABLE")
+        target_link_options(${target} PRIVATE -pie -Wl,-z,relro,-z,now)
+    endif()
+endfunction()
+
+foreach(target hyclone_server hpkg hpkgvfs hpkgvfs_analyze)
+    if(TARGET ${target})
+        hyclone_harden(${target})
+    endif()
+endforeach()
+
 if(HYCLONE_HOST_LINUX)
     enable_testing()
     add_subdirectory(tests/security)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        add_test(NAME rootfs
+            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/rootfs/test_rootfs.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/tools/hyclone-rootfs)
+    endif()
+    add_test(NAME objects_manifest
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/objects/test_verify_objects.sh)
 endif()

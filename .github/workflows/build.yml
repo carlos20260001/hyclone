@@ -4,15 +4,19 @@ on:
   push:
     branches:
       - "master"
+      - "koan"
       - "dev/**"
       - "ga"
   pull_request:
     branches:
       - "master"
+      - "koan"
+  workflow_dispatch:
 
 jobs:
-  security:
-    # Host side only: needs no Haiku tree, so it runs on every push.
+  host:
+    # Host side only (server, libhpkg, tools): needs no guest objects, so it
+    # runs on every push. Runs the security, rootfs and object-manifest tests.
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -20,88 +24,83 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt install -y cmake ninja-build libgmp-dev zlib1g-dev libzstd-dev
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libgmp-dev zlib1g-dev libzstd-dev openssl python3
 
       - name: Build the host side
         run: |
-          cmake -S . -B build-host -G Ninja -DHYCLONE_BUILD_GUEST=OFF
-          ninja -C build-host hyclone_server peer_auth_test
+          cmake -S . -B build-host -G Ninja -DHYCLONE_BUILD_GUEST=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          ninja -C build-host
 
-      - name: Security regression tests
+      - name: Tests
         run: |
-          cd build-host
-          TMPDIR=/tmp ctest --output-on-failure
+          TMPDIR=/tmp ctest --test-dir build-host --output-on-failure
 
-  build:
-    strategy:
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-
+  guest:
+    # The whole build: guest objects from the pinned system tree and
+    # toolchain (tools/airos-objects/pins.env), then HyClone against them.
+    # The cross-toolchain is expensive, so the export is cached by its pins.
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Haiku build dependencies
+      - name: Read the pins
+        id: pins
         run: |
-          sudo apt install -y git nasm bc autoconf automake texinfo flex bison gawk build-essential unzip wget zip less zlib1g-dev libzstd-dev xorriso libtool python3
+          . tools/airos-objects/pins.env
+          echo "source=$SOURCE_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "buildtools=$BUILDTOOLS_COMMIT" >> "$GITHUB_OUTPUT"
+          grep -E '^[A-Z_]+=' tools/airos-objects/pins.env >> "$GITHUB_ENV"
 
-      - name: Install newer GCC version
-        if: ${{ matrix.os == 'ubuntu-20.04' }}
+      - name: Install build dependencies
         run: |
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-          sudo apt install -y gcc-11 g++-11
-          sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-11 100 --slave /usr/bin/g++ g++ /usr/bin/g++-11 --slave /usr/bin/gcov gcov /usr/bin/gcov-11
+          sudo apt-get update
+          sudo apt-get install -y git nasm bc autoconf automake texinfo flex bison gawk \
+            build-essential unzip wget zip zlib1g-dev libzstd-dev xorriso libtool python3 \
+            cmake libgmp-dev libmpfr-dev libmpc-dev
 
-      - name: Check latest Haiku hrev
-        id: get_hrev
-        run: |
-          echo "hrev=$(curl -s https://git.haiku-os.org/haiku/refs/tags | sed -n 's/^.*>\(hrev[^<]*\).*$/\1/p' | head -n 1)" >> "$GITHUB_OUTPUT"
-
-      - name: Fetch cached Haiku build
+      - name: Cached guest objects
         id: cache
         uses: actions/cache@v4
         with:
-          path: 'haiku-build'
-          key: 'haiku-${{ steps.get_hrev.outputs.hrev }}-build'
+          path: objects
+          key: objects-x86_64-${{ steps.pins.outputs.source }}-${{ steps.pins.outputs.buildtools }}-${{ hashFiles('tools/airos-objects/*.sh') }}
 
-      - name: Build Haiku
+      - name: Build the guest objects
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          export HAIKU_BUILD_ENVIRONMENT_ROOT=$GITHUB_WORKSPACE/haiku-build
-          ./copy_objects.sh
-
-      - name: Install HyClone build dependencies
-        run: |
-          sudo apt install -y cmake libgmp-dev libmpfr-dev zlib1g-dev libzstd-dev
+          git init -q system && git -C system fetch -q --depth 1 "$SOURCE_REPO" "$SOURCE_COMMIT" \
+            && git -C system checkout -q --detach FETCH_HEAD
+          git init -q buildtools && git -C buildtools fetch -q --depth 1 "$BUILDTOOLS_REPO" "$BUILDTOOLS_COMMIT" \
+            && git -C buildtools checkout -q --detach FETCH_HEAD
+          tools/airos-objects/build-objects.sh system buildtools generated.x86_64 objects
 
       - name: Build HyClone
         run: |
-          export HAIKU_BUILD_ENVIRONMENT_ROOT=$GITHUB_WORKSPACE/haiku-build
-          ./copy_objects.sh
-          mkdir build
-          cd build
-          cmake .. -DCMAKE_INSTALL_PREFIX=.
-          make install
-          cd ..
+          cmake -S . -B build -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
+            -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DCMAKE_INSTALL_PREFIX=$PWD/install
+          make -C build -j$(nproc) install
 
-      - name: Build HPREFIX
+      - name: Tests
         run: |
-          export HAIKU_BUILD_ENVIRONMENT_ROOT=$GITHUB_WORKSPACE/haiku-build
-          export HPREFIX=$GITHUB_WORKSPACE/hprefix
-          export HYCLONE_INSTALL_PREFIX=build
-          ./build_hprefix.sh --system-prefix=build
-          pushd $HPREFIX; tar cvf ../hprefix.tar *; popd
+          TMPDIR=/tmp ctest --test-dir build --output-on-failure
+
+      - name: Fill a prefix and run bash
+        run: |
+          python3 -I tools/hyclone-rootfs install --prefix $PWD/hprefix \
+            --manifest "$MANIFEST" --manifest-sha256 "$(cut -d' ' -f1 "$MANIFEST.sha256")" \
+            --select tools/rootfs-select.json
+          mkdir -m 700 /tmp/hcrun
+          export HYCLONE_RUNTIME_DIR=/tmp/hcrun/hyclone HPREFIX=$PWD/hprefix HPATH=/boot/system/bin
+          install/bin/hyclone_server --foreground > server.log 2>&1 &
+          for i in $(seq 100); do [ -S /tmp/hcrun/hyclone/server.sock ] && break; sleep 0.1; done
+          timeout 120 install/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out.txt
+          grep -q "hello from bash" out.txt
+          ! grep -q "fatal stub" server.log
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: hyclone_${{ matrix.os }}
-          path: build
-
-      - name: Upload HPREFIX
-        if: ${{ matrix.os == 'ubuntu-latest' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: hprefix.tar
-          path: hprefix.tar
+          name: hyclone-x86_64
+          path: install/

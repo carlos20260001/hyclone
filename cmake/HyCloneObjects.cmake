@@ -1,0 +1,57 @@
+# Verification of a guest object export (tools/airos-objects/export-objects.sh).
+
+# hyclone_verify_objects(<dir> <arch> <expected source commit or "">)
+#
+# Fails the configure step unless <dir>/MANIFEST exists, is for <arch>, names
+# the expected source commit (when one is given), and lists the sha256 of
+# every file in <dir> exactly, with no file missing, changed or extra.
+function(hyclone_verify_objects dir arch expectedSource)
+    set(manifest "${dir}/MANIFEST")
+    if(NOT EXISTS "${manifest}")
+        message(FATAL_ERROR "${manifest} not found: ${dir} is not an object export")
+    endif()
+
+    file(STRINGS "${manifest}" lines)
+    set(manifestArch "")
+    set(manifestSource "")
+    set(listed "")
+    foreach(line IN LISTS lines)
+        if(line MATCHES "^arch (.+)$")
+            set(manifestArch "${CMAKE_MATCH_1}")
+        elseif(line MATCHES "^source ([0-9a-f]+)$")
+            set(manifestSource "${CMAKE_MATCH_1}")
+        elseif(line MATCHES "^file ([0-9a-f]+) (.+)$")
+            set(expected "${CMAKE_MATCH_1}")
+            set(name "${CMAKE_MATCH_2}")
+            if(name MATCHES "(^|/)\\.\\.(/|$)" OR IS_ABSOLUTE "${name}")
+                message(FATAL_ERROR "${manifest}: invalid path ${name}")
+            endif()
+            if(NOT EXISTS "${dir}/${name}")
+                message(FATAL_ERROR "${manifest}: ${name} is missing")
+            endif()
+            file(SHA256 "${dir}/${name}" actual)
+            if(NOT actual STREQUAL expected)
+                message(FATAL_ERROR "${manifest}: ${name} does not match its sha256")
+            endif()
+            list(APPEND listed "${name}")
+        endif()
+    endforeach()
+
+    if(NOT manifestArch STREQUAL arch)
+        message(FATAL_ERROR "${manifest}: built for '${manifestArch}', not '${arch}'")
+    endif()
+    if(NOT expectedSource STREQUAL "" AND NOT manifestSource STREQUAL expectedSource)
+        message(FATAL_ERROR "${manifest}: built from ${manifestSource}, expected ${expectedSource}")
+    endif()
+
+    file(GLOB_RECURSE present RELATIVE "${dir}" "${dir}/*")
+    list(REMOVE_ITEM present MANIFEST)
+    list(REMOVE_ITEM present ${listed})
+    if(present)
+        message(FATAL_ERROR "${manifest}: files not listed in the manifest: ${present}")
+    endif()
+
+    list(LENGTH listed count)
+    message(STATUS "Guest objects: ${count} files verified, source ${manifestSource}, arch ${manifestArch}")
+    set(HYCLONE_HAIKU_OBJECTS_SOURCE "${manifestSource}" PARENT_SCOPE)
+endfunction()

@@ -1,12 +1,15 @@
 project(dispatcher)
 
+# Guest objects come from the verified export (root CMakeLists.txt).
+hyclone_objects_dir(HYCLONE_OBJ_DIR)
+
 include_directories(${CMAKE_SOURCE_DIR}/shared_headers)
 include_directories(${CMAKE_SOURCE_DIR}/shared_headers/${HYCLONE_ARCH})
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 set(gensyscalls_sourrces
     gensyscalls.cpp
-    syscalls.o
+    ${HYCLONE_OBJ_DIR}/syscalls.o
 )
 
 add_executable(gensyscalls ${gensyscalls_sourrces})

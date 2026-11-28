@@ -1,5 +1,8 @@
 project(libroot_posix_stdlib)
 
+# Guest objects come from the verified export (root CMakeLists.txt).
+hyclone_objects_dir(HYCLONE_OBJ_DIR)
+
 include_directories(${CMAKE_SOURCE_DIR}/shared_headers)
 include_directories(${CMAKE_SOURCE_DIR}/shared_headers/${HYCLONE_ARCH})
 
@@ -8,25 +11,25 @@ target_compile_options(root_posix_stdlib_pty PRIVATE -fPIC)
 target_compile_definitions(root_posix_stdlib_pty PRIVATE -DHYCLONE_LIBROOT)
 
 set(root_posix_stdlib_objects
-    ${CMAKE_CURRENT_SOURCE_DIR}/abs.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/atfork.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/atof.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/atoi.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/bsearch.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/div.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/env.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/exit.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/heapsort.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/merge.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/mktemp.o
-    #${CMAKE_CURRENT_SOURCE_DIR}/pty.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/qsort.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/qsort_r.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/radixsort.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/random.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/reallocarray.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/realpath.o
-    ${CMAKE_CURRENT_SOURCE_DIR}/strfmon.o
+    ${HYCLONE_OBJ_DIR}/abs.o
+    ${HYCLONE_OBJ_DIR}/atfork.o
+    ${HYCLONE_OBJ_DIR}/atof.o
+    ${HYCLONE_OBJ_DIR}/atoi.o
+    ${HYCLONE_OBJ_DIR}/bsearch.o
+    ${HYCLONE_OBJ_DIR}/div.o
+    ${HYCLONE_OBJ_DIR}/env.o
+    ${HYCLONE_OBJ_DIR}/exit.o
+    ${HYCLONE_OBJ_DIR}/heapsort.o
+    ${HYCLONE_OBJ_DIR}/merge.o
+    ${HYCLONE_OBJ_DIR}/mktemp.o
+    #${HYCLONE_OBJ_DIR}/pty.o
+    ${HYCLONE_OBJ_DIR}/qsort.o
+    ${HYCLONE_OBJ_DIR}/qsort_r.o
+    ${HYCLONE_OBJ_DIR}/radixsort.o
+    ${HYCLONE_OBJ_DIR}/random.o
+    ${HYCLONE_OBJ_DIR}/reallocarray.o
+    ${HYCLONE_OBJ_DIR}/realpath.o
+    ${HYCLONE_OBJ_DIR}/strfmon.o
 
     $<TARGET_OBJECTS:root_posix_stdlib_pty>
 
