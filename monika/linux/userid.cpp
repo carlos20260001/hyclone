@@ -123,4 +123,62 @@ status_t _moni_setgroups(int groupCount, haiku_gid_t* groupList)
     return GET_SERVERCALLS()->setgroups(groupCount, (int*)groupList, NULL);
 }
 
+// The getres*/setres* calls (POSIX 2024). Current system libroots implement
+// getuid(), geteuid(), setuid() and friends with them, so without these every
+// program died on a fatal stub. The server tracks real and effective IDs but
+// no saved ID; the saved ID reads as the effective one, and setting it is only
+// accepted when it does not ask for anything else.
+
+status_t _moni_getresuid(haiku_uid_t* ruid, haiku_uid_t* euid, haiku_uid_t* suid)
+{
+    haiku_uid_t effective = GET_SERVERCALLS()->getuid(true);
+    if (ruid != NULL)
+        *ruid = GET_SERVERCALLS()->getuid(false);
+    if (euid != NULL)
+        *euid = effective;
+    if (suid != NULL)
+        *suid = effective;
+    return B_OK;
+}
+
+status_t _moni_getresgid(haiku_gid_t* rgid, haiku_gid_t* egid, haiku_gid_t* sgid)
+{
+    haiku_gid_t effective = GET_SERVERCALLS()->getgid(true);
+    if (rgid != NULL)
+        *rgid = GET_SERVERCALLS()->getgid(false);
+    if (egid != NULL)
+        *egid = effective;
+    if (sgid != NULL)
+        *sgid = effective;
+    return B_OK;
+}
+
+status_t _moni_setresuid(haiku_uid_t ruid, haiku_uid_t euid, haiku_uid_t suid,
+    bool setAllIfPrivileged)
+{
+    const haiku_uid_t unchanged = (haiku_uid_t)-1;
+    if (suid != unchanged && suid != euid
+        && !(euid == unchanged && suid == GET_SERVERCALLS()->getuid(true)))
+    {
+        return B_NOT_SUPPORTED;
+    }
+    if (ruid == unchanged && euid == unchanged)
+        return B_OK;
+    return _moni_setreuid(ruid, euid, setAllIfPrivileged);
+}
+
+status_t _moni_setresgid(haiku_gid_t rgid, haiku_gid_t egid, haiku_gid_t sgid,
+    bool setAllIfPrivileged)
+{
+    const haiku_gid_t unchanged = (haiku_gid_t)-1;
+    if (sgid != unchanged && sgid != egid
+        && !(egid == unchanged && sgid == GET_SERVERCALLS()->getgid(true)))
+    {
+        return B_NOT_SUPPORTED;
+    }
+    if (rgid == unchanged && egid == unchanged)
+        return B_OK;
+    return _moni_setregid(rgid, egid, setAllIfPrivileged);
+}
+
 }
