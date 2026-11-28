@@ -1,9 +1,15 @@
 project(HyClone)
 cmake_minimum_required(VERSION 3.24)
 
+# OFF builds only the host side (hyclone_server, libhpkg and the tests), which
+# needs no Haiku objects. Used for the security tests.
+option(HYCLONE_BUILD_GUEST "Build the parts that need Haiku build objects" ON)
+
+if(HYCLONE_BUILD_GUEST)
 add_custom_target(CopyHaikuObjects
     ALL
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/copy_objects.sh)
+endif()
 
 if(NOT DEFINED HYCLONE_ARCH)
     set(HYCLONE_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
@@ -28,10 +34,19 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     add_compile_definitions(HAIKU_HOST_PLATFORM_64_BIT)
 endif()
 
-add_subdirectory(monika)
-add_subdirectory(libroot)
-add_subdirectory(runtime_loader)
+if(HYCLONE_BUILD_GUEST)
+    add_subdirectory(monika)
+    add_subdirectory(libroot)
+    add_subdirectory(runtime_loader)
+endif()
 add_subdirectory(libhpkg)
 add_subdirectory(hpkgvfs_analyze)
-add_subdirectory(haiku_loader)
+if(HYCLONE_BUILD_GUEST)
+    add_subdirectory(haiku_loader)
+endif()
 add_subdirectory(hyclone_server)
+
+if(HYCLONE_HOST_LINUX)
+    enable_testing()
+    add_subdirectory(tests/security)
+endif()

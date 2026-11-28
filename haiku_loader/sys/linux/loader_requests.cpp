@@ -8,6 +8,7 @@
 
 #include "loader_requests.h"
 #include "loader_vchroot.h"
+#include "hyclone_paths.h"
 #include "servercalls.h"
 
 static void loader_handle_request(int sig, siginfo_t* info, void* context);
@@ -54,7 +55,7 @@ RequestContext::RequestContext()
 {
     sockaddr_un addr;
     addr.sun_family = AF_UNIX;
-    auto hycloneSocketPath = std::filesystem::path(gHaikuPrefix) / HYCLONE_SOCKET_NAME;
+    auto hycloneSocketPath = hyclone_socket_path();
     strncpy(addr.sun_path, hycloneSocketPath.c_str(), sizeof(addr.sun_path) - 1);
 
     _socket = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);

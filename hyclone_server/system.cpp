@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <cstring>
 #include <iostream>
+#include <unistd.h>
 
 #include "area.h"
 #include "entry_ref.h"
@@ -13,6 +14,7 @@
 #include "port.h"
 #include "process.h"
 #include "server_native.h"
+#include "server_peer.h"
 #include "server_servercalls.h"
 #include "server_systemnotification.h"
 #include "server_workers.h"
@@ -73,6 +75,7 @@ int System::NextProcessId(int pid) const
 size_t System::UnregisterProcess(int pid)
 {
     _processes.erase(pid);
+    server_process_detach(pid);
     return _processes.size();
 }
 
@@ -306,6 +309,31 @@ intptr_t server_hserver_call_connect(hserver_context& context, int pid, int tid,
 
     {
         auto lock = system.Lock();
+
+        // server_dispatch has checked that pid and tid are the peer's. Hold the
+        // process through a pidfd before anything else refers to it.
+        if (!system.GetProcess(pid).expired() && !server_process_is_alive(pid))
+        {
+            // An entry left by a process that died with this PID.
+            std::cerr << "Dropping stale process " << pid << std::endl;
+            system.UnregisterProcess(pid);
+        }
+        if (server_process_attach(pid, context.conn_id) == ServerAttachResult::kFailed)
+        {
+            return B_NOT_ALLOWED;
+        }
+
+        // The IDs the client sent are ignored: the kernel's are used instead.
+        ServerProcessIds ids;
+        if (!server_peer_get_process_ids(pid, ids))
+        {
+            return B_NOT_ALLOWED;
+        }
+        uid = ids.uid;
+        gid = ids.gid;
+        euid = ids.euid;
+        egid = ids.egid;
+
         system.RegisterConnection(context.conn_id, Connection(pid, tid));
 
         // Might already be registered by fork() or left behind after an exec().
@@ -536,6 +564,12 @@ intptr_t server_hserver_call_fork(hserver_context& context, int newPid)
 
         if (!child)
         {
+            // newPid comes from the client: register it only if it really is
+            // the caller's child.
+            if (server_process_attach_child(newPid, context.pid) == ServerAttachResult::kFailed)
+            {
+                return B_NOT_ALLOWED;
+            }
             system.RegisterProcess(newPid,
                 context.process->GetUid(),
                 context.process->GetGid(),
@@ -635,4 +669,13 @@ intptr_t server_hserver_call_get_scheduler_mode(hserver_context& context)
     auto& system = System::GetInstance();
     auto lock = system.Lock();
     return system.GetSchedulerMode();
+}
+
+intptr_t server_hserver_call_get_server_pid(hserver_context& context)
+{
+    // Clients pass this to prctl(PR_SET_PTRACER) so that the server, which
+    // has no CAP_SYS_PTRACE, can reach their memory when Yama's ptrace_scope
+    // is 1. With socket activation, SO_PEERCRED on the client side names the
+    // service manager that created the socket, not the server.
+    return getpid();
 }

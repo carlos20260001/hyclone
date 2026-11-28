@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cerrno>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -487,7 +488,19 @@ intptr_t server_hserver_call_set_thread_priority(hserver_context& context, int t
 
     if (sched_setscheduler(threadId, policy, &param) == -1)
     {
-        return B_NOT_ALLOWED;
+        // The server has no CAP_SYS_NICE. Real-time scheduling only works when
+        // RLIMIT_RTPRIO allows it; otherwise keep the thread on SCHED_OTHER and
+        // record the Haiku priority, as Haiku apps rarely handle a failure here.
+        if (policy != SCHED_RR || errno != EPERM)
+        {
+            return B_NOT_ALLOWED;
+        }
+
+        param.sched_priority = 0;
+        if (sched_setscheduler(threadId, SCHED_OTHER, &param) == -1)
+        {
+            return B_NOT_ALLOWED;
+        }
     }
 
     thread->GetInfo().priority = newPriority;

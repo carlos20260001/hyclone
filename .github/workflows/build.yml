@@ -11,6 +11,27 @@ on:
       - "master"
 
 jobs:
+  security:
+    # Host side only: needs no Haiku tree, so it runs on every push.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt install -y cmake ninja-build libgmp-dev zlib1g-dev libzstd-dev
+
+      - name: Build the host side
+        run: |
+          cmake -S . -B build-host -G Ninja -DHYCLONE_BUILD_GUEST=OFF
+          ninja -C build-host hyclone_server peer_auth_test
+
+      - name: Security regression tests
+        run: |
+          cd build-host
+          TMPDIR=/tmp ctest --output-on-failure
+
   build:
     strategy:
       matrix:
@@ -70,8 +91,6 @@ jobs:
           export HPREFIX=$GITHUB_WORKSPACE/hprefix
           export HYCLONE_INSTALL_PREFIX=build
           ./build_hprefix.sh --system-prefix=build
-          sudo umount -f $HPREFIX/.hyclone.shm || true
-          sudo rm -rf $HPREFIX/.hyclone.*
           pushd $HPREFIX; tar cvf ../hprefix.tar *; popd
 
       - name: Upload artifacts

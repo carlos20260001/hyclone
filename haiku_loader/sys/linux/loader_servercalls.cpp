@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdexcept>
 #include <string>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #include "haiku_errors.h"
+#include "hyclone_paths.h"
 #include "loader_protectedfd.h"
 #include "loader_servercalls.h"
 #include "loader_vchroot.h"
@@ -43,7 +45,7 @@ ServerConnection::ServerConnection()
     _socket = -1;
     memset(&_addr, 0, sizeof(struct sockaddr_un));
     _addr.sun_family = AF_UNIX;
-    auto hycloneSocketPath = std::filesystem::path(gHaikuPrefix) / HYCLONE_SOCKET_NAME;
+    auto hycloneSocketPath = hyclone_socket_path();
     strncpy(_addr.sun_path, hycloneSocketPath.c_str(), sizeof(_addr.sun_path) - 1);
 }
 
@@ -105,6 +107,23 @@ bool ServerConnection::Connect(bool forceReconnect)
     if (!Send(args, sizeof(args))) goto fail;
     if (!Receive(&returnCode, sizeof(returnCode))) goto fail;
     if (returnCode != 0) goto fail;
+
+    {
+        // The server has no CAP_SYS_PTRACE. When Yama's ptrace_scope is 1 it
+        // can only reach this process's memory if this process names it as
+        // its ptracer. Only the server's own PID is allowed, never "any".
+        // The socket lives in the user's mode 0700 runtime directory, so the
+        // process answering on it is this user's server.
+        intptr_t pidArgs[HYCLONE_SERVERCALL_MAX_ARGS + 1] = { SERVERCALL_ID_get_server_pid };
+        intptr_t serverPid = -1;
+        if (!Send(pidArgs, sizeof(pidArgs))) goto fail;
+        if (!Receive(&serverPid, sizeof(serverPid))) goto fail;
+        if (serverPid > 0)
+        {
+            // Fails with EINVAL when Yama is not built in; nothing to do then.
+            prctl(PR_SET_PTRACER, (unsigned long)serverPid, 0, 0, 0);
+        }
+    }
 
     return true;
 fail:

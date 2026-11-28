@@ -13,8 +13,14 @@
 // Initializes the memory subsystem
 bool server_setup_memory();
 // Opens a shared file that can be mapped to any process's address space
-// The file should be accessible by monika at gHaikuPrefix / HYCLONE_SHM_NAME / name
+// The file is accessible by monika at server_shared_file_host_path(name)
 intptr_t server_open_shared_file(const char* name, size_t size, bool writable);
+// The host path of a shared file, or an empty string if name is not a valid
+// shared file name (empty, ".", "..", or containing '/')
+std::string server_shared_file_host_path(const std::string& name);
+// Removes a shared file created by server_open_shared_file or
+// server_clone_shared_file, given its host path
+void server_remove_shared_file(const std::string& hostPath);
 // Clones the file located at path into a shared file
 intptr_t server_clone_shared_file(const char* name, const char* path, bool writable);
 // Opens an existing file

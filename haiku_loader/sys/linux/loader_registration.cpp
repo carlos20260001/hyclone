@@ -20,6 +20,7 @@
 #include "loader_registration.h"
 #include "loader_servercalls.h"
 #include "loader_vchroot.h"
+#include "hyclone_paths.h"
 #include "servercalls.h"
 
 bool loader_register_process(int argc, char** args)
@@ -183,7 +184,7 @@ bool loader_register_existing_fds()
     if (!dir)
         return false;
 
-    std::string hycloneSockPath = std::filesystem::path(gHaikuPrefix) / HYCLONE_SOCKET_NAME;
+    std::string hycloneSockPath = hyclone_socket_path();
 
     char path[PATH_MAX];
     char resolvedPath[PATH_MAX];

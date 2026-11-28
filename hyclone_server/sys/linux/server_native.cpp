@@ -21,13 +21,27 @@
 #include "haiku_fs_info.h"
 #include "server_errno.h"
 #include "server_native.h"
+#include "server_peer.h"
+#include "server_peer_native.h"
 #include "system.h"
+
+// Every process the server touches must be held through a pidfd
+// (server_peer.cpp): a process that never authenticated, or that has died and
+// whose PID may now belong to someone else, is refused. There is no pidfd form
+// of process_vm_readv/writev, so a process can still die between the check
+// and the call. Since the server has no capabilities, the kernel's ptrace
+// check then still limits it to processes of its own user.
 
 size_t server_read_process_memory(int pid, void* address, void* buffer, size_t size)
 {
     if (size == 0)
     {
         return 0;
+    }
+
+    if (!server_process_handle(pid))
+    {
+        return (size_t)-1;
     }
 
     struct iovec local_iov = { buffer, size };
@@ -42,6 +56,11 @@ size_t server_write_process_memory(int pid, void* address, const void* buffer, s
         return 0;
     }
 
+    if (!server_process_handle(pid))
+    {
+        return (size_t)-1;
+    }
+
     struct iovec local_iov = { (void*)buffer, size };
     struct iovec remote_iov = { address, size };
 
@@ -50,16 +69,25 @@ size_t server_write_process_memory(int pid, void* address, const void* buffer, s
 
 void server_send_request(int pid, int tid)
 {
+    if (!server_process_handle(pid))
+    {
+        return;
+    }
     tgkill(pid, tid, SIGREQUEST);
 }
 
 void server_kill_process(int pid)
 {
-    kill(pid, SIGKILL);
+    auto handle = server_process_handle(pid);
+    if (handle)
+    {
+        handle->SendSignal(SIGKILL);
+    }
 }
 
 void server_close_connection(intptr_t conn_id)
 {
+    server_peer_forget(conn_id);
     close((int)conn_id);
 }
 

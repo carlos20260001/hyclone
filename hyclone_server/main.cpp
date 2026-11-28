@@ -20,6 +20,11 @@ int main(int argc, char** argv)
         std::cerr << "failed to initialize hyclone prefix." << std::endl;
         return 1;
     }
+    if (!server_init_runtime_dir())
+    {
+        std::cerr << "failed to initialize the hyclone runtime directory." << std::endl;
+        return 1;
+    }
     if (!server_setup_usermap())
     {
         std::cerr << "failed to setup hyclone usermap." << std::endl;

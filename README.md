@@ -79,6 +79,24 @@ cd ..
 
 The HyClone source directory must be placed in the same directory as Haiku, so that it could detect and copy the required object files.
 
+`make install` no longer gives `hyclone_server` file capabilities (`setcap`): those
+applied to every user on the machine and made a local root escalation possible.
+The server runs as an ordinary process of the user who starts it.
+
+To build only the host side (`hyclone_server`, `libhpkg` and the security tests),
+which needs no Haiku tree, configure with `-DHYCLONE_BUILD_GUEST=OFF` and run
+`ctest`.
+
+### Runtime directory
+
+The server keeps its socket, shared memory and log in a per-user runtime
+directory, `/run/user/<uid>/hyclone` (the tmpfs that systemd-logind creates for
+each user), never under `$HPREFIX`. Set `HYCLONE_RUNTIME_DIR` to an absolute
+path to use another directory. The server refuses to start if the directory is
+a symlink, belongs to another user, or is not mode 0700, and it accepts
+connections only from processes of its own user, identified by the kernel
+(`SO_PEERCRED` and a pidfd) rather than by what clients claim.
+
 ### Running HyClone
 
 In order to get Haiku apps running (`bash`, `gcc`,...), we need a Haiku installation with basic system directories, libraries, and configuration files.

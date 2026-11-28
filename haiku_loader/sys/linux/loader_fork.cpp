@@ -13,6 +13,7 @@
 #include "loader_servercalls.h"
 #include "loader_tls.h"
 #include "loader_vchroot.h"
+#include "hyclone_paths.h"
 #include "servercalls.h"
 
 extern bool loader_hserver_child_atfork();
@@ -53,8 +54,8 @@ int loader_fork()
                 continue;
             }
 
-            std::filesystem::path path = std::filesystem::path(gHaikuPrefix) / HYCLONE_SHM_NAME / std::to_string(areaInfo.area);
-            int fd = open(path.c_str(), O_RDWR);
+            std::string path = hyclone_runtime_dir() + "/" HYCLONE_RUNTIME_SHM "/" + std::to_string(areaInfo.area);
+            int fd = open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
 
             if (fd < 0)
             {

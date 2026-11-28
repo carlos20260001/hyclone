@@ -9,13 +9,16 @@
 #include <string>
 #include <sys/ioctl.h>
 #include <sys/poll.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
+#include "hyclone_paths.h"
 #include "servercalls.h"
+#include "server_peer.h"
 #include "server_prefix.h"
 #include "server_servercalls.h"
 #include "server_workers.h"
@@ -31,37 +34,101 @@ int server_main(int argc, char **argv)
     struct sockaddr_un addr;
     int status;
 
-    std::string hycloneSocketPath = std::filesystem::path(gHaikuPrefix) / HYCLONE_SOCKET_NAME;
+    bool foreground = false;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (strcmp(argv[i], "--foreground") == 0)
+        {
+            foreground = true;
+        }
+    }
+
+    // Detach before the socket exists. The PID that serves clients must not
+    // change afterwards: clients name it as their only allowed ptracer
+    // (PR_SET_PTRACER, see get_server_pid).
+    if (!foreground)
+    {
+        if (daemon(0, 0) != 0)
+        {
+            perror("daemon");
+        }
+        int logFd = openat(gHycloneRuntimeDirFd, HYCLONE_RUNTIME_LOG,
+            O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (logFd >= 0)
+        {
+            dup2(logFd, STDERR_FILENO);
+            close(logFd);
+        }
+    }
+
+    std::string hycloneSocketPath = gHycloneRuntimeDir + "/" HYCLONE_RUNTIME_SOCKET;
 
     // Prevent SIGPIPE from crashing the whole kernel server.
     signal(SIGPIPE, SIG_IGN);
 
-    unlink(hycloneSocketPath.c_str());
+    int listen_socket = -1;
 
-    int listen_socket = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (listen_socket < 0)
+    // Socket activation (systemd's sd_listen_fds protocol): systemd creates
+    // the socket with the right mode and passes it as fd 3.
+    const char* listenPid = getenv("LISTEN_PID");
+    const char* listenFds = getenv("LISTEN_FDS");
+    if (listenPid != NULL && listenFds != NULL
+        && atoi(listenPid) == getpid() && atoi(listenFds) >= 1)
     {
-        perror("socket");
-        return 1;
+        listen_socket = 3;
+        fcntl(listen_socket, F_SETFD, FD_CLOEXEC);
+        unsetenv("LISTEN_PID");
+        unsetenv("LISTEN_FDS");
+        unsetenv("LISTEN_FDNAMES");
     }
-
-    memset(&addr, 0, sizeof(struct sockaddr_un));
-
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, hycloneSocketPath.c_str(), sizeof(addr.sun_path) - 1);
-    status = bind(listen_socket, (const struct sockaddr *)&addr,
-                  sizeof(struct sockaddr_un));
-    if (status == -1)
+    else
     {
-        perror("bind");
-        return 1;
-    }
+        // Remove a stale socket left by an earlier server, but nothing else:
+        // the runtime directory was checked to be the user's own, mode 0700.
+        struct stat st;
+        if (fstatat(gHycloneRuntimeDirFd, HYCLONE_RUNTIME_SOCKET, &st, AT_SYMLINK_NOFOLLOW) == 0)
+        {
+            if (!S_ISSOCK(st.st_mode))
+            {
+                std::cerr << hycloneSocketPath << " exists and is not a socket." << std::endl;
+                return 1;
+            }
+            unlinkat(gHycloneRuntimeDirFd, HYCLONE_RUNTIME_SOCKET, 0);
+        }
 
-    status = listen(listen_socket, 128);
-    if (status == -1)
-    {
-        perror("listen");
-        return 1;
+        listen_socket = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (listen_socket < 0)
+        {
+            perror("socket");
+            return 1;
+        }
+
+        memset(&addr, 0, sizeof(struct sockaddr_un));
+
+        addr.sun_family = AF_UNIX;
+        if (hycloneSocketPath.size() >= sizeof(addr.sun_path))
+        {
+            std::cerr << "Socket path too long: " << hycloneSocketPath << std::endl;
+            return 1;
+        }
+        strncpy(addr.sun_path, hycloneSocketPath.c_str(), sizeof(addr.sun_path) - 1);
+
+        mode_t oldMask = umask(077);
+        status = bind(listen_socket, (const struct sockaddr *)&addr,
+                      sizeof(struct sockaddr_un));
+        umask(oldMask);
+        if (status == -1)
+        {
+            perror("bind");
+            return 1;
+        }
+
+        status = listen(listen_socket, 128);
+        if (status == -1)
+        {
+            perror("listen");
+            return 1;
+        }
     }
 
     std::cerr << "HyClone server listening on " << gHaikuPrefix << std::endl;
@@ -97,8 +164,6 @@ int server_main(int argc, char **argv)
     // Should be safe as we blocked SIGPIPE.
     read(pipefd[0], &pid, sizeof(pid));
 
-    daemon(0, 0);
-    freopen((std::filesystem::path(gHaikuPrefix) / ".hyclone.log").c_str(), "w", stderr);
 
     std::vector<pollfd> pollfds;
     pollfds.push_back({listen_socket, POLLIN, 0});
@@ -132,6 +197,11 @@ int server_main(int argc, char **argv)
                     {
                         perror("accept");
                         return 1;
+                    }
+                    if (!server_peer_accept(data_socket))
+                    {
+                        close(data_socket);
+                        continue;
                     }
                     std::cerr << "accepted connection" << std::endl;
                     pollfds.push_back({data_socket, POLLIN, 0});
@@ -182,6 +252,7 @@ int server_main(int argc, char **argv)
             {
             connection_close:
                 std::cerr << "Closing: " << fd << std::endl;
+                server_peer_forget(fd);
                 close(fd);
                 // For process that have already been gracefully disconnected,
                 // the call should silently fail with a B_BAD_VALUE on server_dispatch

@@ -66,9 +66,6 @@ if(HYCLONE_HOST_LINUX)
     target_link_libraries(hyclone_server PRIVATE pthread)
 endif()
 
+# hyclone_server runs unprivileged, as the user who owns the session. Do not
+# give it file capabilities: they apply to every user who runs the binary.
 install(TARGETS hyclone_server DESTINATION bin)
-if(HYCLONE_HOST_LINUX)
-    install(CODE "
-        message(STATUS \"Setting capabilities for hyclone_server\")
-        execute_process(COMMAND sudo setcap cap_sys_ptrace,cap_sys_nice,cap_sys_admin+eip ${CMAKE_INSTALL_PREFIX}/bin/hyclone_server)")
-endif()

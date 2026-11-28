@@ -5,20 +5,6 @@
 #include "server_prefix.h"
 #include "servercalls.h"
 
-static bool IsSubDir(const std::filesystem::path& parent, const std::filesystem::path& child)
-{
-    auto parentIt = parent.begin();
-    auto childIt = child.begin();
-
-    while (parentIt != parent.end() && childIt != child.end() && *parentIt == *childIt)
-    {
-        ++parentIt;
-        ++childIt;
-    }
-
-    return parentIt == parent.end();
-}
-
 bool MemoryService::CreateSharedFile(const std::string& name, size_t size, std::string& hostPath)
 {
     intptr_t handle = server_open_shared_file(name.c_str(), size, true);
@@ -29,7 +15,7 @@ bool MemoryService::CreateSharedFile(const std::string& name, size_t size, std::
 
     server_close_file(handle);
 
-    hostPath = (std::filesystem::path(gHaikuPrefix) / HYCLONE_SHM_NAME / name).string();
+    hostPath = server_shared_file_host_path(name);
     return true;
 }
 
@@ -54,7 +40,7 @@ bool MemoryService::CloneSharedFile(const std::string& name, const EntryRef& ref
 
     server_close_file(handle);
 
-    hostPath = (std::filesystem::path(gHaikuPrefix) / HYCLONE_SHM_NAME / name).string();
+    hostPath = server_shared_file_host_path(name);
     return true;
 }
 
@@ -247,11 +233,7 @@ void MemoryService::ReleaseSharedFile(const EntryRef& ref)
             }
             else
             {
-                auto sharedFilePath = std::filesystem::path(file.GetName());
-                if (IsSubDir(std::filesystem::path(gHaikuPrefix) / HYCLONE_SHM_NAME, sharedFilePath))
-                {
-                    std::filesystem::remove(sharedFilePath);
-                }
+                server_remove_shared_file(file.GetName());
             }
 
             _sharedFiles.erase(ref);

@@ -1,7 +1,9 @@
 #include <cstddef>
+#include <iostream>
 #include "haiku_errors.h"
 #include "process.h"
 #include "servercalls.h"
+#include "server_peer.h"
 #include "server_servercalls.h"
 #include "system.h"
 #include "thread.h"
@@ -24,7 +26,20 @@ intptr_t server_dispatch(intptr_t conn_id, intptr_t call_id,
         {
             case SERVERCALL_ID_connect:
             case SERVERCALL_ID_request_ack:
+            {
+                // These calls name the process and thread they come from.
+                // Accept the names only if the kernel agrees: the PID must be
+                // the connection's peer, and the TID one of its threads.
+                ServerPeer peer;
+                if (!server_peer_get(conn_id, peer) || peer.pid != (int)a1
+                    || !server_peer_owns_thread(conn_id, (int)a2))
+                {
+                    std::cerr << "Connection " << conn_id << " claimed pid " << a1
+                        << " tid " << a2 << ": refused" << std::endl;
+                    return B_NOT_ALLOWED;
+                }
                 std::tie(context.pid, context.tid) = std::tie(a1, a2);
+            }
             break;
             default:
                 const auto [pid, tid, isPrimary] = system.GetThreadFromConnection(conn_id);
