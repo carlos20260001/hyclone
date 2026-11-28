@@ -91,6 +91,23 @@ kernel or hardware (drivers, firmware); selecting one of those is an error. Use
 `list` instead of `install` to see what would be installed. `--local NAME=PATH`
 installs a locally built package instead of the manifest's.
 
+The release's own system package can be a little newer than the commit the
+guest objects come from. To make them match exactly, build the system
+packages from the same tree and build directory as the objects, then install
+them with `--local`:
+
+```
+. tools/airos-objects/pins.env
+podman run --rm --userns=keep-id -v $PWD:$PWD -w $PWD -e SOURCE_REVISION=$SOURCE_REVISION \
+    hyclone-objects-env \
+    $PWD/tools/airos-objects/build-system-packages.sh system buildtools generated.x86_64 system-packages
+python3 -I tools/hyclone-rootfs install ... \
+    --local haiku=system-packages/haiku.hpkg \
+    --local haiku_datatranslators=system-packages/haiku_datatranslators.hpkg
+```
+
+This is a much larger build than the objects alone (most of the system).
+
 Now, assuming that you're at `$CMAKE_INSTALL_PREFIX`, run:
 
 ```
