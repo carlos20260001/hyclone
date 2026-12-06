@@ -1,0 +1,485 @@
+# Rust port of the HyClone fork: architecture
+
+- **Status:** design only. No Rust code exists yet. Every crate named here is a
+  proposal.
+- **Branch:** `koan` of `carlos20260001/hyclone`, at `29f5351` (2026-11-28).
+- **Date:** 2026-12-06.
+- **Scope:** the host-side programs (`hyclone_server`, `haiku_loader`), the
+  package libraries (`libhpkg`, `hpkgvfs`), the guest syscall layer (`monika`)
+  and the tools. The objects HyClone links from the system build (libroot
+  objects, `runtime_loader` objects, `syscalls.o`) stay C/C++; they are not
+  HyClone's code.
+
+Facts are marked **Verified** (read in the fork or in Koan's tree on
+2026-12-06) or **Unverified** (reasoning, to be checked by a test).
+
+## 1. Goals and non-goals
+
+Goals:
+
+1. Memory safety where HyClone handles untrusted input: the server reads and
+   writes other processes' memory on their behalf, and parses `.hpkg` files a
+   user can download from any repository.
+2. Encode the phase 1 security fixes in types, so a later change cannot undo
+   them by accident. Example: a guest address can only be dereferenced through
+   an authenticated process handle (§5.3).
+3. One source of truth for the wire protocol and the guest ABI. Today the C
+   headers in `shared_headers/` (4473 lines, 60 files) are copied by hand into
+   three programs, and syscall arity drift is invisible (PLAN.md §2.1).
+4. Port gradually. Every step leaves a working HyClone, and the existing tests
+   (security, rootfs, objects, guest `bash`) judge every step.
+
+Non-goals:
+
+- No change to the wire protocol or the guest ABI during the port. A Rust
+  server must serve a C++ loader and a C++ monika, and the reverse.
+- No new runtime dependency for users: no Rust runtime and no shared Rust
+  libraries are installed. `.rlib` files are build intermediates only.
+- No async runtime (tokio). The server's model is blocking calls on worker
+  threads; it stays that way (§4.3).
+
+## 2. What runs where
+
+HyClone code runs in four contexts with different rules. The crate layout
+follows them.
+
+| Context | Today | Process | Rules for Rust |
+|---|---|---|---|
+| **Server** | `hyclone_server` (C++, 16 900 lines) | Its own daemon, one per user | `std`, threads, panics abort the process; systemd restarts it |
+| **Loader, host side** | `haiku_loader` (C++, 6052 lines) | The guest's own process: the loader maps `runtime_loader` and guest images into itself, then jumps into guest code | `std` allowed, but the process is shared with guest code (§6.1) |
+| **Guest syscall layer** | `monika` (C++, 8463 lines), linked into the guest `libroot.so` and `runtime_loader` | Inside guest code | `#![no_std]`, no allocator, no TLS, no unwinding, raw syscalls only (§6.2) |
+| **Tools** | `tools/hyclone-rootfs` (Python), test programs | Ordinary processes | `std` |
+
+**Verified** facts behind this table:
+
+- monika is built with `-fno-stack-protector -fno-exceptions
+  -fvisibility=hidden -fPIC` and linked `-nodefaultlibs -nostartfiles`
+  (`monika/CMakeLists.txt`). It reaches Linux through raw syscalls
+  (`linux_syscall.S`, `LINUX_SYSCALL*` macros).
+- monika reaches the loader through two function-pointer tables in the
+  extended commpage: `hostcalls` (43 entries) at `COMMPAGE_SIZE`, and
+  `servercalls` right after it (`shared_headers/extended_commpage.h:124-136`).
+- Guest TLS is the loader's glibc `thread_local` storage
+  (`haiku_loader/loader_tls.cpp`); nothing in the fork calls `arch_prctl`.
+  Guest threads are `pthread_create` threads
+  (`loader_spawn_thread.cpp:108`).
+- The wire protocol has 119 servercalls (`shared_headers/servercall_defs.h`),
+  each a fixed 7-word request (id plus 6 arguments) and a 1-word reply.
+
+## 3. Workspace layout
+
+One Cargo workspace at the root of the fork, next to the CMake project:
+
+```
+hyclone/
+├── Cargo.toml              workspace: members, shared deps, lints, profiles
+├── Cargo.lock
+├── rust-toolchain.toml     pinned toolchain (§7.1)
+├── rustfmt.toml            as Koan's yserver and smithay-koan
+├── clippy.toml
+├── .cargo/config.toml      vendored sources, offline builds (§7.2)
+├── vendor/                 `cargo vendor` output
+├── xtask/                  developer tasks: bindings, ABI checks, test runs
+└── crates/
+    ├── haiku-abi/          guest ABI types and constants            no_std  rlib
+    ├── hyclone-proto/      servercall/hostcall tables, wire format  no_std  rlib
+    ├── hyclone-convert/    errno, fcntl, signal, socket, ioctl maps no_std  rlib
+    ├── hyclone-sys/        raw Linux syscalls for no_std code       no_std  rlib
+    ├── hpkg/               .hpkg reader                             std     rlib
+    ├── hpkgvfs/            package tree for packagefs               std     rlib
+    ├── hyclone-auth/       peers, pidfds, remote memory             std     rlib
+    ├── hyclone-kernel/     teams, threads, ports, sems, areas       std     rlib
+    ├── hyclone-vfs/        VFS, file systems, node monitoring       std     rlib
+    ├── hyclone-server-core/ System, dispatch, transport             std     rlib
+    ├── hyclone-server/     the server                               std     bin
+    ├── hyclone-loader-core/ ELF loading, commpage, vchroot, client  std     rlib
+    ├── haiku-loader/       the loader                               std     bin
+    ├── monika-core/        syscall implementations                  no_std  rlib
+    ├── monika/             guest syscall layer                      no_std  staticlib
+    ├── hyclone-server-ffi/ transitional C ABI for the C++ server    std     staticlib
+    ├── hyclone-loader-ffi/ transitional C ABI for the C++ loader    std     staticlib
+    └── hyclone-rootfs/     package installer (optional port)        std     rlib + bin
+```
+
+### 3.1 Libraries are `.rlib`; only leaves are anything else
+
+Every library crate is an `rlib`, Rust's own library format:
+
+```toml
+[lib]
+crate-type = ["rlib"]   # explicit, although it is Cargo's default for libraries
+```
+
+Only **leaf** crates produce artifacts that leave Cargo:
+
+| Leaf crate | `crate-type` | Artifact | Consumer |
+|---|---|---|---|
+| `hyclone-server` | bin | `hyclone_server` | installed, systemd user unit |
+| `haiku-loader` | bin | `haiku_loader` | installed |
+| `monika` | `staticlib` | `libmonika.a` | CMake links it into the guest `libroot.so` and `runtime_loader`, as it links the C++ `monika` today |
+| `hyclone-server-ffi` | `staticlib` | `libhyclone_server_ffi.a` | the C++ server, while it still exists |
+| `hyclone-loader-ffi` | `staticlib` | `libhyclone_loader_ffi.a` | the C++ loader, while it still exists |
+| `hyclone-rootfs` | bin | `hyclone-rootfs` | installed, replacing the Python tool if ported |
+
+Why this split:
+
+- **One copy of `std` and `core` per final link.** Each `staticlib` bundles
+  its own copy of the Rust standard library. Two Rust `staticlib`s in one C
+  link give duplicate symbols. So each C/C++ link target gets **exactly one**
+  Rust `staticlib`, a facade crate that depends on the `rlib`s it needs and
+  re-exports their C functions. That is the reason for the `-ffi` crates.
+- **Rust-to-Rust links stay in Rust.** Between `rlib`s, generics,
+  inlining across crates and LTO work, and nothing has to go through a C ABI.
+- **`.rlib` is not a stable format.** It is tied to the exact compiler. The
+  whole workspace is built by one pinned toolchain (§7.1). No `.rlib` is ever
+  installed, packaged in a `.deb`, or reused across builds of different
+  compilers.
+- **No `dylib` or `cdylib`.** Nothing needs a Rust shared library, and Rust
+  has no stable dynamic ABI.
+
+### 3.2 Dependency graph
+
+| Crate | Depends on (workspace crates only) |
+|---|---|
+| `haiku-abi` | — |
+| `hyclone-proto` | `haiku-abi` |
+| `hyclone-convert` | `haiku-abi` |
+| `hyclone-sys` | `haiku-abi` |
+| `hpkg` | — |
+| `hpkgvfs` | `hpkg` |
+| `hyclone-auth` | `haiku-abi`, `hyclone-proto` |
+| `hyclone-kernel` | `haiku-abi`, `hyclone-proto`, `hyclone-auth` |
+| `hyclone-vfs` | `haiku-abi`, `hyclone-convert`, `hyclone-kernel`, `hpkgvfs` |
+| `hyclone-server-core` | `hyclone-proto`, `hyclone-convert`, `hyclone-auth`, `hyclone-kernel`, `hyclone-vfs` |
+| `hyclone-server` (bin) | `hyclone-server-core` |
+| `hyclone-loader-core` | `haiku-abi`, `hyclone-proto`, `hyclone-convert` |
+| `haiku-loader` (bin) | `hyclone-loader-core` |
+| `monika-core` | `haiku-abi`, `hyclone-proto`, `hyclone-convert`, `hyclone-sys` |
+| `monika` (staticlib) | `monika-core` |
+| `hyclone-server-ffi` (staticlib) | whatever the C++ server still calls: `hpkg`, `hpkgvfs`, later `hyclone-auth` |
+| `hyclone-loader-ffi` (staticlib) | whatever the C++ loader still calls |
+| `hyclone-rootfs` | — |
+
+Rules the graph enforces:
+
+- The `no_std` crates (`haiku-abi`, `hyclone-proto`, `hyclone-convert`,
+  `hyclone-sys`, `monika-core`) never depend on a `std` crate. CI builds them
+  for a `no_std` check (§8).
+- Nothing in the guest path depends on server or loader crates.
+- The server never depends on loader crates, and the loader never on server
+  crates. They share only `hyclone-proto` and `haiku-abi`, which is the
+  protocol.
+- `hpkg` and `hpkgvfs` know nothing about HyClone: they read packages and
+  could be published on their own.
+
+## 4. The crates
+
+### 4.1 Foundation (`no_std` rlibs)
+
+| Crate | Replaces | Contents |
+|---|---|---|
+| `haiku-abi` | `shared_headers/haiku_*.h`, `BeDefs.h`, the `arch/` headers | `#[repr(C)]` structs (`haiku_stat`, `haiku_team_info`, `haiku_thread_info`, `haiku_port_info`, …), constants, error codes as a `Status` newtype. Generated once from the C headers with bindgen by `xtask bindgen`, then **checked in**: no clang at build time. Each struct gets compile-time size and offset assertions, and a C++ test compiled against the same headers prints `sizeof`/`offsetof` for `xtask abi-check` to compare |
+| `hyclone-proto` | `servercalls.h`, `servercall_defs.h`, `extended_commpage.h`, `requests.h` | The servercall table as one `macro_rules!` list (name, id, argument types), the 7-word request and 1-word reply encoding, the `hostcalls`/`servercalls` commpage layouts, and the request (`SIGREQUEST`) protocol |
+| `hyclone-convert` | `monika/linux/*_conversion.*`, `errno_conversion.*`, `*_values.h` | Pure tables between guest and Linux values: errno, open flags, signals, socket options, ioctls. Shared by monika and the server, so the two can never disagree |
+| `hyclone-sys` | `linux_syscall.S`, `LINUX_SYSCALL*` | `syscall0`…`syscall6` in inline `asm!`, typed wrappers for the calls monika uses, and the signal-restorer trampoline. No libc |
+
+**Source of truth for the protocol during the port.** While any C++ program
+still speaks the protocol, `servercall_defs.h` stays the source of truth.
+`hyclone-proto`'s build script parses its `HYCLONE_SERVERCALLn(name, types…)`
+lines and generates the Rust table. A test fails if the generated table and
+the header disagree in count, order or arity. When the last C++ consumer is
+gone, the direction flips: the Rust list becomes the source and the header is
+deleted.
+
+### 4.2 Packages (`std` rlibs)
+
+| Crate | Replaces | Notes |
+|---|---|---|
+| `hpkg` | `libhpkg` (2954 lines without the vendored `magic_enum.hpp`) | Reads the package header, heap (zlib and zstd chunks), TOC and package attributes. Uses the `flate2` and `zstd` crates instead of system zlib and zstd. All length and offset arithmetic is checked: packages are untrusted input |
+| `hpkgvfs` | `hpkgvfs_analyze/src/lib` (part of its 1864 lines) | Builds the merged package tree that packagefs serves |
+
+**Parity test:** run the C++ and Rust readers over every package in a pinned
+prefix (the 30 base packages plus the two built system packages) and compare
+the full listing: paths, types, sizes, permissions, attributes. Then fuzz
+`hpkg` with `cargo fuzz` (the libFuzzer harness PLAN.md F6 asks for).
+
+### 4.3 Server (`std` rlibs and one bin)
+
+| Crate | Replaces | Contents |
+|---|---|---|
+| `hyclone-auth` | `server_peer.*`, `sys/linux/server_peer.cpp`, the `server_*_process_memory`, `server_kill_process` and fd-acquiring functions | Peer credentials (`SO_PEERCRED`, `SO_PEERPIDFD`), the pidfd registry, and `RemoteMem` (§5.3) |
+| `hyclone-kernel` | `process.*`, `thread.*`, `port.*`, `hsemaphore.*`, `area.*`, `image.*`, `kmessage.*`, `server_messaging.*`, the notification services | The emulated kernel objects and their registries |
+| `hyclone-vfs` | `server_vfs.*`, `server_filesystem.*`, `fs/*`, `server_nodemonitor.*`, `sys/linux/server_inotify.cpp`, `server_usermap.*` | VFS, the six file systems (bindfs, devfs, hostfs, packagefs, rootfs, systemfs), node monitoring, user map |
+| `hyclone-server-core` | `system.*`, `server_dispatch.cpp`, `server_workers.*`, `sys/linux/server_main.cpp`, `server_runtime.cpp`, `server_memory.*` | `System`, the dispatcher (generated from `hyclone-proto`), the accept/poll loop, socket activation, the runtime directory, shared memory |
+| `hyclone-server` | `main.cpp` | Argument parsing, logging setup, `main` |
+
+Concurrency stays as today: one poll thread accepts and reads requests, a
+worker pool runs blocking calls. In Rust: `rustix` for the syscalls (pidfds,
+`SO_PEERCRED`, `process_vm_readv`/`writev` through `libc`), `std::thread`,
+`parking_lot` or `std::sync` locks. Lock order is written down in
+`hyclone-kernel`'s docs and checked in debug builds.
+
+### 4.4 Loader (`std` rlib and one bin)
+
+`hyclone-loader-core` replaces `haiku_loader/*` and `sys/linux/*`: ELF loading
+of `runtime_loader`, the reserved address ranges, commpage setup (filling the
+`hostcalls` and `servercalls` tables with `extern "C"` functions),
+vchroot, fork and exec handling, the per-thread server connection
+(`PR_SET_PTRACER` included) and the request handler. `haiku-loader` is `main`.
+
+### 4.5 Guest syscall layer (`no_std`)
+
+- `monika-core` (rlib) holds the implementations, one module per current file:
+  `io`, `fcntl`, `mman`, `signal`, `socket`, `threading`, `time`, `userid`, …
+  Every function is `extern "C"` with the `_moni_` name and the exact C
+  signature.
+- `monika` (staticlib) is the leaf. It adds the dispatcher, the panic
+  handler (call `hostcalls->at_exit(1)` after `debug_output`), and nothing
+  else.
+- **The dispatcher becomes typed.** Today `gensyscalls` reads the guest
+  kernel's `syscalls.o` at build time and generates a fatal stub for every
+  syscall monika lacks, without checking argument counts. The Rust version:
+  1. `tools/airos-objects/export-objects.sh` also writes `syscalls.txt` (name,
+     argument count and sizes) into the object export, covered by its
+     `MANIFEST`.
+  2. `monika`'s build script reads it and generates the dispatch table.
+  3. A syscall monika implements with a different arity **fails the build**.
+     A missing one becomes an `ENOSYS` stub that logs once (PLAN.md §2.1),
+     except for a short deny-list that stays fatal.
+
+### 4.6 Transitional FFI facades
+
+While C++ and Rust coexist, `hyclone-server-ffi` and `hyclone-loader-ffi` are
+the only places with `#[unsafe(no_mangle)] extern "C"` functions for C++ to
+call. Each has a hand-written header under `include/` (no cbindgen, matching
+smithay-koan's `include/` headers). Each shrinks as its program moves to Rust,
+and is deleted with the last C++ file.
+
+## 5. Interfaces and safety rules
+
+### 5.1 `unsafe` policy
+
+- Workspace lints: `unsafe_op_in_unsafe_fn = "deny"`,
+  `clippy::undocumented_unsafe_blocks = "deny"`: every `unsafe` block carries
+  a `// SAFETY:` comment.
+- `#![forbid(unsafe_code)]` in `hpkg`, `hpkgvfs`, `hyclone-convert`,
+  `hyclone-proto`, `hyclone-kernel`, `hyclone-vfs` and `hyclone-rootfs`.
+- `unsafe` is allowed only in `haiku-abi` (layout assertions), `hyclone-sys`,
+  `hyclone-auth`, `hyclone-loader-core`, `monika-core`, `monika` and the
+  `-ffi` crates.
+
+### 5.2 Errors
+
+`thiserror` for library errors, as in yserver and smithay-koan. At the
+protocol edge every error turns into a guest `Status` (`haiku-abi`); the
+mapping lives in one function per crate, tested.
+
+### 5.3 Remote memory goes through the process handle
+
+The phase 1 fix (F2) holds only if every read or write of a client's memory
+goes through an authenticated, live process. The C++ code does that with a
+registry check in each function. In Rust it is a type:
+
+```rust
+/// An address inside a client process. It cannot be dereferenced here.
+#[derive(Clone, Copy)]
+pub struct RemotePtr<T> { addr: usize, _t: PhantomData<T> }
+
+/// Obtained only from an authenticated connection (SO_PEERCRED + pidfd).
+pub struct ProcessHandle { pidfd: OwnedFd, pid: Pid /* … */ }
+
+impl ProcessHandle {
+    pub fn read<T: FromBytes>(&self, p: RemotePtr<T>) -> Result<T, RemoteError>;
+    pub fn write<T: IntoBytes>(&self, p: RemotePtr<T>, v: &T) -> Result<(), RemoteError>;
+}
+```
+
+- Servercall arguments that are guest pointers decode to `RemotePtr<T>`, never
+  to a raw pointer or a `usize` the server could misuse.
+- `ProcessHandle` has no public constructor. `hyclone-auth` creates it from a
+  peer it authenticated, or from a verified child (`fork`).
+- `FromBytes`/`IntoBytes` come from `zerocopy`, so only plain-data types
+  cross the boundary.
+
+### 5.4 Compatibility tests between Rust and C++
+
+During the port each program has two implementations. CI runs the same test
+suites against both combinations that matter:
+
+| Server | Loader and monika | Suites |
+|---|---|---|
+| C++ | C++ | today's baseline |
+| Rust | C++ | security (23 checks), guest `bash` smoke test, guest syscall suite |
+| Rust | Rust | all of the above |
+
+A port step is done when its row passes with no change to the tests.
+
+## 6. Constraints specific to HyClone
+
+### 6.1 Rust `std` in a process shared with guest code (loader)
+
+The loader process runs guest code on its own threads. Three behaviours of a
+Rust `std` binary matter here (**Unverified** in this context; each needs a
+test before the loader port starts):
+
+1. **`SIGPIPE`.** At startup, a Rust binary sets `SIGPIPE` to ignored. An
+   ignored signal stays ignored across `execve`, so every guest program the
+   loader execs would inherit it, and pipelines such as `yes | head` would
+   change behaviour. The loader must restore `SIG_DFL` before running guest
+   code: `#[unix_sigpipe = "sig_dfl"]` once stable, or an explicit
+   `signal(SIGPIPE, SIG_DFL)` at the top of `main`.
+2. **Stack-overflow handlers.** `std` installs `SIGSEGV` and `SIGBUS`
+   handlers and alternate stacks on its own threads. Guest programs install
+   their own handlers through monika. The loader must check that guest
+   handlers replace `std`'s cleanly, and that guest threads (created by
+   `pthread_create` in the loader) work as before.
+3. **Signal handlers in Rust.** The `SIGREQUEST` handler
+   (`loader_requests.cpp`) runs on guest threads at any point. Only
+   async-signal-safe operations are allowed in it: no allocation, no locks,
+   no `std::io`.
+
+### 6.2 `no_std` guest code (monika)
+
+- `panic = "abort"`, and the panic handler never unwinds into guest code.
+- No allocator (`alloc` is not linked). Buffers come from the caller or the
+  stack, as in the C++ code, which uses `alloca`.
+- No `#[thread_local]`: guest TLS belongs to the loader's glibc
+  (`loader_tls.cpp`).
+- Memory functions (`memcpy`, `memset`, …) are emitted by `core` as calls.
+  Inside the guest `libroot.so` they resolve to libroot's own implementations,
+  as for the C++ monika today (**Unverified**; check the link map).
+- Exported symbols: only `_moni_*` and the dispatcher entry. `#[unsafe(no_mangle)]`
+  functions are exported from a Rust `staticlib` by default, so the libroot
+  link keeps using its version script (`libroot/libroot_versions`) to hide
+  everything else. Check with `nm -D` on the linked `libroot.so`.
+- The Rust code is compiled position-independent (the default for
+  `x86_64-unknown-linux-gnu` static libraries, **Unverified** for our
+  profile), so it can go into a shared object.
+- Stack protector: Rust emits none unless asked, which matches monika's
+  `-fno-stack-protector`.
+
+### 6.3 Panic strategy is workspace-wide
+
+`panic` is set per profile, for every crate in the build. Because the
+`no_std` crates are shared with monika, the whole workspace uses
+`panic = "abort"`. For the server this means a bug ends the process; systemd
+restarts it, and clients reconnect. That is safer than unwinding through
+locks shared with worker threads.
+
+## 7. Build integration
+
+### 7.1 Toolchain
+
+- `rust-toolchain.toml` pins an **exact** version, `1.99.1`: the version in
+  Koan's build image (**Verified**: `cargo 1.99.1`, `rustc 1.99.1` in
+  `localhost/airos-haiku-master_build` and on the host). Koan's own
+  workspaces pin `channel = "stable"`, which fits a project that always
+  builds with the latest image, but `.rlib` files are tied to the exact
+  compiler, and the fork's builds are meant to be reproducible (PLAN.md F5).
+- Edition 2024, `resolver = "3"`, as yserver and smithay-koan.
+- `rustfmt.toml` as Koan's (`unstable_features = true`,
+  `imports_granularity = "Crate"`); formatting with `cargo +nightly fmt`.
+
+### 7.2 Offline, vendored builds
+
+The fork's build must not reach the network (F5). Unlike smithay-koan (whose
+crates are not vendored yet), the workspace vendors everything:
+
+- `cargo vendor vendor/` with the output committed, and
+  `.cargo/config.toml` replacing crates.io with the `vendor` directory.
+- Every Cargo call in CMake and CI uses `--locked --offline`.
+- A CI job builds with `--network=none` to prove it.
+- Dependency policy: few, mainstream crates (`rustix`, `libc`, `zerocopy`,
+  `thiserror`, `log`, `flate2`, `zstd`, `sha2`, and `bindgen` only inside
+  `xtask`). Each new dependency needs a line in `docs/rust/DEPENDENCIES.md`
+  saying why.
+
+### 7.3 CMake drives Cargo
+
+As smithay-koan does in Koan (**Verified**: `src/add-ons/smithay-koan/
+CMakeLists.txt`): one `add_custom_target` runs Cargo with `CARGO_HOME` and
+`CARGO_TARGET_DIR` inside the CMake build tree, and an `IMPORTED` target
+wraps each leaf artifact.
+
+```cmake
+option(HYCLONE_RUST_HPKG    "Use the Rust hpkg reader"      OFF)
+option(HYCLONE_RUST_SERVER  "Build the server from Rust"    OFF)
+option(HYCLONE_RUST_LOADER  "Build the loader from Rust"    OFF)
+option(HYCLONE_RUST_MONIKA  "Build monika from Rust"        OFF)
+```
+
+- Each option switches one program between its C++ and Rust implementation.
+  Defaults stay `OFF` until that program's row in §5.4 passes, then flip to
+  `ON`, and the C++ code is removed one release later.
+- `HYCLONE_BUILD_GUEST=OFF` still builds without guest objects. `monika`'s
+  build script needs `syscalls.txt` from the object export, so it is built
+  only when the guest is.
+- Cargo's profile follows `CMAKE_BUILD_TYPE` (Debug → `dev`, otherwise
+  `release`), as in smithay-koan.
+
+## 8. Quality gates
+
+What CI runs, in addition to today's tests:
+
+- `cargo +nightly fmt -- --check`
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`
+- `cargo test --workspace --locked --offline`
+- `cargo build -p haiku-abi -p hyclone-proto -p hyclone-convert -p hyclone-sys
+  -p monika-core --target x86_64-unknown-none` to prove the `no_std` crates
+  stay `no_std` (**Unverified**: whether `hyclone-sys`'s Linux syscalls
+  compile cleanly for that target needs a `cfg`).
+- `xtask abi-check`: every `haiku-abi` struct's size and field offsets equal
+  the C headers'.
+- `xtask proto-check`: the generated servercall table equals
+  `servercall_defs.h`.
+- `cargo fuzz` on `hpkg` and on the servercall decoder, time-boxed.
+
+## 9. Port order
+
+| Phase | Work | Depends on | Estimate (Unverified) | Done when |
+|---|---|---|---|---|
+| R0 | Workspace, toolchain pin, vendoring, CMake glue, CI gates; `haiku-abi`, `hyclone-proto`, `hyclone-convert` with their checks | — | 1–2 weeks | All gates green; no behaviour change |
+| R1 | `hpkg` and `hpkgvfs`; the C++ server calls them through `hyclone-server-ffi` (`HYCLONE_RUST_HPKG`) | R0 | 2–3 weeks | Parity test on all prefix packages; fuzzing runs; guest `bash` passes |
+| R2 | The server in Rust: `hyclone-auth`, `hyclone-kernel`, `hyclone-vfs`, `hyclone-server-core`, `hyclone-server` (`HYCLONE_RUST_SERVER`) | R1 | 8–12 weeks | §5.4 row "Rust / C++" passes, including all 23 security checks |
+| R3 | The loader in Rust (`HYCLONE_RUST_LOADER`), after the §6.1 tests | R2 | 4–6 weeks | §5.4 row "Rust / Rust" passes for the loader; `SIGPIPE` and signal tests pass |
+| R4 | monika in Rust, with the typed dispatcher (`HYCLONE_RUST_MONIKA`) | R0, `syscalls.txt` in the export | 6–10 weeks | Guest syscall suite passes; build fails on arity drift |
+| R5 | Remove the C++ code, the FFI facades and `servercall_defs.h`; flip the protocol's source of truth to Rust | R2–R4 | 1 week | No C++ left outside the guest objects |
+
+**Why the server goes as one piece (R2) rather than file by file:**
+`System` holds one lock over every registry and calls across all of them.
+Moving it piecewise would put that lock on both sides of an FFI boundary.
+The protocol is the clean seam instead: a Rust server can replace the C++
+server whole, because `hyclone-proto` keeps the wire format identical, and
+the C++ loader and monika keep working against it.
+
+**Why monika is last:** it is the riskiest (freestanding, inside guest
+processes), it benefits most from the typed dispatcher, and the PLAN.md §2.1
+syscall catch-up can continue in C++ meanwhile and be ported with it.
+
+## 10. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| The server rewrite (R2) drifts in behaviour from the C++ server in ways the tests do not cover | Guest apps break | Port the guest syscall suite (PLAN.md §2.1) before R2; record servercall traces from the C++ server and replay them against the Rust one |
+| `std` behaviour in the shared loader process (§6.1) | Subtle guest bugs (pipes, signals) | Tests first; if needed, the loader core can run with `std` but without `std`'s runtime setup (`#![no_main]` with a C `main`) |
+| Rust in monika pulls in symbols that clash with the guest libroot | Link errors or wrong symbol resolution | Version script; `nm` checks in CI; R4 starts with a spike linking one function |
+| Vendored dependencies grow the repository | Larger clones | Few crates; review each (§7.2) |
+| Upstream HyClone becomes active again | Merging upstream C++ changes gets harder after R2 | Upstream is inactive (last maintainer change 2025-05-12); accepted |
+| arm64 | The `no_std` syscall layer and `asm!` are per-architecture | Keep architecture code in `hyclone-sys::arch::{x86_64, aarch64}` from R0 |
+
+## 11. Open decisions
+
+1. **Port the server whole (R2) or file by file?** Recommended: whole, behind
+   `HYCLONE_RUST_SERVER` (§9).
+2. **Port monika at all?** It is freestanding C++ with few dependencies.
+   Recommended: yes, for the typed dispatcher, but after the server and the
+   loader, and only if R2 and R3 went well.
+3. **Toolchain pin:** exact `1.99.1` (recommended, reproducible) or `stable`
+   as Koan's workspaces.
+4. **Vendoring:** commit `vendor/` (recommended, offline builds) or fetch with
+   `--locked` as smithay-koan does today.
+5. **Port `tools/hyclone-rootfs` to Rust?** Optional. A Rust binary removes
+   the Python dependency from the installed package; the Python tool and its
+   17 tests already work.
+6. **Where the workspace lives:** at the fork's root (recommended: one
+   `Cargo.toml` next to `CMakeLists.txt`) or under `rust/`.
