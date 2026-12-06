@@ -251,7 +251,7 @@ vchroot, fork and exec handling, the per-thread server connection
 
 While C++ and Rust coexist, `hyclone-server-ffi` and `hyclone-loader-ffi` are
 the only places with `#[unsafe(no_mangle)] extern "C"` functions for C++ to
-call. Each has a hand-written header under `include/` (no cbindgen, matching
+call (boundaries B5 and B6, §5.5; data rules in §5.6, header checks in §5.7). Each has a hand-written header under `include/` (no cbindgen, matching
 smithay-koan's `include/` headers). Each shrinks as its program moves to Rust,
 and is deleted with the last C++ file.
 
@@ -313,6 +313,106 @@ suites against both combinations that matter:
 | Rust | Rust | all of the above |
 
 A port step is done when its row passes with no change to the tests.
+
+### 5.5 FFI boundaries
+
+Every place where Rust meets code compiled from another language, in one
+table. "Direction" is who calls whom.
+
+| # | Boundary | Direction | Defined by | Lives in | Stays after R5? |
+|---|---|---|---|---|---|
+| B1 | System libroot objects → monika: the `_kern_*` syscall entry points | C → Rust | The system tree's `syscalls.h` (the export's `syscalls.txt`, §4.5) | `monika` (generated dispatcher, exports `_kern_*`) → `monika-core` (`_moni_*`) | Yes |
+| B2 | monika → loader: the `hostcalls` and `servercalls` tables in the extended commpage | Rust (or C++) → function pointers filled by the loader | `extended_commpage.h` (43 hostcalls), `servercall_defs.h` (119 servercalls); `hyclone-proto` once flipped | `hyclone-proto` (the table types), `hyclone-loader-core` (fills them), `monika-core` (calls them) | Yes, both sides Rust |
+| B3 | Loader → `runtime_loader`: `dlopen` of HyClone's `runtime_loader`, then a call to its `runtime_loader` symbol (`loader_runtime.cpp:30-38`, **Verified**) | Rust → C | The system tree's `runtime_loader` entry signature | `hyclone-loader-core` | Yes |
+| B4 | Host system libraries: glibc through the `libc` and `rustix` crates; `flate2` and `zstd` bring their own C code | Rust → C | Those crates | `hyclone-auth`, `hyclone-server-core`, `hyclone-loader-core`, `hpkg` | Yes |
+| B5 | C++ server → Rust (`hpkg`, later `hyclone-auth`) | C++ → Rust | Hand-written `include/hyclone_server_ffi.h` | `hyclone-server-ffi` | No (removed in R5) |
+| B6 | C++ loader → Rust | C++ → Rust | Hand-written `include/hyclone_loader_ffi.h` | `hyclone-loader-ffi` | No (removed in R5) |
+| B7 | C++ monika ↔ Rust conversion tables, if R4 is split | C++ → Rust | — | Not planned: monika moves whole (R4) | — |
+
+There is no FFI between the server and the loader or monika: they talk over
+the socket, through `hyclone-proto`'s wire format.
+
+Rules per boundary:
+
+- **B1** functions keep the exact system signatures: same argument count,
+  widths and return type (`status_t` is `int32`, sizes `int64`). The
+  generated dispatcher is the only code that touches the raw argument block;
+  `_moni_*` functions get typed arguments.
+- **B2** tables are `#[repr(C)]` structs of `Option<unsafe extern "C" fn(...)>`
+  in `hyclone-proto`. The loader fills them once, then the commpage is
+  remapped read-only (as `mprotect(commpage, …, PROT_READ)` does today). An
+  unset entry is a bug the loader's own test catches, not a runtime check.
+- **B3** is one `unsafe` function in `hyclone-loader-core::runtime`, the only
+  place that calls into system code directly.
+- **B4** goes through `rustix` wherever it covers the call, and through
+  `libc` only where it does not (`process_vm_readv`/`writev`). No crate other
+  than those listed in §5.1 calls `libc` directly.
+- **B5 and B6** exist only during the port; each function in them is a thin
+  wrapper around a safe Rust function in an `rlib`, with no logic of its own.
+
+### 5.6 Rules for data crossing a boundary
+
+**Calling convention and types.** Every boundary function is
+`extern "C"` (the System V x86_64 ABI, aarch64 AAPCS later). Arguments use
+fixed-width types from `core::ffi` and `haiku-abi` (`i32`, `i64`, `usize`,
+`c_int`), never `bool` from C++ without a check (B2's `bool` returns become
+`u8` compared with 0), never Rust enums: a value from C is checked into an
+enum on the Rust side.
+
+**Ownership.** The rule is "who allocates, frees":
+
+| Case | Rule |
+|---|---|
+| Buffer passed by C for Rust to read or fill | Borrowed for the call only; Rust turns `(ptr, len)` into a slice after checking `ptr` is not null when `len > 0`, and never keeps it |
+| Object created by Rust and handed to C (for example the `idmap_*` handles in B2, or an `hpkg` package in B5) | An opaque pointer from `Box::into_raw`; C gets a matching `*_destroy` function that calls `Box::from_raw`. C never frees it with `free()` |
+| Object created by C and handed to Rust | Rust wraps it in a type whose `Drop` calls the C destroy function, or borrows it for the call only |
+| Strings from C | `*const c_char` read with `CStr::from_ptr` after a null check, then length-limited (`PATH_MAX`, `B_OS_NAME_LENGTH`) |
+| Strings to C | A caller-provided buffer and size, filled and NUL-terminated by Rust, as the guest ABI does today; Rust never returns a pointer to a temporary `CString` |
+| Flattened argument blocks (`exec`, `spawn` in B2) | Parsed by one function in `hyclone-proto` with every offset and count checked against the block size |
+
+**Errors.** A boundary function returns a status, never panics and never
+sets errno for the other side:
+
+- Guest-facing functions (B1, B2) return guest `status_t` values from
+  `haiku-abi`. Linux `errno` values are converted with `hyclone-convert`,
+  in one place per crate.
+- Rust functions behind B5/B6 return `i32` status codes from one shared enum
+  in the facade header; the C++ caller maps them as it maps its own errors
+  today.
+- glibc's `errno` (B4) is read by `rustix`/`libc` and turned into `io::Error`
+  immediately; it never leaks to guest code, whose errno belongs to the guest
+  libroot.
+
+**Panics.** `panic = "abort"` everywhere (§6.3), so no unwind ever crosses a
+boundary. Code behind B1 and B2 must not panic on bad input from the guest:
+lints `clippy::unwrap_used`, `clippy::expect_used`, `clippy::indexing_slicing`
+and `clippy::arithmetic_side_effects` are `deny` in `monika-core`,
+`hyclone-proto` and `hyclone-loader-core`.
+
+**Threads and signals.** B1 and B2 functions run on guest threads, and a
+guest can call a syscall from inside its own signal handler. Today the
+loader's hostcall locks are `std::mutex` and condition variables
+(`loader_mutex.cpp`, **Verified**), which are not async-signal-safe either.
+The Rust port keeps the same semantics with `std::sync` and adds nothing
+less safe. It does record the gap: which hostcalls a guest signal handler
+can reach, and whether any of them takes a lock, needs a test before R3
+(**Unverified**).
+
+### 5.7 Bindings: what is generated, by what, and how drift is caught
+
+| Binding | Source of truth | Generator | When it runs | Checked in? | Drift check |
+|---|---|---|---|---|---|
+| `haiku-abi` types and constants | `shared_headers/*.h` | `bindgen` in `xtask bindgen` (pinned version, an allowlist of types and constants, with bindgen's own layout tests kept) | By hand, after a header change or a pin bump | Yes, as `src/generated.rs`; the build needs no clang | `xtask bindgen --check` regenerates into a temporary file and fails if it differs (CI); `xtask abi-check` compares sizes and offsets with a C++ program compiled against the same headers |
+| `hyclone-proto` servercall table | `servercall_defs.h` until R5, then the Rust list | `hyclone-proto`'s `build.rs` (a small parser for the `HYCLONE_SERVERCALLn` lines, no bindgen) | Every build | No (generated into `OUT_DIR`) | A unit test compares the count, order and arity with the header; after R5 an `xtask proto-header` generates a C header for any remaining C reader |
+| `hyclone-proto` commpage layout (`hostcalls`, offsets) | `extended_commpage.h` until R5 | `bindgen` in `xtask bindgen` (part of the `haiku-abi` run) | By hand | Yes | `xtask abi-check`: offsets of each table entry and `EXTENDED_COMMPAGE_*` values |
+| monika dispatcher | The export's `syscalls.txt` (from the pinned system tree) | `monika`'s `build.rs` | Every guest build | No | The build fails on an arity mismatch (§4.5); the export's `MANIFEST` covers `syscalls.txt` |
+| Facade headers (B5, B6) | The Rust facade functions | Hand-written (no cbindgen: two small, short-lived headers, as smithay-koan does) | When a facade function changes | Yes, `include/*.h` | A C++ test in `tests/ffi/` includes each header and calls every function with the declared types, compiled with `-Werror`; `xtask ffi-check` compares the header's prototypes with the `extern "C"` items in the facade crate |
+| libc and syscalls | glibc, Linux | `libc` and `rustix` crates | — | Vendored | Their own tests |
+
+Pins: `bindgen` is a dependency of `xtask` only, pinned in `Cargo.lock` and
+vendored. The clang it needs is the build image's
+(`localhost/airos-haiku-master_build`); the version used is recorded in a
+comment at the top of each generated file.
 
 ## 6. Constraints specific to HyClone
 
@@ -432,6 +532,10 @@ What CI runs, in addition to today's tests:
   the C headers'.
 - `xtask proto-check`: the generated servercall table equals
   `servercall_defs.h`.
+- `xtask bindgen --check`: regenerating the checked-in bindings changes
+  nothing (§5.7).
+- `xtask ffi-check` and the C++ tests in `tests/ffi/`: the facade headers
+  match the Rust functions (§5.7).
 - `cargo fuzz` on `hpkg` and on the servercall decoder, time-boxed.
 
 ## 9. Port order
