@@ -1,0 +1,18 @@
+[package]
+name = "hyclone-proto"
+description = "HyClone's servercall table and wire format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+haiku-abi.workspace = true
+
+[lints]
+workspace = true

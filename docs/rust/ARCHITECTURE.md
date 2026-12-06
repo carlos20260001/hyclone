@@ -1,7 +1,8 @@
 # Rust port of the HyClone fork: architecture
 
-- **Status:** design only. No Rust code exists yet. Every crate named here is a
-  proposal.
+- **Status:** phase R0 implemented (§12): the workspace, `haiku-abi`,
+  `hyclone-proto`, `hyclone-convert` and `xtask`. Every other crate named here
+  is still a proposal.
 - **Branch:** `koan` of `carlos20260001/hyclone`, at `29f5351` (2026-11-28).
 - **Date:** 2026-12-06.
 - **Scope:** the host-side programs (`hyclone_server`, `haiku_loader`), the
@@ -57,7 +58,8 @@ follows them.
   (`monika/CMakeLists.txt`). It reaches Linux through raw syscalls
   (`linux_syscall.S`, `LINUX_SYSCALL*` macros).
 - monika reaches the loader through two function-pointer tables in the
-  extended commpage: `hostcalls` (43 entries) at `COMMPAGE_SIZE`, and
+  extended commpage: `hostcalls` (72 function pointers, 576 bytes; an earlier
+  version of this document said 43) at `COMMPAGE_SIZE`, and
   `servercalls` right after it (`shared_headers/extended_commpage.h:124-136`).
 - Guest TLS is the loader's glibc `thread_local` storage
   (`haiku_loader/loader_tls.cpp`); nothing in the fork calls `arch_prctl`.
@@ -322,7 +324,7 @@ table. "Direction" is who calls whom.
 | # | Boundary | Direction | Defined by | Lives in | Stays after R5? |
 |---|---|---|---|---|---|
 | B1 | System libroot objects → monika: the `_kern_*` syscall entry points | C → Rust | The system tree's `syscalls.h` (the export's `syscalls.txt`, §4.5) | `monika` (generated dispatcher, exports `_kern_*`) → `monika-core` (`_moni_*`) | Yes |
-| B2 | monika → loader: the `hostcalls` and `servercalls` tables in the extended commpage | Rust (or C++) → function pointers filled by the loader | `extended_commpage.h` (43 hostcalls), `servercall_defs.h` (119 servercalls); `hyclone-proto` once flipped | `hyclone-proto` (the table types), `hyclone-loader-core` (fills them), `monika-core` (calls them) | Yes, both sides Rust |
+| B2 | monika → loader: the `hostcalls` and `servercalls` tables in the extended commpage | Rust (or C++) → function pointers filled by the loader | `extended_commpage.h` (72 hostcalls), `servercall_defs.h` (119 servercalls); `hyclone-proto` once flipped | `hyclone-proto` (the table types), `hyclone-loader-core` (fills them), `monika-core` (calls them) | Yes, both sides Rust |
 | B3 | Loader → `runtime_loader`: `dlopen` of HyClone's `runtime_loader`, then a call to its `runtime_loader` symbol (`loader_runtime.cpp:30-38`, **Verified**) | Rust → C | The system tree's `runtime_loader` entry signature | `hyclone-loader-core` | Yes |
 | B4 | Host system libraries: glibc through the `libc` and `rustix` crates; `flate2` and `zstd` bring their own C code | Rust → C | Those crates | `hyclone-auth`, `hyclone-server-core`, `hyclone-loader-core`, `hpkg` | Yes |
 | B5 | C++ server → Rust (`hpkg`, later `hyclone-auth`) | C++ → Rust | Hand-written `include/hyclone_server_ffi.h` | `hyclone-server-ffi` | No (removed in R5) |
@@ -587,3 +589,55 @@ syscall catch-up can continue in C++ meanwhile and be ported with it.
    17 tests already work.
 6. **Where the workspace lives:** at the fork's root (recommended: one
    `Cargo.toml` next to `CMakeLists.txt`) or under `rust/`.
+
+## 12. Phase R0 as implemented
+
+R0 is done (2026-12-06). Where the implementation settled a question or
+corrected this document:
+
+- **Decisions taken** (§11): exact toolchain pin `1.99.1`; `vendor/`
+  committed; the workspace at the fork's root. Decisions 1, 2 and 5 are still
+  open.
+- **`xtask` is its own workspace** with its own `Cargo.lock`, run through
+  `xtask/run.sh`. The repository's `.cargo/config.toml` restricts every build
+  to `vendor/`, and Cargo reads configuration from the current directory, so
+  the script starts Cargo outside the repository. bindgen's dependency tree
+  therefore never enters the vendored, offline build. `vendor/` holds only
+  `libc` (a test dependency).
+- **Error constants come from the C++ compiler, not bindgen.** The
+  `B_*`/`HAIKU_POSIX_*` values in `haiku_errors.h` go through `INT_MIN` and
+  function-like macros (`B_TO_POSIX_ERROR`), which bindgen's macro parser
+  cannot evaluate, and its clang fallback did not work with these C++
+  headers. `xtask bindgen` compiles a small C++ program that prints each value
+  into `crates/haiku-abi/src/errors.rs`, with a `static_assert` that each is
+  an `int`. bindgen keeps the types, the commpage layout and the simple
+  constants (`src/generated.rs`); it skips `haiku_errors.h`.
+- **Host-dependent aliases are not bound.** `HAIKU_O_RWMASK`,
+  `HAIKU_O_NDELAY` and `HAIKU_O_NOCACHE` expand to the *host's* `O_ACCMODE`,
+  `O_NONBLOCK` and `O_DIRECT` in any C++ file that includes `<fcntl.h>`
+  first.
+- **`hyclone-convert` needs no C library.** It carries its own Linux values
+  (`src/linux.rs`); a test compares each one with `libc` on the build machine.
+  It ports what the C++ code implements: errno (`LinuxToB`), open flags in
+  both directions, and `lseek` whence. `FcntlBToLinux` is declared but never
+  defined in the C++ code, so there was nothing to port.
+- **Parity with the C++ code, quirks included.** `tests/parity.rs` checks 455
+  cases against the output of the C++ functions. Two quirks are kept on
+  purpose and documented in the code: guest bit `0x4000` maps to `O_DIRECT`,
+  and Linux `O_DIRECT` also sets it (the `HAIKU_O_NOCACHE` alias above); and
+  a flag is set when *any* of its Linux bits is, so `O_DSYNC` alone also sets
+  the guest's `O_SYNC` and `O_RSYNC`. Fixing either is a change to both
+  implementations.
+- **`hyclone-proto`** parses `servercall_defs.h` in its build script, fails
+  the build on a line it does not understand or an argument count that does
+  not match, and is checked against a fixture printed by the C++ compiler
+  (119 calls, names, ids and argument types).
+- **`xtask abi-check`** (§5.7, §8) is not a separate command yet. bindgen's
+  layout assertions are compile-time checks of the same sizes and offsets
+  clang computes for the C++ code, which covers it for now.
+- **Build and CI:** `-DHYCLONE_BUILD_RUST=ON` (default `OFF` until a program
+  uses Rust) builds the workspace from CMake and adds a `rust` test to ctest.
+  The `rust` CI job runs formatting, clippy with `-D warnings`, the tests, a
+  build of the three `no_std` crates for `x86_64-unknown-none`, and both
+  `xtask` checks. That job has not run on GitHub yet.
+

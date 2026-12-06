@@ -1,0 +1,119 @@
+0 connect 6 int;int;intptr_t;intptr_t;intptr_t;intptr_t
+1 disconnect 0 
+2 request_ack 2 int;int
+3 request_read 1 void*
+4 request_reply 1 intptr_t
+5 debug_output 2 const char*;size_t
+6 set_scheduler_mode 1 int
+7 get_scheduler_mode 0 
+8 register_image 2 void*;size_t
+9 get_image_info 3 int;void*;size_t
+10 get_next_image_info 4 int;int*;void*;size_t
+11 unregister_image 1 int
+12 image_relocated 1 int
+13 shutdown 1 bool
+14 register_area 2 void*;unsigned int
+15 share_area 5 int;intptr_t;size_t;char*;size_t
+16 get_shared_area_path 3 int;char*;size_t
+17 transfer_area 5 int;void**;unsigned int;int;int
+18 get_area_info 2 int;void*
+19 get_next_area_info 4 int;void*;void*;void*
+20 unregister_area 1 int
+21 set_area_protection 2 int;unsigned int
+22 resize_area 2 int;size_t
+23 area_for 1 void*
+24 unmap_memory 2 void*;size_t
+25 set_memory_protection 3 void*;size_t;unsigned int
+26 set_memory_lock 3 void*;size_t;int
+27 register_entry_ref 3 unsigned long long;unsigned long long;int
+28 register_entry_ref_child 6 unsigned long long;unsigned long long;unsigned long long;unsigned long long;const char*;size_t
+29 get_entry_ref 5 unsigned long long;unsigned long long;void*;void*;bool
+30 fork 1 int
+31 exec 1 bool
+32 wait_for_fork_unlock 0 
+33 create_port 3 int;const char*;size_t
+34 close_port 1 int
+35 delete_port 1 int
+36 find_port 2 const char*;size_t
+37 port_buffer_size_etc 3 int;unsigned int;unsigned long long
+38 get_port_info 2 int;void*
+39 get_next_port_info 3 int;int*;void*
+40 port_count 1 int
+41 set_port_owner 2 int;int
+42 read_port_etc 6 int;int*;void*;size_t;unsigned int;unsigned long long
+43 write_port_etc 6 int;int;const void*;size_t;unsigned int;unsigned long long
+44 get_port_message_info_etc 5 int;void*;size_t;unsigned int;unsigned long long
+45 create_sem 3 int;const char*;size_t
+46 acquire_sem 1 int
+47 acquire_sem_etc 4 int;unsigned int;unsigned int;unsigned long long
+48 release_sem 1 int
+49 release_sem_etc 3 int;unsigned int;unsigned int
+50 delete_sem 1 int
+51 get_sem_count 2 int;int*
+52 get_system_sem_count 0 
+53 read_fs_info 2 int;void*
+54 next_device 1 int*
+55 mount 6 void*;void*;void*;unsigned int;const char*;size_t
+56 unmount 3 const char*;size_t;unsigned int
+57 read_stat 6 int;const char*;size_t;bool;void*;size_t
+58 write_stat 6 int;const char*;size_t;bool;const void*;int
+59 stat_attr 4 int;const char*;size_t;void*
+60 transform_dirent 3 int;void*;size_t
+61 register_fd 5 int;int;const char*;size_t;bool
+62 register_fd1 5 int;unsigned long long;unsigned long long;const char*;size_t
+63 register_parent_dir_fd 4 int;int;char*;size_t
+64 register_dup_fd 2 int;int
+65 register_attr_fd 5 int;int;void*;void*;bool
+66 unregister_fd 1 int
+67 setcwd 4 int;const char*;size_t;bool
+68 getcwd 3 char*;size_t;bool
+69 change_root 3 const char*;size_t;bool
+70 get_root 2 char*;size_t
+71 normalize_path 5 const char*;size_t;bool;char*;size_t
+72 vchroot_expandat 6 int;const char*;size_t;bool;char*;size_t
+73 get_attr_path 6 int;void*;void*;unsigned int;int;void*
+74 read_attr 6 int;const char*;size_t;size_t;void*;size_t
+75 write_attr 6 int;void*;unsigned int;size_t;const void*;size_t
+76 remove_attr 3 int;const char*;size_t
+77 ioctl 4 int;unsigned int;void*;size_t
+78 register_thread_info 1 void*
+79 get_thread_info 2 int;void*
+80 get_next_thread_info 3 int;int*;void*
+81 rename_thread 3 int;const char*;size_t
+82 set_thread_priority 2 int;int
+83 suspend_thread 1 int
+84 resume_thread 1 int
+85 wait_for_resume 0 
+86 block_thread 2 int;unsigned long long
+87 unblock_thread 2 int;int
+88 send_data 4 int;int;const void*;size_t
+89 receive_data 3 int*;void*;size_t
+90 register_user_thread 1 void*
+91 get_team_info 2 int;void*
+92 get_next_team_info 2 int*;void*
+93 get_extended_team_info 5 int;unsigned int;void*;size_t;size_t*
+94 register_team_info 1 void*
+95 notify_loading_app 1 int
+96 wait_for_app_load 1 int
+97 register_messaging_service 2 int;int
+98 unregister_messaging_service 0 
+99 start_watching_system 4 int;unsigned int;int;int
+100 stop_watching_system 4 int;unsigned int;int;int
+101 start_watching 5 unsigned long long;unsigned long long;unsigned int;int;unsigned int
+102 stop_watching 4 unsigned long long;unsigned long long;int;unsigned int
+103 stop_notifying 2 int;unsigned int
+104 get_safemode_option 4 const char*;size_t;char*;size_t*
+105 uid_for 1 intptr_t
+106 gid_for 1 intptr_t
+107 hostuid_for 1 int
+108 hostgid_for 1 int
+109 getuid 1 bool
+110 getgid 1 bool
+111 setregid 5 int;int;bool;intptr_t*;intptr_t*
+112 setreuid 5 int;int;bool;intptr_t*;intptr_t*
+113 getgroups 2 size_t;int*
+114 setgroups 3 size_t;const int*;intptr_t*
+115 install_default_debugger 1 int
+116 install_team_debugger 2 int;int
+117 register_nub 3 int;int;int
+118 get_server_pid 0 

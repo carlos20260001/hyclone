@@ -1,0 +1,4 @@
+# As Koan's yserver and smithay-koan. The options are unstable: format with
+# `cargo +nightly fmt`.
+unstable_features = true
+imports_granularity = "Crate"

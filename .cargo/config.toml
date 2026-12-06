@@ -1,0 +1,10 @@
+# Offline builds from the committed vendor/ directory (ARCHITECTURE.md §7.2).
+# Refresh with `cargo vendor --locked vendor` after a dependency change.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true

@@ -36,6 +36,46 @@ jobs:
         run: |
           TMPDIR=/tmp ctest --test-dir build-host --output-on-failure
 
+  rust:
+    # The Rust workspace (docs/rust/ARCHITECTURE.md §8): formatting, lints,
+    # tests, offline from the vendored crates; then xtask checks that the
+    # generated bindings and the C++ parity fixtures are up to date.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchains
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" \
+            --profile minimal --component clippy,rustfmt --target x86_64-unknown-none
+          rustup toolchain install nightly --profile minimal --component rustfmt
+          sudo apt-get update
+          sudo apt-get install -y libclang-19-dev g++
+
+      - name: Format
+        run: |
+          cargo +nightly fmt --all -- --check
+          (cd xtask && cargo +nightly fmt -- --check)
+
+      - name: Lints
+        run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked --offline
+
+      - name: The no_std crates build without the standard library
+        run: |
+          cargo build --locked --offline --target x86_64-unknown-none \
+            -p haiku-abi -p hyclone-proto -p hyclone-convert
+
+      - name: Generated files are up to date
+        env:
+          LIBCLANG_PATH: /usr/lib/llvm-19/lib
+        run: |
+          ./xtask/run.sh bindgen --check
+          ./xtask/run.sh fixtures --check
+
   guest:
     # The whole build: guest objects from the pinned system tree and
     # toolchain (tools/airos-objects/pins.env), then HyClone against them.

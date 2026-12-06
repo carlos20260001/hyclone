@@ -1,0 +1,6 @@
+// What `xtask bindgen` binds into haiku-abi. Only headers that describe the
+// guest ABI and the commpage; the allowlist in xtask/src/main.rs selects the
+// items.
+#include "haiku_errors.h"
+#include "haiku_fcntl.h"
+#include "extended_commpage.h"

@@ -16,3 +16,7 @@ build/**
 **/*.a
 **/*.so*
 **/haiku_include/**
+
+# Rust build output
+/target/
+/xtask/target/

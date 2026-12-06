@@ -1,0 +1,5 @@
+# The exact version of the Koan build image (ARCHITECTURE.md §7.1): .rlib files
+# are tied to the compiler that built them, and builds must be reproducible.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

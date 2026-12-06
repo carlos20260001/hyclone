@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Its own workspace and lock file, kept out of the vendored build: see run.sh.
+[workspace]
+
+[dependencies]
+# clang's macro fallback (function-like macros such as B_FROM_POSIX_ERROR)
+# needs bindgen 0.70 or newer.
+bindgen = { version = "0.72", default-features = false, features = ["runtime"] }

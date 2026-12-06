@@ -1,0 +1,46 @@
+# The Rust port of HyClone (docs/rust/ARCHITECTURE.md).
+#
+# Every library crate is an rlib; only leaf crates produce binaries or static
+# libraries (ARCHITECTURE.md §3.1). xtask is a separate workspace with its own
+# lock file, so its tools (bindgen) never enter the vendored, offline build.
+
+[workspace]
+resolver = "3"
+members = [
+  "crates/haiku-abi",
+  "crates/hyclone-convert",
+  "crates/hyclone-proto",
+]
+exclude = ["xtask", "vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+
+[workspace.dependencies]
+haiku-abi = { path = "crates/haiku-abi" }
+hyclone-convert = { path = "crates/hyclone-convert" }
+hyclone-proto = { path = "crates/hyclone-proto" }
+# Tests only: the host's values to check the hand-written Linux tables against.
+libc = { version = "0.2", default-features = false }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+# Explicit imports, as in yserver and smithay-koan.
+wildcard_imports = "warn"
+
+# One panic strategy for the whole workspace: the no_std crates are shared with
+# monika, which cannot unwind (ARCHITECTURE.md §6.3). Cargo ignores this for
+# test builds.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+debug = true

@@ -105,3 +105,36 @@ if(HYCLONE_HOST_LINUX)
     add_test(NAME objects_manifest
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/objects/test_verify_objects.sh)
 endif()
+
+# The Rust workspace (docs/rust/ARCHITECTURE.md). Phase R0 has no program that
+# uses it yet, so it is opt-in: ON builds the workspace and adds its tests to
+# ctest. Cargo works offline from the vendored crates, with CARGO_HOME and the
+# target directory inside this build tree, as Koan's smithay-koan does.
+option(HYCLONE_BUILD_RUST "Build and test the Rust workspace" OFF)
+if(HYCLONE_BUILD_RUST)
+    find_program(HYCLONE_CARGO cargo REQUIRED)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(HYCLONE_CARGO_PROFILE dev)
+    else()
+        set(HYCLONE_CARGO_PROFILE release)
+    endif()
+    set(HYCLONE_CARGO_ENV
+        "CARGO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cargo-home"
+        "CARGO_TARGET_DIR=${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
+
+    add_custom_target(hyclone_rust ALL
+        COMMAND ${CMAKE_COMMAND} -E env ${HYCLONE_CARGO_ENV}
+            ${HYCLONE_CARGO} build --workspace --locked --offline
+                --profile ${HYCLONE_CARGO_PROFILE}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "Building the Rust workspace"
+        USES_TERMINAL
+        VERBATIM)
+
+    if(HYCLONE_HOST_LINUX)
+        add_test(NAME rust
+            COMMAND ${CMAKE_COMMAND} -E env ${HYCLONE_CARGO_ENV}
+                ${HYCLONE_CARGO} test --workspace --locked --offline
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
+endif()
