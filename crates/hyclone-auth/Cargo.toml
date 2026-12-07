@@ -1,0 +1,18 @@
+[package]
+name = "hyclone-auth"
+description = "Peer authentication, process handles and remote memory for the HyClone server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

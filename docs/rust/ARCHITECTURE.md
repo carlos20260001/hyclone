@@ -1,8 +1,10 @@
 # Rust port of the HyClone fork: architecture
 
-- **Status:** phase R0 implemented (§12) and the package reader of R1
-  (§13): the workspace, `haiku-abi`, `hyclone-proto`, `hyclone-convert`,
-  `hpkg` and `xtask`. Every other crate named here is still a proposal.
+- **Status:** R0 done (§12); R1 done except `hpkgvfs`, which moved to R2
+  (§13); R2 started with `hyclone-auth` (§14). Crates that exist:
+  `haiku-abi`, `hyclone-proto`, `hyclone-convert`, `hpkg`, `hyclone-auth`,
+  `hyclone-server-ffi`, and the `xtask` and `fuzz` workspaces. Every other
+  crate named here is still a proposal.
 - **Branch:** `koan` of `carlos20260001/hyclone`, at `29f5351` (2026-11-28).
 - **Date:** 2026-12-06.
 - **Scope:** the host-side programs (`hyclone_server`, `haiku_loader`), the
@@ -643,8 +645,8 @@ corrected this document:
 
 ## 13. Phase R1, first step: the package reader
 
-Done (2026-12-07): `hpkg`. Still to do in R1: `hpkgvfs`, the
-`hyclone-server-ffi` facade, and `HYCLONE_RUST_HPKG`.
+Done (2026-12-07): `hpkg`, the `hyclone-server-ffi` facade and
+`HYCLONE_RUST_HPKG`. `hpkgvfs` moved to R2 (see the end of this section).
 
 - **What it reads:** the header, the chunked heap (raw, zlib or zstd chunks,
   decompressed on demand and kept), both string tables, the package
@@ -687,4 +689,59 @@ Done (2026-12-07): `hpkg`. Still to do in R1: `hpkgvfs`, the
   is sized from it, and range reads grow their buffer instead of reserving
   the claimed length. Inputs the fuzzer finds are kept in
   `crates/hpkg/tests/fixtures/fuzz/` and replayed by every test run.
+- **The server can read packages with Rust** (`-DHYCLONE_RUST_HPKG=ON`,
+  default `OFF`). `hyclone-server-ffi` exposes the reader to C
+  (`include/hyclone_server_ffi.h`); `libhpkg/src/HpkgFileExtractorRust.cpp`
+  is then built instead of `HpkgFileExtractor.cpp` and rebuilds `libhpkg`'s
+  attribute objects from a flat, depth-first list, with a `HeapReader` that
+  calls back into Rust. `hpkgvfs` and `packagefs` are unchanged. Through this
+  path the server also refuses TOC entry names that could escape their
+  directory. Attribute iterators are not available in this mode; nothing in
+  the server uses them.
+- **Verified locally** (2026-12-07): the host side builds and links with the
+  Rust reader, and the security, rootfs, objects and Rust suites pass. **Not
+  verified locally:** reading a full prefix through the server with the Rust
+  reader. The disk was full (another build on the machine). The `guest` CI
+  job now does it: it boots `bash` with each reader on its own copy of the
+  prefix and compares the two extracted trees.
+- **`hpkgvfs` moves to R2.** It builds the merged package tree `packagefs`
+  works on, and `packagefs.cpp` uses its `Entry` objects throughout (merging,
+  writable files, removal, writing to disk with extended attributes). Exposing
+  a Rust tree to that C++ code through FFI would be a large, short-lived
+  interface; porting it together with the VFS in R2 avoids it. Replacing the
+  reader underneath it, as above, already puts every byte read from a package
+  file through Rust. While reading it: `hpkgvfs` converts package times with
+  `time * 1000 + nanos / 1000000` and then treats the result as seconds
+  (`GetTimeFromAttribute`); the R2 port should fix that.
+
+## 14. Phase R2, first step: `hyclone-auth`
+
+Started 2026-12-07 with the security core of the server, ported from the
+fork's phase 1 fixes (`server_peer.cpp`, the process-memory functions of
+`server_native.cpp`):
+
+- `Peer::of` authenticates a Unix socket's peer from `SO_PEERCRED` and
+  `SO_PEERPIDFD` (falling back to `pidfd_open` before Linux 6.5) and refuses
+  another user; `Peer::owns_thread` checks a claimed TID.
+- `Registry` holds processes through pidfds: `attach` for an authenticated
+  peer, `attach_child` only for a verified child of a held process (a `fork`
+  servercall names its child), with the same "a live PID is the same
+  process" rule and stale-entry replacement as the C++ code; `ids` reads real
+  and effective ids from the kernel.
+- `RemotePtr<T>` and `ProcessHandle` are §5.3 as designed: a guest address
+  can only be read or written through a handle the registry hands out, which
+  checks that its process is alive, and only for `Plain` types (integers and
+  arrays of them for now; `haiku-abi` structs get `Plain` when the server
+  needs them). `zerocopy`, which §5.3 named, is not used: a small sealed
+  trait is enough and adds no dependency.
+- Tests run against real processes: this process authenticated through a
+  socket pair, a forked child (written and read through `RemotePtr`, and
+  checked to see the write), a non-child, an unauthenticated parent, a child
+  that has exited, and an unmapped address. Not testable without root or a
+  second user: refusal of another user's peer (covered by the C++ security
+  suite, variant C in a VM).
+
+Next in R2: `hyclone-kernel` (teams, threads, ports, semaphores, areas),
+`hyclone-vfs` with `hpkgvfs`, `hyclone-server-core`, and a Rust
+`hyclone_server` that the C++ loader and monika can talk to unchanged.
 

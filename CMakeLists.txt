@@ -60,6 +60,41 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     add_compile_definitions(HAIKU_HOST_PLATFORM_64_BIT)
 endif()
 
+# The C++ server reads packages with the Rust reader (crates/hpkg) through
+# crates/hyclone-server-ffi instead of libhpkg's parser (docs/rust/
+# ARCHITECTURE.md §9, phase R1). Cargo builds the static library offline from
+# the vendored crates; this only drives it, as Koan's smithay-koan does.
+option(HYCLONE_RUST_HPKG "Read packages with the Rust reader" OFF)
+if(HYCLONE_RUST_HPKG)
+    find_program(HYCLONE_CARGO cargo REQUIRED)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(_ffi_profile dev)
+        set(_ffi_dir debug)
+    else()
+        set(_ffi_profile release)
+        set(_ffi_dir release)
+    endif()
+    set(_ffi_target "${CMAKE_CURRENT_BINARY_DIR}/cargo-ffi-target")
+    set(_ffi_lib "${_ffi_target}/${_ffi_dir}/libhyclone_server_ffi.a")
+    add_custom_target(hyclone_server_ffi_cargo
+        COMMAND ${CMAKE_COMMAND} -E env
+            "CARGO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cargo-home"
+            "CARGO_TARGET_DIR=${_ffi_target}"
+            ${HYCLONE_CARGO} build --locked --offline --profile ${_ffi_profile}
+                -p hyclone-server-ffi --lib
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        BYPRODUCTS "${_ffi_lib}"
+        COMMENT "Building the Rust server facade (hyclone-server-ffi)"
+        USES_TERMINAL
+        VERBATIM)
+    add_library(hyclone_server_ffi STATIC IMPORTED GLOBAL)
+    set_target_properties(hyclone_server_ffi PROPERTIES
+        IMPORTED_LOCATION "${_ffi_lib}"
+        INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/crates/hyclone-server-ffi/include"
+        INTERFACE_LINK_LIBRARIES "pthread;dl;m;rt;util")
+    add_dependencies(hyclone_server_ffi hyclone_server_ffi_cargo)
+endif()
+
 if(HYCLONE_BUILD_GUEST)
     add_subdirectory(monika)
     add_subdirectory(libroot)

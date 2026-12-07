@@ -4,6 +4,13 @@ include_directories(include)
 include_directories(external)
 
 file(GLOB_RECURSE libhpkg_sources ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+# Exactly one HpkgFileExtractor: the C++ parser, or the Rust reader through
+# crates/hyclone-server-ffi (HYCLONE_RUST_HPKG, root CMakeLists.txt).
+if(HYCLONE_RUST_HPKG)
+    list(REMOVE_ITEM libhpkg_sources ${CMAKE_CURRENT_SOURCE_DIR}/src/HpkgFileExtractor.cpp)
+else()
+    list(REMOVE_ITEM libhpkg_sources ${CMAKE_CURRENT_SOURCE_DIR}/src/HpkgFileExtractorRust.cpp)
+endif()
 
 find_package(ZLIB REQUIRED)
 
@@ -20,5 +27,11 @@ target_link_libraries(hpkg PRIVATE ${ZSTD_LIBRARY})
 target_link_libraries(hpkg PRIVATE ${GMP_LIBRARY})
 
 set_property(TARGET hpkg PROPERTY CXX_STANDARD 20)
+
+if(HYCLONE_RUST_HPKG)
+    # PUBLIC: HpkgFileExtractor.h has a member only in this configuration.
+    target_compile_definitions(hpkg PUBLIC HYCLONE_RUST_HPKG)
+    target_link_libraries(hpkg PUBLIC hyclone_server_ffi)
+endif()
 
 add_subdirectory(tests)

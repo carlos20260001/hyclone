@@ -32,6 +32,11 @@ namespace LibHpkg
         const std::shared_ptr<HpkStringTable> tocStringTable;
 
         const std::shared_ptr<HpkStringTable> packageAttributesStringTable;
+#ifdef HYCLONE_RUST_HPKG
+        // The Rust reader (crates/hpkg through crates/hyclone-server-ffi) when
+        // the build uses it; the members above then stay empty.
+        std::shared_ptr<struct hyclone_hpkg> rustPackage;
+#endif
 
     public:
         HpkgFileExtractor(const std::filesystem::path& file);

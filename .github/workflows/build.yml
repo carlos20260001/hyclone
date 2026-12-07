@@ -36,6 +36,14 @@ jobs:
         run: |
           TMPDIR=/tmp ctest --test-dir build-host --output-on-failure
 
+      - name: Tests with the Rust package reader
+        run: |
+          cmake -S . -B build-host-rust -G Ninja -DHYCLONE_BUILD_GUEST=OFF \
+            -DHYCLONE_RUST_HPKG=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          ninja -C build-host-rust
+          nm -C build-host-rust/hyclone_server/hyclone_server | grep -q hyclone_hpkg_open
+          TMPDIR=/tmp ctest --test-dir build-host-rust --output-on-failure
+
   rust:
     # The Rust workspace (docs/rust/ARCHITECTURE.md §8): formatting, lints,
     # tests, offline from the vendored crates; then xtask checks that the
@@ -133,6 +141,8 @@ jobs:
           python3 -I tools/hyclone-rootfs install --prefix $PWD/hprefix \
             --manifest "$MANIFEST" --manifest-sha256 "$(cut -d' ' -f1 "$MANIFEST.sha256")" \
             --select tools/rootfs-select.json
+          # An untouched copy for the Rust reader's run below.
+          cp -a hprefix hprefix-rust
           mkdir -m 700 /tmp/hcrun
           export HYCLONE_RUNTIME_DIR=/tmp/hcrun/hyclone HPREFIX=$PWD/hprefix HPATH=/boot/system/bin
           install/bin/hyclone_server --foreground > server.log 2>&1 &
@@ -140,6 +150,26 @@ jobs:
           timeout 120 install/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out.txt
           grep -q "hello from bash" out.txt
           ! grep -q "fatal stub" server.log
+          kill $! || true
+
+      - name: The server with the Rust package reader extracts the same tree
+        run: |
+          cmake -S . -B build-rust -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
+            -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DHYCLONE_RUST_HPKG=ON \
+            -DCMAKE_INSTALL_PREFIX=$PWD/install-rust
+          make -C build-rust -j$(nproc) install
+          mkdir -m 700 /tmp/hcrun-rust
+          export HYCLONE_RUNTIME_DIR=/tmp/hcrun-rust/hyclone HPREFIX=$PWD/hprefix-rust HPATH=/boot/system/bin
+          install-rust/bin/hyclone_server --foreground > server-rust.log 2>&1 &
+          for i in $(seq 100); do [ -S /tmp/hcrun-rust/hyclone/server.sock ] && break; sleep 0.1; done
+          timeout 120 install-rust/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out-rust.txt
+          grep -q "hello from bash" out-rust.txt
+          ! grep -q "fatal stub" server-rust.log
+          kill $! || true
+          # Same paths, types, modes, link targets and file contents.
+          listing() { (cd "$1" && find . -printf '%P %y %m %l\n' | LC_ALL=C sort); }
+          diff <(listing hprefix) <(listing hprefix-rust)
+          diff -r --no-dereference hprefix hprefix-rust
 
       - name: The Rust package reader reads every prefix package as the C++ one does
         run: |

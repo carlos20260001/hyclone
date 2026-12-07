@@ -22,6 +22,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyclone-auth"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "thiserror",
+]
+
+[[package]]
 name = "hyclone-convert"
 version = "0.1.0"
 dependencies = [
@@ -34,6 +42,13 @@ name = "hyclone-proto"
 version = "0.1.0"
 dependencies = [
  "haiku-abi",
+]
+
+[[package]]
+name = "hyclone-server-ffi"
+version = "0.1.0"
+dependencies = [
+ "hpkg",
 ]
 
 [[package]]

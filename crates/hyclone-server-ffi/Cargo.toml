@@ -1,0 +1,19 @@
+[package]
+name = "hyclone-server-ffi"
+description = "Transitional C ABI through which the C++ server calls the Rust crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The one Rust static library linked into the C++ server (ARCHITECTURE.md
+# §3.1, §4.6, boundary B5 in §5.5). Removed with the last C++ server code.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+hpkg.workspace = true
+
+[lints]
+workspace = true
