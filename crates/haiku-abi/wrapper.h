@@ -4,3 +4,5 @@
 #include "haiku_errors.h"
 #include "haiku_fcntl.h"
 #include "extended_commpage.h"
+#include "haiku_port.h"
+#include "haiku_sem.h"

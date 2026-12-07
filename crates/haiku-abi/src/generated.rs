@@ -58,9 +58,16 @@ pub const COMMPAGE_ENTRY_X86_THREAD_EXIT: i32 = 4;
 pub const HYCLONE_SERVERCALL_MAX_ARGS: i32 = 6;
 pub const EXTENDED_COMMPAGE_SIZE: i32 = 4096;
 pub const EXTENDED_COMMPAGE_HOSTCALLS_OFFSET: i32 = 32768;
+pub type int32 = core::ffi::c_int;
 pub type uint32 = core::ffi::c_uint;
 pub type uint64 = u64;
+pub type port_id = int32;
+pub type sem_id = int32;
+pub type team_id = int32;
+pub type thread_id = int32;
 pub type haiku_mode_t = uint32;
+pub type haiku_gid_t = uint32;
+pub type haiku_uid_t = uint32;
 pub type bigtime_t = uint64;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -657,3 +664,83 @@ const _: () = {
     ["Offset of field: hostcalls::snprintf"]
         [::core::mem::offset_of!(hostcalls, snprintf) - 568usize];
 };
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_port_info {
+    pub port: port_id,
+    pub team: team_id,
+    pub name: [core::ffi::c_char; 32usize],
+    pub capacity: int32,
+    pub queue_count: int32,
+    pub total_count: int32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_port_info"][::core::mem::size_of::<haiku_port_info>() - 52usize];
+    ["Alignment of haiku_port_info"][::core::mem::align_of::<haiku_port_info>() - 4usize];
+    ["Offset of field: haiku_port_info::port"]
+        [::core::mem::offset_of!(haiku_port_info, port) - 0usize];
+    ["Offset of field: haiku_port_info::team"]
+        [::core::mem::offset_of!(haiku_port_info, team) - 4usize];
+    ["Offset of field: haiku_port_info::name"]
+        [::core::mem::offset_of!(haiku_port_info, name) - 8usize];
+    ["Offset of field: haiku_port_info::capacity"]
+        [::core::mem::offset_of!(haiku_port_info, capacity) - 40usize];
+    ["Offset of field: haiku_port_info::queue_count"]
+        [::core::mem::offset_of!(haiku_port_info, queue_count) - 44usize];
+    ["Offset of field: haiku_port_info::total_count"]
+        [::core::mem::offset_of!(haiku_port_info, total_count) - 48usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_port_message_info {
+    pub size: usize,
+    pub sender: haiku_uid_t,
+    pub sender_group: haiku_gid_t,
+    pub sender_team: team_id,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_port_message_info"]
+        [::core::mem::size_of::<haiku_port_message_info>() - 24usize];
+    ["Alignment of haiku_port_message_info"]
+        [::core::mem::align_of::<haiku_port_message_info>() - 8usize];
+    ["Offset of field: haiku_port_message_info::size"]
+        [::core::mem::offset_of!(haiku_port_message_info, size) - 0usize];
+    ["Offset of field: haiku_port_message_info::sender"]
+        [::core::mem::offset_of!(haiku_port_message_info, sender) - 8usize];
+    ["Offset of field: haiku_port_message_info::sender_group"]
+        [::core::mem::offset_of!(haiku_port_message_info, sender_group) - 12usize];
+    ["Offset of field: haiku_port_message_info::sender_team"]
+        [::core::mem::offset_of!(haiku_port_message_info, sender_team) - 16usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_sem_info {
+    pub sem: sem_id,
+    pub team: team_id,
+    pub name: [core::ffi::c_char; 32usize],
+    pub count: int32,
+    pub latest_holder: thread_id,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_sem_info"][::core::mem::size_of::<haiku_sem_info>() - 48usize];
+    ["Alignment of haiku_sem_info"][::core::mem::align_of::<haiku_sem_info>() - 4usize];
+    ["Offset of field: haiku_sem_info::sem"][::core::mem::offset_of!(haiku_sem_info, sem) - 0usize];
+    ["Offset of field: haiku_sem_info::team"]
+        [::core::mem::offset_of!(haiku_sem_info, team) - 4usize];
+    ["Offset of field: haiku_sem_info::name"]
+        [::core::mem::offset_of!(haiku_sem_info, name) - 8usize];
+    ["Offset of field: haiku_sem_info::count"]
+        [::core::mem::offset_of!(haiku_sem_info, count) - 40usize];
+    ["Offset of field: haiku_sem_info::latest_holder"]
+        [::core::mem::offset_of!(haiku_sem_info, latest_holder) - 44usize];
+};
+pub const B_CAN_INTERRUPT: _bindgen_ty_2 = 1;
+pub const B_CHECK_PERMISSION: _bindgen_ty_2 = 4;
+pub const B_KILL_CAN_INTERRUPT: _bindgen_ty_2 = 32;
+pub const B_DO_NOT_RESCHEDULE: _bindgen_ty_2 = 2;
+pub const B_RELEASE_ALL: _bindgen_ty_2 = 8;
+pub const B_RELEASE_IF_WAITING_ONLY: _bindgen_ty_2 = 16;
+pub type _bindgen_ty_2 = core::ffi::c_uint;

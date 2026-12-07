@@ -107,6 +107,10 @@ fn bindgen(check: bool) -> Result<(), String> {
         .allowlist_var("EXTENDED_COMMPAGE_.*")
         .allowlist_var("HYCLONE_SERVERCALL_MAX_ARGS")
         .allowlist_type("hostcalls")
+        // Kernel object information the server returns to guests.
+        .allowlist_type("haiku_port_info")
+        .allowlist_type("haiku_port_message_info")
+        .allowlist_type("haiku_sem_info")
         .formatter(bindgen::Formatter::Rustfmt)
         .generate()
         .map_err(|e| format!("bindgen: {e}"))?;
@@ -295,6 +299,9 @@ fn hpkg_dump(root: &Path, package: &Path) -> Result<String, String> {
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "cpp"))
+            // The C++ parser only: the Rust-backed extractor is the other
+            // implementation of the same class (HYCLONE_RUST_HPKG).
+            .filter(|p| !p.ends_with("HpkgFileExtractorRust.cpp"))
             .collect();
         sources.sort();
         compile.args(sources);

@@ -1,0 +1,311 @@
+use std::{
+    collections::VecDeque,
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+    time::Instant,
+};
+
+use haiku_abi::{B_BAD_PORT_ID, B_BAD_VALUE, B_OK, B_TIMED_OUT, B_WOULD_BLOCK};
+
+use crate::{Status, Timeout, Workers};
+
+/// The longest queue a port may have (`HAIKU_PORT_MAX_QUEUE_LENGTH`).
+pub const MAX_QUEUE_LENGTH: i32 = 4096;
+
+/// Who sent a message, and how big it is (`port_message_info`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MessageInfo {
+    /// The message's size in bytes.
+    pub size: usize,
+    /// The sender's user id.
+    pub sender: u32,
+    /// The sender's group id.
+    pub sender_group: u32,
+    /// The sender's team.
+    pub sender_team: i32,
+}
+
+/// One message in a port's queue.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Message {
+    /// The message code.
+    pub code: i32,
+    /// The message body.
+    pub data: Vec<u8>,
+    /// Who sent it.
+    pub info: MessageInfo,
+}
+
+/// What `get_port_info` reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortInfo {
+    /// The owning team.
+    pub team: i32,
+    /// The port's name.
+    pub name: String,
+    /// The queue's capacity.
+    pub capacity: i32,
+    /// Messages waiting.
+    pub queue_count: i32,
+    /// Messages read so far.
+    pub total_count: i32,
+}
+
+#[derive(Debug)]
+struct State {
+    team: i32,
+    name: String,
+    capacity: i32,
+    total_count: i32,
+    messages: VecDeque<Message>,
+    closed: bool,
+    deleted: bool,
+}
+
+/// A port: a bounded queue of messages between teams.
+#[derive(Debug)]
+pub struct Port {
+    state: Mutex<State>,
+    readable: Condvar,
+    writable: Condvar,
+}
+
+impl Port {
+    /// A port owned by `team` with room for `capacity` messages, or
+    /// `B_BAD_VALUE` for a capacity outside 1..=4096. Names longer than 31
+    /// bytes are cut, as `B_OS_NAME_LENGTH` cuts them.
+    ///
+    /// # Errors
+    ///
+    /// The status for a bad capacity.
+    pub fn new(team: i32, capacity: i32, name: &str) -> Result<Self, Status> {
+        if !(1..=MAX_QUEUE_LENGTH).contains(&capacity) {
+            return Err(B_BAD_VALUE);
+        }
+        Ok(Self {
+            state: Mutex::new(State {
+                team,
+                name: truncate_name(name),
+                capacity,
+                total_count: 0,
+                messages: VecDeque::new(),
+                closed: false,
+                deleted: false,
+            }),
+            readable: Condvar::new(),
+            writable: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits on `condition` until `ready` holds, the port is deleted, or the
+    /// timeout passes. Returns the state lock.
+    fn wait<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, State>,
+        condition: &Condvar,
+        timeout: Timeout,
+        workers: &Workers,
+        ready: impl Fn(&State) -> bool,
+    ) -> MutexGuard<'a, State> {
+        let deadline = timeout.deadline();
+        workers.blocking(move || {
+            while !ready(&state) && !state.deleted {
+                match deadline {
+                    None => {
+                        state = condition
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    Some(deadline) => {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        state = condition
+                            .wait_timeout(state, left)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0;
+                    }
+                }
+            }
+            state
+        })
+    }
+
+    /// Queues `message` (`write_port_etc`). A full queue waits for room up to
+    /// `timeout`.
+    ///
+    /// # Errors
+    ///
+    /// `B_WOULD_BLOCK` or `B_TIMED_OUT` when the queue stays full;
+    /// `B_BAD_PORT_ID` when the port is closed or deleted.
+    pub fn write(
+        &self,
+        mut message: Message,
+        timeout: Timeout,
+        workers: &Workers,
+    ) -> Result<(), Status> {
+        message.info.size = message.data.len();
+        let mut state = self.lock();
+        let full = |s: &State| s.messages.len() >= s.capacity as usize;
+        if full(&state) {
+            if timeout == Timeout::Immediate {
+                return Err(B_WOULD_BLOCK);
+            }
+            state = self.wait(state, &self.writable, timeout, workers, |s| {
+                s.closed || !full(s)
+            });
+        }
+        if state.deleted || state.closed {
+            return Err(B_BAD_PORT_ID);
+        }
+        if full(&state) {
+            return Err(B_TIMED_OUT);
+        }
+        state.messages.push_back(message);
+        self.readable.notify_one();
+        Ok(())
+    }
+
+    /// Takes the oldest message (`read_port_etc`), waiting up to `timeout`
+    /// for one.
+    ///
+    /// As in the C++ server, a closed port still hands out its remaining
+    /// messages, and a read on a closed, empty port waits for its timeout
+    /// (ARCHITECTURE.md §15).
+    ///
+    /// # Errors
+    ///
+    /// `B_WOULD_BLOCK` or `B_TIMED_OUT` when no message comes;
+    /// `B_BAD_PORT_ID` when the port is deleted.
+    pub fn read(&self, timeout: Timeout, workers: &Workers) -> Result<Message, Status> {
+        let state = self.wait_for_message(timeout, workers)?;
+        let mut state = state;
+        let message = state.messages.pop_front().ok_or(B_TIMED_OUT)?;
+        state.total_count = state.total_count.wrapping_add(1);
+        self.writable.notify_one();
+        Ok(message)
+    }
+
+    /// Describes the oldest message without taking it
+    /// (`get_port_message_info_etc`).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Port::read`].
+    pub fn message_info(&self, timeout: Timeout, workers: &Workers) -> Result<MessageInfo, Status> {
+        let state = self.wait_for_message(timeout, workers)?;
+        let info = state.messages.front().map(|m| m.info).ok_or(B_TIMED_OUT)?;
+        // Nothing was taken: let another reader look too.
+        self.readable.notify_one();
+        Ok(info)
+    }
+
+    /// The size of the oldest message (`port_buffer_size_etc`).
+    ///
+    /// # Errors
+    ///
+    /// As for [`Port::read`].
+    pub fn buffer_size(&self, timeout: Timeout, workers: &Workers) -> Result<usize, Status> {
+        self.message_info(timeout, workers).map(|info| info.size)
+    }
+
+    fn wait_for_message(
+        &self,
+        timeout: Timeout,
+        workers: &Workers,
+    ) -> Result<MutexGuard<'_, State>, Status> {
+        let mut state = self.lock();
+        if state.messages.is_empty() {
+            if timeout == Timeout::Immediate {
+                return Err(B_WOULD_BLOCK);
+            }
+            state = self.wait(state, &self.readable, timeout, workers, |s| {
+                !s.messages.is_empty()
+            });
+        }
+        if state.deleted {
+            return Err(B_BAD_PORT_ID);
+        }
+        if state.messages.is_empty() {
+            return Err(B_TIMED_OUT);
+        }
+        Ok(state)
+    }
+
+    /// Stops further writes (`close_port`); queued messages stay readable.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_PORT_ID` when already closed or deleted.
+    pub fn close(&self) -> Result<(), Status> {
+        let mut state = self.lock();
+        if state.closed || state.deleted {
+            return Err(B_BAD_PORT_ID);
+        }
+        state.closed = true;
+        self.writable.notify_all();
+        Ok(())
+    }
+
+    /// Marks the port deleted (`delete_port`) and wakes everyone waiting on
+    /// it; they fail with `B_BAD_PORT_ID`. Returns `B_OK`.
+    pub fn delete(&self) -> Status {
+        let mut state = self.lock();
+        state.deleted = true;
+        state.messages.clear();
+        self.readable.notify_all();
+        self.writable.notify_all();
+        B_OK
+    }
+
+    /// Whether the port has been closed.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// The owning team.
+    #[must_use]
+    pub fn owner(&self) -> i32 {
+        self.lock().team
+    }
+
+    /// Gives the port to another team (`set_port_owner`).
+    pub fn set_owner(&self, team: i32) {
+        self.lock().team = team;
+    }
+
+    /// The port's name.
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.lock().name.clone()
+    }
+
+    /// The port's state, for `get_port_info`.
+    #[must_use]
+    pub fn info(&self) -> PortInfo {
+        let state = self.lock();
+        PortInfo {
+            team: state.team,
+            name: state.name.clone(),
+            capacity: state.capacity,
+            queue_count: i32::try_from(state.messages.len()).unwrap_or(i32::MAX),
+            total_count: state.total_count,
+        }
+    }
+}
+
+/// A name as `B_OS_NAME_LENGTH` (32 bytes with the NUL) keeps it, cut at a
+/// character boundary.
+pub(crate) fn truncate_name(name: &str) -> String {
+    let limit = haiku_abi::B_OS_NAME_LENGTH as usize - 1;
+    let mut end = name.len().min(limit);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_owned()
+}

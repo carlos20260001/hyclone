@@ -38,6 +38,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyclone-kernel"
+version = "0.1.0"
+dependencies = [
+ "haiku-abi",
+]
+
+[[package]]
 name = "hyclone-proto"
 version = "0.1.0"
 dependencies = [

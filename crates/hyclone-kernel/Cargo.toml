@@ -1,0 +1,17 @@
+[package]
+name = "hyclone-kernel"
+description = "The kernel objects the HyClone server emulates: ports, semaphores, and the worker pool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+haiku-abi.workspace = true
+
+[lints]
+workspace = true

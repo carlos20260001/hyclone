@@ -166,17 +166,23 @@ jobs:
           grep -q "hello from bash" out-rust.txt
           ! grep -q "fatal stub" server-rust.log
           kill $! || true
-          # Same paths, types, modes, link targets and file contents.
+          # Same paths, types, modes, link targets and file contents. The one
+          # file that differs is boot/system/lib/libroot.so: each server copies
+          # in its own build's libroot, so each must match its own build.
           listing() { (cd "$1" && find . -printf '%P %y %m %l\n' | LC_ALL=C sort); }
           diff <(listing hprefix) <(listing hprefix-rust)
-          diff -r --no-dereference hprefix hprefix-rust
+          cmp hprefix/boot/system/lib/libroot.so install/lib/libroot.so
+          cmp hprefix-rust/boot/system/lib/libroot.so install-rust/lib/libroot.so
+          diff -r --no-dereference -x libroot.so hprefix hprefix-rust
 
       - name: The Rust package reader reads every prefix package as the C++ one does
         run: |
           rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           cargo build --release --locked --offline -p hpkg --example hpkg-dump
+          # The C++ parser only, not the Rust-backed extractor.
           c++ -std=c++20 -O1 -w -Ilibhpkg/include -Ilibhpkg/external xtask/cpp/hpkg_dump.cpp \
-            libhpkg/src/*.cpp libhpkg/src/*/*.cpp -lgmpxx -lgmp -lz -lzstd -o hpkg_dump_cpp
+            $(ls libhpkg/src/*.cpp libhpkg/src/*/*.cpp | grep -v HpkgFileExtractorRust) \
+            -lgmpxx -lgmp -lz -lzstd -o hpkg_dump_cpp
           TMPDIR=/tmp sh tests/hpkg/parity.sh ./hpkg_dump_cpp target/release/examples/hpkg-dump \
             libhpkg/tests/tipster-1.1.1-1-x86_64.hpkg hprefix/boot/system/packages
 

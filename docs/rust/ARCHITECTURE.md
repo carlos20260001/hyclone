@@ -1,8 +1,9 @@
 # Rust port of the HyClone fork: architecture
 
 - **Status:** R0 done (§12); R1 done except `hpkgvfs`, which moved to R2
-  (§13); R2 started with `hyclone-auth` (§14). Crates that exist:
-  `haiku-abi`, `hyclone-proto`, `hyclone-convert`, `hpkg`, `hyclone-auth`,
+  (§13); R2 under way: `hyclone-auth` and the first `hyclone-kernel` objects
+  (§14, §15). Crates that exist: `haiku-abi`, `hyclone-proto`,
+  `hyclone-convert`, `hpkg`, `hyclone-auth`, `hyclone-kernel`,
   `hyclone-server-ffi`, and the `xtask` and `fuzz` workspaces. Every other
   crate named here is still a proposal.
 - **Branch:** `koan` of `carlos20260001/hyclone`, at `29f5351` (2026-11-28).
@@ -698,12 +699,15 @@ Done (2026-12-07): `hpkg`, the `hyclone-server-ffi` facade and
   path the server also refuses TOC entry names that could escape their
   directory. Attribute iterators are not available in this mode; nothing in
   the server uses them.
-- **Verified locally** (2026-12-07): the host side builds and links with the
-  Rust reader, and the security, rootfs, objects and Rust suites pass. **Not
-  verified locally:** reading a full prefix through the server with the Rust
-  reader. The disk was full (another build on the machine). The `guest` CI
-  job now does it: it boots `bash` with each reader on its own copy of the
-  prefix and compares the two extracted trees.
+- **Verified** (2026-12-07): the host side builds and links with the Rust
+  reader, and the security, rootfs, objects and Rust suites pass. End to end,
+  a C++-reader server and a Rust-reader server each extracted a fresh prefix
+  of the 30 base packages and booted `bash`, with no fatal stubs and no
+  refused package. The two extracted trees have the same 11 257 entries
+  (paths, types, modes, link targets) and identical contents, except
+  `boot/system/lib/libroot.so`: each server copies in its own build's
+  libroot, and each copy matches its own build. The `guest` CI job repeats
+  this check on every push.
 - **`hpkgvfs` moves to R2.** It builds the merged package tree `packagefs`
   works on, and `packagefs.cpp` uses its `Entry` objects throughout (merging,
   writable files, removal, writing to disk with extended attributes). Exposing
@@ -741,7 +745,53 @@ fork's phase 1 fixes (`server_peer.cpp`, the process-memory functions of
   second user: refusal of another user's peer (covered by the C++ security
   suite, variant C in a VM).
 
-Next in R2: `hyclone-kernel` (teams, threads, ports, semaphores, areas),
-`hyclone-vfs` with `hpkgvfs`, `hyclone-server-core`, and a Rust
+## 15. Phase R2, second step: the first kernel objects
+
+`hyclone-kernel` (2026-12-07) holds the kernel objects the server emulates.
+So far:
+
+- `Port` (`port.cpp`): a bounded message queue with codes, sender
+  information, capacity checks (1–4096), names cut to 31 bytes, timeouts,
+  close and delete.
+- `Semaphore` (`hsemaphore.cpp`): a counting semaphore with timed and
+  untimed acquisition, release, and delete.
+- `Workers` (`server_workers.h`): the C++ server runs every call on its own
+  thread but at most one per CPU at a time, and a call that blocks on a
+  kernel object hands its slot back while it waits. Blocking port and
+  semaphore calls take the pool explicitly.
+- `IdTable`: id allocation for the registries.
+- `Timeout`: guest timeouts as the C++ server reads them (0: do not wait;
+  `B_INFINITE_TIMEOUT`: forever; negative: wait for no time, which reports a
+  timeout rather than "would block").
+- `haiku-abi` now also binds `haiku_port_info`, `haiku_port_message_info`
+  and `haiku_sem_info`.
+
+13 tests cover the status codes guests see, waking blocked readers, writers
+and acquirers, deletion while waiting, and a one-slot worker pool in which a
+blocked reader must hand its slot back for the writer it waits for to run.
+30 repeated runs of the kernel and auth tests had no failure.
+
+**C++ behaviour kept for parity**, so the Rust server is a drop-in
+replacement. Each is a candidate fix, to be made in both servers or after
+the switch:
+
+- A read on a *closed*, empty port waits for its timeout instead of failing
+  at once: the C++ reader only checks for deletion.
+- `get_sem_count` never reports waiting threads as a negative count: the C++
+  count never goes below zero.
+- Releasing a semaphore wakes every waiter; whichever can take its units
+  first does (no FIFO hand-off).
+
+**Deliberate difference:** ids. The C++ `IdMap` starts at 0 and hands out the
+lowest freed id again at once, so a guest still holding a deleted port's id
+can reach the next port that takes it. `IdTable` starts at 1 and counts up,
+reusing an id only after wrapping around, which is closer to the system the
+guests come from. Guests cannot rely on particular id values, so this is
+not expected to be visible; it needs checking against the guest test suite
+when the Rust server first runs.
+
+Next in R2: teams, threads, images and areas in `hyclone-kernel`;
+`hyclone-vfs` with `hpkgvfs`; `hyclone-server-core` (the dispatcher over
+`hyclone-proto`, the accept loop, the runtime directory); and a Rust
 `hyclone_server` that the C++ loader and monika can talk to unchanged.
 

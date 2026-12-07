@@ -11,6 +11,7 @@ members = [
   "crates/hpkg",
   "crates/hyclone-auth",
   "crates/hyclone-convert",
+  "crates/hyclone-kernel",
   "crates/hyclone-proto",
   "crates/hyclone-server-ffi",
 ]
