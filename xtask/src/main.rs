@@ -257,5 +257,65 @@ fn fixtures(check: bool) -> Result<(), String> {
         &root.join("crates/hyclone-convert/tests/fixtures/convert.txt"),
         &convert,
         check,
+    )?;
+
+    let dump = hpkg_dump(
+        &root,
+        &root.join("crates/hpkg/tests/fixtures/tipster-1.1.1-1-x86_64.hpkg"),
+    )?;
+    emit(
+        &root.join("crates/hpkg/tests/fixtures/tipster.dump"),
+        &dump,
+        check,
     )
+}
+
+/// What the C++ package reader (`libhpkg`) prints for `package`, through
+/// `xtask/cpp/hpkg_dump.cpp`.
+fn hpkg_dump(root: &Path, package: &Path) -> Result<String, String> {
+    let out_dir = env::temp_dir().join(format!("hyclone-xtask-hpkg-{}", std::process::id()));
+    fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    let exe = out_dir.join("hpkg_dump");
+
+    let mut compile = Command::new(env::var("CXX").unwrap_or_else(|_| "c++".to_owned()));
+    compile
+        .args(["-std=c++20", "-O1", "-w"])
+        .arg(format!("-I{}", root.join("libhpkg/include").display()))
+        .arg(format!("-I{}", root.join("libhpkg/external").display()))
+        .arg(root.join("xtask/cpp/hpkg_dump.cpp"));
+    for dir in [
+        "libhpkg/src",
+        "libhpkg/src/Compat",
+        "libhpkg/src/Heap",
+        "libhpkg/src/Helpers",
+        "libhpkg/src/Model",
+    ] {
+        let mut sources: Vec<PathBuf> = fs::read_dir(root.join(dir))
+            .map_err(|e| format!("{dir}: {e}"))?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "cpp"))
+            .collect();
+        sources.sort();
+        compile.args(sources);
+    }
+    compile
+        .args(["-lgmpxx", "-lgmp", "-lz", "-lzstd", "-o"])
+        .arg(&exe);
+    if !compile.status().map_err(|e| format!("c++: {e}"))?.success() {
+        return Err("compiling hpkg_dump.cpp failed".to_owned());
+    }
+
+    let output = Command::new(&exe)
+        .arg(package)
+        .output()
+        .map_err(|e| format!("hpkg_dump: {e}"))?;
+    let _ = fs::remove_dir_all(&out_dir);
+    if !output.status.success() {
+        return Err(format!(
+            "hpkg_dump failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|e| format!("hpkg_dump: {e}"))
 }

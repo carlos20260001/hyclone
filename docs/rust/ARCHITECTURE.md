@@ -1,8 +1,8 @@
 # Rust port of the HyClone fork: architecture
 
-- **Status:** phase R0 implemented (§12): the workspace, `haiku-abi`,
-  `hyclone-proto`, `hyclone-convert` and `xtask`. Every other crate named here
-  is still a proposal.
+- **Status:** phase R0 implemented (§12) and the package reader of R1
+  (§13): the workspace, `haiku-abi`, `hyclone-proto`, `hyclone-convert`,
+  `hpkg` and `xtask`. Every other crate named here is still a proposal.
 - **Branch:** `koan` of `carlos20260001/hyclone`, at `29f5351` (2026-11-28).
 - **Date:** 2026-12-06.
 - **Scope:** the host-side programs (`hyclone_server`, `haiku_loader`), the
@@ -640,4 +640,51 @@ corrected this document:
   The `rust` CI job runs formatting, clippy with `-D warnings`, the tests, a
   build of the three `no_std` crates for `x86_64-unknown-none`, and both
   `xtask` checks. That job has not run on GitHub yet.
+
+## 13. Phase R1, first step: the package reader
+
+Done (2026-12-07): `hpkg`. Still to do in R1: `hpkgvfs`, the
+`hyclone-server-ffi` facade, and `HYCLONE_RUST_HPKG`.
+
+- **What it reads:** the header, the chunked heap (raw, zlib or zstd chunks,
+  decompressed on demand and kept), both string tables, the package
+  attributes and the TOC, as `Attribute` trees, and the TOC as a tree of
+  `Entry`s (name, kind, permissions, owner, modification time, data, link
+  target, extended attributes).
+- **Parity:** `tests/hpkg/parity.sh` compares a canonical dump of every
+  attribute (ids, types, values, and the length and FNV-1a hash of every raw
+  value, read through the heap) from the C++ reader
+  (`xtask/cpp/hpkg_dump.cpp`) and the Rust one (`examples/hpkg-dump.rs`). On
+  2026-12-07 the two were identical on 33 packages: the C++ reader's test
+  package, the 30 packages of the verified base prefix, and the two system
+  packages built from `12ad0480dc` (4 zlib, 29 zstd; `haiku.hpkg` alone is
+  101 731 dump lines). The `guest` CI job repeats this on its prefix; the
+  test package's C++ dump is a checked-in fixture for every CI run.
+- **Hardening:** every offset, length, count, string index and LEB128 value
+  from a file is checked; nesting is limited to 256 levels; the heap is
+  limited to `i32::MAX` bytes and chunks to 16 MiB; a chunk must decompress
+  to exactly its declared size. Tests cover every truncation of a real
+  package, about 26 000 byte flips, and hand-built hostile packages.
+- **Entry names** are checked (`validate_entry_name`): empty names, `.`,
+  `..`, and names containing `/` or NUL are refused. This closes, for the
+  Rust side, the possible path traversal the design review found in the C++
+  `Entry::WriteToDisk`, which joins TOC names to host paths unchecked.
+  Symbolic link targets are kept as they are: a link may point anywhere, and
+  following it is the VFS's business.
+- **Differences from the C++ reader, all on invalid or unusual input:** the
+  C++ reader cannot read packages with an uncompressed heap (it throws on
+  every chunk), and it indexes the string table without a bounds check, so a
+  crafted string index reads out of bounds. The Rust reader reads the first
+  and refuses the second.
+- **Decompression** uses `miniz_oxide` and `ruzstd`, pure-Rust crates, instead
+  of `flate2` and `zstd` (§7.2, `DEPENDENCIES.md`).
+- **Fuzzing:** `fuzz/` holds a `cargo-fuzz` target, `hpkg_package`, in its
+  own workspace like `xtask`. The first 10-minute run (about 720 000 inputs,
+  seeded with the test package and three real packages) found one bug: an
+  88-byte header claiming a ~2 GiB heap in 1-byte chunks made the reader
+  allocate a 4 GB chunk-size table before checking the file. The heap's
+  claimed size is now checked against the file's real size before anything
+  is sized from it, and range reads grow their buffer instead of reserving
+  the claimed length. Inputs the fuzzer finds are kept in
+  `crates/hpkg/tests/fixtures/fuzz/` and replayed by every test run.
 

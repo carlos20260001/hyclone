@@ -1,0 +1,24 @@
+# Fuzz targets (cargo-fuzz). A separate workspace, like xtask: libfuzzer-sys
+# and nightly are needed only to fuzz, never for the build. See README.md.
+[package]
+name = "hyclone-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hpkg = { path = "../crates/hpkg" }
+
+[[bin]]
+name = "hpkg_package"
+path = "fuzz_targets/hpkg_package.rs"
+test = false
+doc = false
+bench = false

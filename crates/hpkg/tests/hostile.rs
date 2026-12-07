@@ -1,0 +1,125 @@
+//! Hand-built packages that exercise the checks a real package never trips.
+
+use std::io::Cursor;
+
+use hpkg::{Error, Package};
+
+/// A minimal package: a header and an uncompressed heap holding `toc`
+/// (preceded by an empty string table) and an empty attributes section.
+fn package(toc: &[u8]) -> Vec<u8> {
+    // TOC section: string table (one NUL: no strings), then the attributes.
+    let mut toc_section = vec![0u8];
+    toc_section.extend_from_slice(toc);
+    // Attributes section: empty string table, then the end tag.
+    let attributes_section = [0u8, 0u8];
+    let mut heap = toc_section.clone();
+    heap.extend_from_slice(&attributes_section);
+
+    let mut file = Vec::new();
+    file.extend_from_slice(b"hpkg");
+    file.extend_from_slice(&80u16.to_be_bytes()); // header size
+    file.extend_from_slice(&2u16.to_be_bytes()); // version
+    file.extend_from_slice(&(80 + heap.len() as u64).to_be_bytes()); // total size
+    file.extend_from_slice(&0u16.to_be_bytes()); // minor version
+    file.extend_from_slice(&0u16.to_be_bytes()); // compression: none
+    file.extend_from_slice(&65536u32.to_be_bytes()); // chunk size
+    file.extend_from_slice(&(heap.len() as u64).to_be_bytes()); // stored heap
+    file.extend_from_slice(&(heap.len() as u64).to_be_bytes()); // uncompressed heap
+    file.extend_from_slice(&(attributes_section.len() as u32).to_be_bytes());
+    file.extend_from_slice(&1u32.to_be_bytes()); // attributes string table length
+    file.extend_from_slice(&0u32.to_be_bytes()); // attributes string count
+    file.extend_from_slice(&0u32.to_be_bytes()); // reserved
+    file.extend_from_slice(&(toc_section.len() as u64).to_be_bytes());
+    file.extend_from_slice(&1u64.to_be_bytes()); // TOC string table length
+    file.extend_from_slice(&0u64.to_be_bytes()); // TOC string count
+    assert_eq!(file.len(), 80);
+    file.extend_from_slice(&heap);
+    file
+}
+
+/// A `dir:entry` with an inline string name: tag = id 0, type string (3),
+/// inline encoding, plus one; then the name and its NUL; then the end tag.
+fn directory_entry(name: &[u8]) -> Vec<u8> {
+    let tag = 1 + (3 << 7);
+    let mut toc = vec![(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8];
+    toc.extend_from_slice(name);
+    toc.push(0);
+    toc.push(0); // end of the TOC
+    toc
+}
+
+fn entries(toc: &[u8]) -> Result<Vec<hpkg::Entry>, Error> {
+    Package::from_reader(Cursor::new(package(toc)))?.toc_entries()
+}
+
+#[test]
+fn an_uncompressed_package_reads() {
+    // The C++ reader cannot read uncompressed heaps at all.
+    let list = entries(&directory_entry(b"bin")).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, b"bin");
+}
+
+#[test]
+fn names_that_escape_are_refused() {
+    for name in [&b".."[..], b".", b"../../etc", b"a/b", b"/abs"] {
+        let result = entries(&directory_entry(name));
+        assert!(
+            matches!(result, Err(Error::UnsafeName(_))),
+            "{name:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn string_index_outside_the_table_is_refused() {
+    // dir:entry whose name is string-table index 5 of an empty table. The
+    // C++ reader indexes its vector unchecked here.
+    let tag = 1 + (3 << 7) + (1 << 11);
+    let mut toc = vec![(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8, 5, 0];
+    toc.push(0);
+    let result = entries(&toc);
+    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+}
+
+#[test]
+fn deep_nesting_is_refused() {
+    // dir:entry "x" with children, nested far deeper than the limit.
+    let tag = 1 + (3 << 7) + (1 << 10);
+    let mut toc = Vec::new();
+    for _ in 0..1000 {
+        toc.extend_from_slice(&[(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8, b'x', 0]);
+    }
+    toc.extend(std::iter::repeat_n(0u8, 1001));
+    let result = entries(&toc);
+    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+}
+
+#[test]
+fn oversized_numbers_are_refused() {
+    // A tag LEB128 longer than 64 bits.
+    let mut toc = vec![0xffu8; 11];
+    toc.push(0x01);
+    toc.push(0);
+    let result = entries(&toc);
+    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+}
+
+#[test]
+fn fuzz_regressions() {
+    // Every input the fuzzer (fuzz/, target hpkg_package) found a problem
+    // with is kept in fixtures/fuzz/ and must now be refused cleanly.
+    // oom-e58e…: an 88-byte header claiming a ~2 GiB heap in 1-byte chunks
+    // made the reader allocate a 4 GB chunk-size table before checking the
+    // file's size.
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fuzz");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        let result = Package::from_reader(Cursor::new(bytes));
+        assert!(result.is_err(), "{}: {result:?}", path.display());
+        checked += 1;
+    }
+    assert!(checked > 0);
+}

@@ -1,0 +1,202 @@
+== attributes
+package:name str 74697073746572
+package:summary str 416e206170706c69636174696f6e20746f20646973706c6179204861696b752075736167652074697073
+package:description str 446973706c61792062726965662062757420696e666f726d61746976652068696e74732072656c6174696e6720746f20696e746572657374696e672066656174757265732061626f7574204861696b7520616e642074686569722075736167652e2049742063616e20626520656d626564646564206173205265706c6963616e74206f6e746f20746865204465736b746f7020616e6420736c69646573686f77207468726f75676820746865207469707320617420612073657420696e74657276616c2e0a0a436c69636b696e67206f6e207468652063617465676f72792069636f6e2073686f776e206265736964652074686520746970206f70656e7320612077656220706167652072656c6174656420746f2074686520746970277320746f7069632e
+package:vendor str 4861696b752050726f6a656374
+package:packager str 4275696c646572206d6d6c725f7838365f3634203c68706b672d6275696c646572406861696b752d6f732e6f72673e
+package:flags int 0
+package:architecture int 4
+package:version.major str 31
+  package:version.minor str 31
+  package:version.micro str 31
+  package:version.revision int 1
+package:copyright str 323031352056616c6520546f6c706567696e
+package:copyright str 323031362048616e6e61682050616e
+package:copyright str 323031362d323031382048756d64696e676572
+package:copyright str 3230313720416b73686179204167617277616c
+package:copyright str 323031372076616e697368616b65737377616e69
+package:copyright str 32303138204a616e7573
+package:license str 4d4954
+package:url str 68747470733a2f2f6769746875622e636f6d2f4861696b7541726368697665732f54697073746572
+package:source-url str 68747470733a2f2f6769746875622e636f6d2f4861696b7541726368697665732f546970737465722f617263686976652f312e312e312e7461722e677a
+package:source-url str 68747470733a2f2f706f7274732d6d6972726f722e6861696b752d6f732e6f72672f746970737465722f312e312e312e7461722e677a
+package:provides str 74697073746572
+  package:version.major str 31
+    package:version.minor str 31
+    package:version.micro str 31
+package:provides str 6170703a74697073746572
+  package:version.major str 31
+    package:version.minor str 31
+    package:version.micro str 31
+package:requires str 6861696b75
+  package:resolvable.operator int 4
+  package:version.major str 7231
+    package:version.prerelease str 62657461315f6872657635323239355f313239
+    package:version.revision int 1
+== toc
+dir:entry str 61707073
+  file:type int 1
+  file:atime int 1551679116
+  file:mtime int 1551679116
+  file:crtime int 1551679116
+  file:attribute str 42454f533a54595045
+    file:attribute:type int 1296649555
+    data raw 31 b9661112f2b3e9b4
+  dir:entry str 54697073746572
+    file:permissions int 493
+    file:atime int 1551679116
+    file:mtime int 1551679116
+    file:crtime int 1551679116
+    data raw 153840 9c0b60e0a31f1747
+    file:attribute str 42454f533a54595045
+      file:attribute:type int 1296649555
+      data raw 35 8aa74765a9181286
+    file:attribute str 42454f533a4150505f534947
+      file:attribute:type int 1296649555
+      data raw 26 eab429e89364619c
+    file:attribute str 42454f533a4150505f464c414753
+      file:attribute:type int 1095782470
+      data raw 4 4d25767f9dce13f5
+    file:attribute str 42454f533a49434f4e
+      file:attribute:type int 1447641934
+      data raw 544 a993ae23a6fcadde
+dir:entry str 64617461
+  file:type int 1
+  file:atime int 1551679116
+  file:mtime int 1551679116
+  file:crtime int 1551679116
+  file:attribute str 42454f533a54595045
+    file:attribute:type int 1296649555
+    data raw 31 b9661112f2b3e9b4
+  dir:entry str 54697073746572
+    file:type int 1
+    file:atime int 1551679116
+    file:mtime int 1551679116
+    file:crtime int 1551679116
+    file:attribute str 42454f533a54595045
+      file:attribute:type int 1296649555
+      data raw 31 b9661112f2b3e9b4
+    dir:entry str 746970732d64652e747874
+      file:permissions int 436
+      file:atime int 1551679116
+      file:mtime int 1551604410
+      file:crtime int 1551679116
+      data raw 6784 4bcbf320de61c714
+      file:attribute str 42454f533a54595045
+        file:attribute:type int 1296649555
+        data raw 11 35528c7a4c906b1f
+    dir:entry str 746970732d656e2e747874
+      file:permissions int 436
+      file:atime int 1551679116
+      file:mtime int 1551604410
+      file:crtime int 1551679116
+      data raw 5714 5092a7c1007fb8a2
+      file:attribute str 42454f533a54595045
+        file:attribute:type int 1296649555
+        data raw 11 35528c7a4c906b1f
+    dir:entry str 746970732d65732e747874
+      file:permissions int 436
+      file:atime int 1551679116
+      file:mtime int 1551604410
+      file:crtime int 1551679116
+      data raw 6845 f2fe081d29dd4edd
+      file:attribute str 42454f533a54595045
+        file:attribute:type int 1296649555
+        data raw 11 35528c7a4c906b1f
+    dir:entry str 746970732d69742e747874
+      file:permissions int 436
+      file:atime int 1551679116
+      file:mtime int 1551604410
+      file:crtime int 1551679116
+      data raw 6323 5b13c7057e46f00c
+      file:attribute str 42454f533a54595045
+        file:attribute:type int 1296649555
+        data raw 11 35528c7a4c906b1f
+    dir:entry str 746970732d706c2e747874
+      file:permissions int 436
+      file:atime int 1551679116
+      file:mtime int 1551604410
+      file:crtime int 1551679116
+      data raw 6385 7a576c5370fe2e65
+      file:attribute str 42454f533a54595045
+        file:attribute:type int 1296649555
+        data raw 11 35528c7a4c906b1f
+  dir:entry str 6465736b626172
+    file:type int 1
+    file:atime int 1551679116
+    file:mtime int 1551679116
+    file:crtime int 1551679116
+    file:attribute str 42454f533a54595045
+      file:attribute:type int 1296649555
+      data raw 31 b9661112f2b3e9b4
+    dir:entry str 6d656e75
+      file:type int 1
+      file:atime int 1551679116
+      file:mtime int 1551679116
+      file:crtime int 1551679116
+      file:attribute str 42454f533a54595045
+        file:attribute:type int 1296649555
+        data raw 31 b9661112f2b3e9b4
+      dir:entry str 4170706c69636174696f6e73
+        file:type int 1
+        file:atime int 1551679116
+        file:mtime int 1551679116
+        file:crtime int 1551679116
+        file:attribute str 42454f533a54595045
+          file:attribute:type int 1296649555
+          data raw 31 b9661112f2b3e9b4
+        dir:entry str 54697073746572
+          file:type int 2
+          file:atime int 1551679116
+          file:mtime int 1551679116
+          file:crtime int 1551679116
+          symlink:path str 2e2e2f2e2e2f2e2e2f2e2e2f617070732f54697073746572
+          file:attribute str 42454f533a54595045
+            file:attribute:type int 1296649555
+            data raw 29 15bc95887b29be00
+  dir:entry str 6d696d655f6462
+    file:type int 1
+    file:atime int 1551679116
+    file:mtime int 1551679116
+    file:crtime int 1551679116
+    file:attribute str 42454f533a54595045
+      file:attribute:type int 1296649555
+      data raw 31 b9661112f2b3e9b4
+    dir:entry str 6170706c69636174696f6e
+      file:type int 1
+      file:atime int 1551679116
+      file:mtime int 998092800
+      file:crtime int 1551679116
+      dir:entry str 782d766e642e74697073746572
+        file:atime int 1551679116
+        file:mtime int 1551679116
+        file:crtime int 1551679116
+        file:attribute str 4d4554413a54595045
+          file:attribute:type int 1129534546
+          data raw 26 eab429e89364619c
+        file:attribute str 4d4554413a505245465f415050
+          file:attribute:type int 1297303879
+          data raw 26 eab429e89364619c
+        file:attribute str 4d4554413a533a44455343
+          file:attribute:type int 1297302595
+          data raw 8 4246847aba6fe74a
+        file:attribute str 4d4554413a5050415448
+          file:attribute:type int 1297110088
+          data raw 32 e0339a1c569a2d5e
+        file:attribute str 4d4554413a49434f4e
+          file:attribute:type int 1447641934
+          data raw 544 a993ae23a6fcadde
+        file:attribute str 4d4554413a4d3a5354445f49434f4e
+          file:attribute:type int 1296646990
+          data raw 256 7f612652764465a5
+        file:attribute str 4d4554413a4c3a5354445f49434f4e
+          file:attribute:type int 1229147982
+          data raw 1024 8a3cc68dfeb5547d
+dir:entry str 2e5061636b616765496e666f
+  file:atime int 1551679116
+  file:mtime int 1551679116
+  file:crtime int 1551679116
+  data raw 978 1ffa9cf62c788ec3
+  file:attribute str 42454f533a54595045
+    file:attribute:type int 1296649555
+    data raw 11 35528c7a4c906b1f

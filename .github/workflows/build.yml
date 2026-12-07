@@ -51,7 +51,9 @@ jobs:
             --profile minimal --component clippy,rustfmt --target x86_64-unknown-none
           rustup toolchain install nightly --profile minimal --component rustfmt
           sudo apt-get update
-          sudo apt-get install -y libclang-19-dev g++
+          # libclang for bindgen; gmp, zlib and zstd for the C++ package
+          # reader that xtask compiles to check the hpkg fixture.
+          sudo apt-get install -y libclang-19-dev g++ libgmp-dev zlib1g-dev libzstd-dev
 
       - name: Format
         run: |
@@ -138,6 +140,15 @@ jobs:
           timeout 120 install/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out.txt
           grep -q "hello from bash" out.txt
           ! grep -q "fatal stub" server.log
+
+      - name: The Rust package reader reads every prefix package as the C++ one does
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cargo build --release --locked --offline -p hpkg --example hpkg-dump
+          c++ -std=c++20 -O1 -w -Ilibhpkg/include -Ilibhpkg/external xtask/cpp/hpkg_dump.cpp \
+            libhpkg/src/*.cpp libhpkg/src/*/*.cpp -lgmpxx -lgmp -lz -lzstd -o hpkg_dump_cpp
+          TMPDIR=/tmp sh tests/hpkg/parity.sh ./hpkg_dump_cpp target/release/examples/hpkg-dump \
+            libhpkg/tests/tipster-1.1.1-1-x86_64.hpkg hprefix/boot/system/packages
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

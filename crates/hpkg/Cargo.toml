@@ -1,0 +1,19 @@
+[package]
+name = "hpkg"
+description = "Reader for .hpkg package files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+miniz_oxide.workspace = true
+ruzstd.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -8,6 +8,7 @@
 resolver = "3"
 members = [
   "crates/haiku-abi",
+  "crates/hpkg",
   "crates/hyclone-convert",
   "crates/hyclone-proto",
 ]
@@ -25,6 +26,10 @@ hyclone-convert = { path = "crates/hyclone-convert" }
 hyclone-proto = { path = "crates/hyclone-proto" }
 # Tests only: the host's values to check the hand-written Linux tables against.
 libc = { version = "0.2", default-features = false }
+# Pure-Rust decompression for hpkg heaps (no C code to vendor and compile).
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+ruzstd = { version = "0.8", default-features = false, features = ["std"] }
+thiserror = "2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
