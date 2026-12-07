@@ -19,7 +19,25 @@ shopt -s globstar nullglob
 SRC=$(realpath "$1")
 BUILDTOOLS=$(realpath "$2")
 BUILD=$(realpath "$3")
-EXPORT=$4
+EXPORT=$(realpath -m "$4")
+
+# refuse_output <dir>: an output directory is deleted and recreated, so it must
+# not be the source or build tree, or anything inside or above them.
+refuse_output() {
+    for tree in "$SRC" "$BUILD"; do
+        case "$1/" in
+            "$tree"/*) echo "$(basename "$0"): refusing to write output inside $tree" >&2; exit 1 ;;
+        esac
+        case "$tree/" in
+            "$1"/*) echo "$(basename "$0"): refusing to write output above $tree" >&2; exit 1 ;;
+        esac
+    done
+    if [ "$1" = / ] || [ "$1" = "${HOME:-/}" ]; then
+        echo "$(basename "$0"): refusing to use $1 as an output directory" >&2
+        exit 1
+    fi
+}
+refuse_output "$EXPORT"
 ARCH=${HYCLONE_ARCH:-x86_64}
 case $ARCH in
     arm64) UNIX_ARCH=aarch64 ;;
@@ -39,7 +57,6 @@ fi
 
 rm -rf "$EXPORT"
 mkdir -p "$EXPORT"
-EXPORT=$(realpath "$EXPORT")
 
 # put <destination dir relative to the export> <files...>
 put() {

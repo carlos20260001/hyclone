@@ -14,15 +14,16 @@
 
 set -eu
 
+# Every path is made absolute before anything changes directory: the export
+# happens after `cd "$BUILD"`.
 SRC=$(realpath "$1")
 BUILDTOOLS=$(realpath "$2")
-BUILD=$3
-EXPORT=$4
+mkdir -p "$3"
+BUILD=$(realpath "$3")
+EXPORT=$(realpath -m "$4")
 ARCH=${HYCLONE_ARCH:-x86_64}
 JOBS=${JOBS:-$(nproc)}
 
-mkdir -p "$BUILD"
-BUILD=$(realpath "$BUILD")
 SCRIPT_DIR=$(dirname "$(realpath "$0")")
 
 echo "== source:     $SRC ($(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo 'no git'))"
