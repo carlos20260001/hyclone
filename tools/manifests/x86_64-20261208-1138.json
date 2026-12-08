@@ -1,0 +1,3510 @@
+{
+ "format": 1,
+ "id": "20261208-1138-hrev60207-3540-gb020e8a0a7",
+ "version": "20261208.1138",
+ "target": "x86_64",
+ "arch": "x86_64",
+ "built": "2026-12-08T11:38:00+00:00",
+ "haiku": {
+  "revision": "hrev60207-3540-gb020e8a0a7",
+  "commit": "b020e8a0a7ea84afbbccf6f640b1f27c56548399"
+ },
+ "recipe": {
+  "commit": "ed85fa4e821ea6bb1543cd544304d54e0c05ea71"
+ },
+ "feed": "https://github.com/airos-works/haiku/releases/download/updates-x86_64/",
+ "packages": [
+  {
+   "name": "abseil_cpp",
+   "version": "20230125.3-1",
+   "file": "abseil_cpp-20230125.3-1-x86_64.hpkg",
+   "size": 648696,
+   "sha256": "f7150de7aea4ec22e3e61f8717d9a3e48d0aea32a39709359188d7c7f71b9861",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/abseil_cpp-20230125.3-1-x86_64.hpkg"
+  },
+  {
+   "name": "aircal",
+   "version": "1.0.0-8",
+   "file": "aircal-1.0.0-8-x86_64.hpkg",
+   "size": 1039855,
+   "sha256": "e2703aee2b8347ef920bc11747633f234efb5560ee36726f1b9c618e8ab337e1",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1137-hrev60207-3355-gf91755bd03/aircal-1.0.0-8-x86_64.hpkg"
+  },
+  {
+   "name": "airdroid",
+   "version": "0.1.0-206",
+   "file": "airdroid-0.1.0-206-x86_64.hpkg",
+   "size": 28945459,
+   "sha256": "ace986cfb357efd32b86d41d5ab5e176787f26b614faf509142d95f25b9f8542",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261205-2220-hrev60207-3487-g7c20069eee/airdroid-0.1.0-206-x86_64.hpkg"
+  },
+  {
+   "name": "airimager",
+   "version": "1.0.0-4",
+   "file": "airimager-1.0.0-4-x86_64.hpkg",
+   "size": 124633,
+   "sha256": "2f6ef3fa7bf29509304562b34867df35e36050a8f378b348319a226bdcea4c88",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/airimager-1.0.0-4-x86_64.hpkg"
+  },
+  {
+   "name": "airos_mail",
+   "version": "0.1.0~git20261203.0842-1",
+   "file": "airos_mail-0.1.0~git20261203.0842-1-x86_64.hpkg",
+   "size": 14431763,
+   "sha256": "cf83a90ef8fc134a0bea3c3f597221d2d279d7edbaf1160a8ee1defb6f4f8588",
+   "equivalent": [
+    "d251ce869fd9f095b5ff6ec9486d62262ea8a0824982f4a04ddb3f3b371ad69a",
+    "9d87e26302c5c391a97aff2405df6512c2e79b81aaecd482897ff951a07dbbeb",
+    "ec78da152440c792b2e5e960d78bf27982f62bd48e3a68023d5502acd47483e5",
+    "4d074f49e0274e80a235af8bcae9411268f267bce733fdc1bc62b944920612bb",
+    "cc6e2ee9c73019b1cbccd68950b6ed153895a18ceb897587f6b183e8d91b7efd",
+    "4d91af5ccae96ff62d3e19260d5af38bc84e4ab6f324c587e4ca691fd780518c",
+    "5eb003eefe6bf4068d4ec22a1a9dbc31cdf1cd97df0914e8957cd2ed653080f7"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261205-2220-hrev60207-3487-g7c20069eee/airos_mail-0.1.0.git20261203.0842-1-x86_64.hpkg"
+  },
+  {
+   "name": "airos_nghttp3",
+   "version": "1.18.0-1",
+   "file": "airos_nghttp3-1.18.0-1-x86_64.hpkg",
+   "size": 97840,
+   "sha256": "a4cdd5aced364d20e60d02dd95a1ef218fff43139bfbfdd55acc63ff25cc8258",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/airos_nghttp3-1.18.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "airos_ngtcp2",
+   "version": "1.25.0-1",
+   "file": "airos_ngtcp2-1.25.0-1-x86_64.hpkg",
+   "size": 227649,
+   "sha256": "f8009a9c60b91ac87677840cca2a45200847dbf5e23e7cb6230c1da1bed5b1e4",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/airos_ngtcp2-1.25.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "airos_payload",
+   "version": "20261208.0140-1",
+   "file": "airos_payload-20261208.0140-1-x86_64.hpkg",
+   "size": 126453612,
+   "sha256": "b2268b38990ee0a51cae5212fa57992a5419b4c65b9eb79133786d7fbc79e654",
+   "equivalent": [
+    "28784c35839d0fa06306ec4b5d71853a632540c3df92bbc0801e2c29edf5ffd0",
+    "8aa98679389cc3f01f6343b6a05449a6b0a39461de4913d0dca1596f27aae9a0"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-0140-hrev60207-3539-gcbb3a28489/airos_payload-20261208.0140-1-x86_64.hpkg"
+  },
+  {
+   "name": "airos_release",
+   "version": "20261208.1138-1",
+   "file": "airos_release-20261208.1138-1-x86_64.hpkg",
+   "size": 829,
+   "sha256": "af049c10a48cc1454f5c8c59208b53c824bf9f50b68e69dd241df8a4fc7b7650",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-1138-hrev60207-3540-gb020e8a0a7/airos_release-20261208.1138-1-x86_64.hpkg"
+  },
+  {
+   "name": "airshot",
+   "version": "0.1.0~beta-12",
+   "file": "airshot-0.1.0~beta-12-x86_64.hpkg",
+   "size": 514168,
+   "sha256": "9cdd31d73a4974e980fb81e7bd7ee645d5c36ff018c24d802932b5bdb04fe852",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/airshot-0.1.0.beta-12-x86_64.hpkg"
+  },
+  {
+   "name": "airtime",
+   "version": "1.0.0-43",
+   "file": "airtime-1.0.0-43-x86_64.hpkg",
+   "size": 673725,
+   "sha256": "e56fca550b4ca59124582dc5c1734cd20c589f117d68388a44a8deb47c498ca3",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261204-1931-hrev60207-3461-g7fcc837f46/airtime-1.0.0-43-x86_64.hpkg"
+  },
+  {
+   "name": "airtop",
+   "version": "1.3.0-5",
+   "file": "airtop-1.3.0-5-x86_64.hpkg",
+   "size": 656117,
+   "sha256": "e0b0d417ec0be2e9065f2862e4b5cb865ff5cc6b3c6da06afeb81de513552aa2",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-0140-hrev60207-3539-gcbb3a28489/airtop-1.3.0-5-x86_64.hpkg"
+  },
+  {
+   "name": "amdgpu_drm",
+   "version": "6.18.52~git20261202-1",
+   "file": "amdgpu_drm-6.18.52~git20261202-1-x86_64.hpkg",
+   "size": 6515014,
+   "sha256": "f3c347d00c95c6c99183df3552b52ebb90a377bc4220fa11f15ae9b8300318fd",
+   "equivalent": [
+    "0f93416c30c66f1c5efd80b2a2dac0a9d248f8ed6a8f08317117ea4bccc241ef",
+    "f55de083b218c08b05924c4ead7c861ed8b14dfd36f728c19428987e01ae8d28",
+    "5e830c4d7f13bb077b9b2ac73b9c71f00a2b6c3bd2db245f15bcacd84519da3d",
+    "1c51804e8c1032b642c084694e694d01eeb48d6286c7b8d74789bb1b50b4cd9e",
+    "3aa106e4eab1fde40fad0f0ad21d8a477fcb33d559e49fe58fedba3878a40ba8",
+    "a0d81bd1377ee0aa2959b45c8c6cba4f84ed505e54719414d08793276f22280a"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261206-1230-hrev60207-3520-g2887613e7d/amdgpu_drm-6.18.52.git20261202-1-x86_64.hpkg"
+  },
+  {
+   "name": "amdgpu_firmwares",
+   "version": "20260916-1",
+   "file": "amdgpu_firmwares-20260916-1-any.hpkg",
+   "size": 39079556,
+   "sha256": "f8e8f24568849b6a64b7a98253aff5f830297848657509ed0f6dc038c1a0f28d",
+   "equivalent": [
+    "7625ce3dcdf860489a47446aa73b29e0dc38b209850cd3db5ffe3136b89a67f8",
+    "ef6b2c97b379cd7d4b506531cf89b9e2212ada195d5e1739488379dc5cbb9634",
+    "d92861af927862599859d019250eb465b3a56f99beaef4ce273e50e46337cba1",
+    "3c6c17261a1b041f82c666488461b99f88b22f8f1ff5c55641d5e93da96d8355",
+    "0ac315ecd565f691b38541b0059f9d096f283c55f8067e2ecb60f382ac5415c6",
+    "3deb8d0082ec55c51601e1c0c500a98e41417afd23e34bdd395bb62c92ff367c",
+    "955a69d6f2ec0174f547338d3b362c6d2512f59d89ae9b62b0d429abc0ca341b",
+    "1ebe4f48aacd4fff78a0ffc997749d869ad3ebcc5eb7cdd3fac851897c7d72ab",
+    "7ff390971f7dbe857ed61753a26f9202cd961ff533e41d8ce3d9a8108788d710",
+    "20ef8883b5ebc3b1ad77f9c68e256bbee3d5d39a6d73ee64575e9d936327603a",
+    "40c94e97c54035c39500c01291312a17a8b2677021336b4e79eccbb6fe943d2a",
+    "5b2c10038b61513acc8f5898486f2d8bd24abd62d356b374d595a92e719d4647",
+    "bc7cee6fffe5d1800879629bd288a5b74e28c27a1317db1d96b5caefd24a01d4",
+    "07549724bf938fcc559f6202735076a835ebcb318966c796b5496f93af00c092",
+    "171ff18048cb0ca1286f69c278f4e27a586f5f618c0c04ff2cf84155b21a9775",
+    "490e4337dfd686bb78be86a473b8d434091b6b19c30594e217b9f67ec20fea9c",
+    "9bea9cfcf482ec1893f1869159eb5d91fc4de3327887e42d1fe1fe5254f2a449",
+    "bf402b5225f1abab204822a58728e615ebf12053f9b738ea56061dc71bab903b",
+    "d8f4deb38fd908f2d6ca45e55e30b4f845d88ee0dc8f950d4d5bb6b8e753bfb8",
+    "4e1d42b54d17694df3b6c9be0866a7bd9283b17593c78214eaa88af771aa0ce4",
+    "1ae8e539b6e59f28251d90f4fcee2b016599e716ac9caf99598165c332de8958",
+    "aca81179c9d38ce0e42aed0695104868360c5627d9023c77b13afbee51ac0c15",
+    "2c29f769256432668ea30f41823935bddfac0e3f2cd1e900e2bf181a0e582070",
+    "31791fc6b8ce0ec77696cdc525a04b8d1eb66ddf81afd2ee7980f87c3c734967",
+    "c97c87308fdccfaddcd3dbe43af574879229f06d310e4a1bd2da8a6b337ceb21",
+    "e882e4852a198ca6555d9f59961dd28f890e2562f5e332a5a8e1564e4b002ae5",
+    "98a04df14d9d9a924516de576422a45dfa8e64663fbe1796cb759096738a6e33",
+    "eac0479f0580da8905a5fc9fe9b3054f9c14e190b6e4b759d60e95b707253369",
+    "4c28e11814971e0d34b35070c1e6630bd3e44f56d96a05b5824e2afd8ac4709a",
+    "f1ba3e49ca8d7a3f91d5f22e0d4120f2116229f79575819042862d71a97d4381",
+    "21f15ed7f08dafc7dbc8cc5ba5326a17c3e47975f78e5ff970f0541dbbbe20f5",
+    "8ce3cb04a341393cd2787423b2bbdc09a1e2d45756a4c9683056fa8058b3a916",
+    "8cf37739278569df6a3c12fc6d32e1c7a3a2a0501f0905c17a4cfd80adad3f5b",
+    "76547a154acccd16fa3a3b02b8dda2a2203e48c39a7379f699411d330a351df5",
+    "ad5a2b5ea9cf819e9cc4dee7160c05da458bfb9e92fb17b5bc8a80d92dff986d",
+    "f245e2a2418ee9c12e4e11cfb8ff04f35ddaedf039766099f20793b50dd88f57",
+    "fe103c655010807b0a412d2c22708a4ee3b96b5c71526f3f339ce524b7a904a9",
+    "0a06f38591d9a683064dad32fe1b01c3f9e2e0ca00face4e69106b1a9f885a16",
+    "46b538dd6942526a5250d907df70fed777555887fa27086c0c9dff13695e9025",
+    "7c4dd6fd132d5b25bd6fc00f6481e96f2bb02e8edbe4874768762d8d637bcfd1",
+    "8991607ae8b13c9fd9ca5950fde02594160ffd6ece0977b9a7611b469c524cae",
+    "7d8a7b56573df45ad489d1d88136a2bfd779eba24d306dc64b49483faf72182c",
+    "11657b910392a8932845368893751d909ee0cac1eb131acc4c96affe9b120ac5",
+    "cd43b0af62aa93b431151c9c2e0b7bc7cc7ae6d99ae85af976ed6878b7522724",
+    "ce1754b5465f8eb9e4892c5e857165125001473c1d07801911cc6160824695fc",
+    "9107ea481ad3f04001096820d113912c5974ffa7a34a4c7f77090ea500d99492",
+    "8be39a7782ec7e920d5ddc0e4dff63b1c8c922821824be70cb8bd476e18d4ff7",
+    "866a2f9201914093bb9fd49999e7e57e314bf697c75454367fa0db939edb462f",
+    "0f40f07125c01e30dbcc4515c19e47b718ed2500a317f8bd08c72264c50c73b2",
+    "8bc5858e8c5a4b8792faf8ca9a91dd41313a087377d7655038b36161a2363bb4",
+    "140c1a7fba01a5257571a735f875d64995580e2799bfef7a5643701831fee9eb",
+    "b836f0a19dc807e5e9ad90bbec7c753b723ca59b41d4dbca46d261adb09084ee",
+    "4e7c2009bce806e68d0b2a3ca0e97feb13356e44a641d944199cbd58dfd712f2",
+    "8d3ba58c2d2d3820249b3c0a3f5547872a7a6304c75b4129ddd82e8790088f44",
+    "436e758bdcf0df75963e7af4fde1db0e997d3e66bbe413849d55b321ed7c578c",
+    "499a7b97a91d4afa42fbe896af00ae68c7cf4a6c719446911e3b909277bdcab4",
+    "f8db7b6e399c39af531808481ea579208b14dd08037ba7d09a314f10fbeaf8a4",
+    "fa2b8b31f8dd5b4824d11f91ebd8c9ec6841401edee475672185da20ef5a9b84",
+    "d529ec7867a5235d665e61f1004c9a213a4bb625d585959ed9a6c720da1ea671",
+    "bcf3e5ed95bedfd5faa635a8d07e04ad0db56f251ecf73b1c16afe4a2ae365a9",
+    "96492b5ad233fc594036adb7f3f23a1d6b924c6dc774995a5e1a1d04cc3c601f",
+    "b18959736fc7d4d3b33d7c6e70f4c65614a3b885d54d3d2213e36a579b6eb2fc",
+    "0f6ab49551ca3db1adfbae73e25008e790c94fae32b990d007f1b3e6af7f4305",
+    "babdd9fdb8da5b0d54a38f8a15447490b94b8549b3aae6121f51c669e6173fe5"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/amdgpu_firmwares-20260916-1-any.hpkg"
+  },
+  {
+   "name": "amdnpu_firmwares",
+   "version": "20261109-1",
+   "file": "amdnpu_firmwares-20261109-1-any.hpkg",
+   "size": 555270,
+   "sha256": "30499773b195527d92ef4f9acae6bed534238262900fb3b40cd3db1d44d28b53",
+   "equivalent": [
+    "56616a6b6d3cc5a5289030e51410a3bd23bb276b4a54bfc228bf79894cde74d0",
+    "0e981ea5096380f197a790ae5c37b7eb9bd03f3a6d566d9cbf20a87f30a0e10b",
+    "f73826034bfe377a8e9d4df9f34bc207817dcdc8ec2c8f0d41393efc19945e06",
+    "fe1dc9c09deefdf408f09a15d5e96296fffe2e73d11977ad9e97cf16f6e4a51f",
+    "ce8b63c5a33a95c88a42a215281f79a656dda8503eb9807b642e333ca01bc279",
+    "2964be4cd3678ae89ebc064307d71b8fb2382b0f1064b48ed1dded30d75670c5",
+    "5826f58c289d15a5ed7ac9a7304e533948e604a81aff035f97e38a042e018895",
+    "da103cc8f423b6c1b55e08a67d55f7227645b0ce9cbf3cb5bcc3d4701545c76c",
+    "19783f775ca5d4f20796edad3012c4b992fdef8c51963d4edb9baf9250c143ce",
+    "2c1dbfe66743d9382f501b7ffb0572f20ffafc1bb6783ef71fcff5aded91ff7a",
+    "9f225f93b364aa086a115978b9986b5911268a060bd351d1e22548483575c406",
+    "940e2a819d826d8075b5d47fa934c2d813bb576ce9a7a0d2e7351ed65dbd1721",
+    "25f6ce6f87f83d0fe2696243133f1b8f9a30c15a928e7ea40fe3f20a77e824ed",
+    "1783e7f0412f89ca7b52dd1b7b00657de8fc0aca386d566dd3e76fce3803ccb5",
+    "51a05da3d7538bc8286bd93e334ae2c7f9b7a76a8f3df69702908fb96a27aacb",
+    "b7bc037fc8ffefeaa8cb46bff7bdb9f3aa7ce5d9676b083b0fd0c22241f09140",
+    "0f7e0fd4fada2f8a461e1864093bbccb896386b2191b3a1b090d25ffa5ecc587",
+    "caebb494888d98ee05a64ab89007e95ce46f41a18a1717b0d8a81d6771dc9615",
+    "940914c3eb02f43bce5792b5d1d2836dc0422d27ac7bbb06467bbc8fbf686e36",
+    "cd374d69ac58d2a8bba94b899c2d31330d056a5745198024b0dd2d2e5db8b7b1",
+    "d165c808dca05f76bb145b9a2fd5ea627043d4b72a1f6d6f527e3d1343b5fe37",
+    "77bb846db0557246fe0fa820fda168055500ea6203f4e23a832f24914dfb4b99",
+    "9f1afecc55aeed8d37caac0359499e7f056b07821c22460285ed6cedbb98b299",
+    "ac977d5bc451e204f991b90818d152455d636806ea6c4b8d66c64bce7e4a2bbb",
+    "2ecece36300d8066a3117269c19878f6bb6ce97988503e3131aa4a1bb1d58292",
+    "ab5db0601086c359d221bb86b5a47dd99ce5eb305a45513b637ccefc160b0db2",
+    "69224e88dc1ebc700b89815ae0eb89a27ebda632a4d23443881d6419c1daf7b3",
+    "709af52a71d864426c63777c3b072086b60ac8519a099fd54fc6d009d95c8d12",
+    "d8390f78340254b7687fe95025ff9e69c1a58a3b041b6d236627addb75d09c0a",
+    "ee86546fccb1b50bffab516772645884c397b1003fe7461c9fb28e3b2343c9ab",
+    "5b794506f842f87008283b0b0f8cc74270e70b57a2eedaf98ca966494e1a814f",
+    "ac748a31c1d33777d2a02e195e1b9ad556faeb0ae1da00906defc2c69761b280",
+    "df99fb3eb33b7b7bd4a95560e801b717f7f54aa3de6f8da7d20bb8873c9d6782",
+    "4cc321f085bdf91aeb2ff9329bec8832249a2db9f09bc1825c7075dcfe1a5d4f",
+    "77e23e4dc0c32f8ba7a4213aabcb5d91529b4ff49340bddf3693545bfbe1afa8",
+    "4ac74d71adba8e0ccd40c82c04a7584e4ce96165bedcc901a6de733e97c47005",
+    "b201593e81f42513e6a1874dfd50f6bb2b3b675e1826480eafc9baf52f889c0d",
+    "db4b20f715799fd61d77b5ccf79947581b1bbf8e48accc1bd99cc5509e81c4e1",
+    "24d6ac9eb3920957e3bc11ebecc5d0038e9e8e2a2b762f9c1e42b9a1a31660d2",
+    "a3bf9d4060726709a18834c0c2423203b3c7db0259996e0bdf9ed7d5eca741a6",
+    "7efed9fa80ff3ca8802622b6b6c02372b02dc4157cadeba5c97f89c045df0bcc",
+    "7c56fc10a1f738285ebae6be7b758fea8ad6e963c47aa2a016e75d5520ecdd3d",
+    "60de4043f1c3ee186ec103c8146f77a248207471994a1484e5b6e29a4cf16882",
+    "7688dd19ec14539204bb2d6c944bb0d4a3b08a1472d25812d13ef01b622bd147",
+    "69357b41da95830220a48b320f7f7a91f1ffbb7742453a6678bb57a142f3cf18",
+    "860fabaaaa5a4269945e35669ec0bc7c076626780ba2bbee1768d71901677a58",
+    "51e7795ae8a148b1ab7414093a73e55b475c01873b7d135847d74e155675cce6",
+    "5ab95624c7ebf25b36014cb1da5feadb6734240f815f368c40a0fac3c2b2082b",
+    "e997e7733b6d650c3fce3f5a9a934153b2cc6203db1edd5bd7c41bd0078712b9",
+    "e1617fcca06b3eb37abab93f38f56d5b81b057e2213c0f049a6ae06f7b79a9d4",
+    "0d6c907622313b698295cd6d16d1012a1295dadb3db01ddfce923d51e36c9b9b",
+    "d44fe0279cec3930d940771be6583390351f51b4a0e8d3040cdbd08211eb8c33",
+    "c3b14b7e5788761fe4f98085afa73289584737dcd25a8161684ad3a7323f8265",
+    "f2157045f5ef518a5c1a34169061e2d33406b66c819125b083327bc78bd23518",
+    "6038dc2dc9653ff816a1cbe2abacf161d89a8cbcfcbc4d4d6bed48bff2088e5a",
+    "df5437e1ac1ab1e8ebf05fa7b508d421c750dddaa8e98652beb145eb4970cbc2",
+    "626e74b791763aee6c86786db77c06e0cd1c057af94d82592bfc5a9c0065ed1e",
+    "2270709bd3e4ccab0218d756bff72b5c416da9ef415ac91686d1a8e869107ca2",
+    "7ea14d527d6a195955e360f6a3d8c5d979ef726d74305fb0688a862086e72e7f",
+    "4ed29878432ee3316186d49b21904fa02cd9f936a12bdbe19125eff127b900b9",
+    "c1d72db6dc3d2bd24a5a2e01446c01bb41327baa2f7fdb74d5d99fae72de9aa0",
+    "2968318872218e1e75134b682db272d555645c958e24df7e06109d0db598ead0",
+    "b53d1e15f92b07960202f769ba5d75e9f09256970b52e78b28d9215e0205eb30",
+    "fe267719a80b36b7f29dd180e9ea29bc8f59f24fd082c8535867f7e3e67856b5"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/amdnpu_firmwares-20261109-1-any.hpkg"
+  },
+  {
+   "name": "amdxdna",
+   "version": "7.4.0~rc2_git20261202-1",
+   "file": "amdxdna-7.4.0~rc2_git20261202-1-x86_64.hpkg",
+   "size": 991613,
+   "sha256": "b10ea7c56e01ae56649bab826d702c4a3428167c3902c260fbdc4eac472358d1",
+   "equivalent": [
+    "2275b85875ad1f7211d2b04f0a8cedfaeab09c6317b91604b1e9823b27931777",
+    "56eeb321eae614d04de53df6c0d2c15b6e3b440abff35609248da700ac8b32f9",
+    "02177369560a11380072ba04beee27a529442567b8893b7360b34f6824f61e54",
+    "8278ead07f36dc6a4ac7c195fb19373d6d09f6283184777bc138c3294971a1b8",
+    "c95d01fdc045619e016c90c2fdf3a3a4e7cc6eec5b7da10004f1b555074682e5",
+    "f8b8d295c9a9127280e35c48a9e294bfa66468509378defebe6e720715220954"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261206-1230-hrev60207-3520-g2887613e7d/amdxdna-7.4.0.rc2_git20261202-1-x86_64.hpkg"
+  },
+  {
+   "name": "amp",
+   "version": "0.3.5~alpha-24",
+   "file": "amp-0.3.5~alpha-24-x86_64.hpkg",
+   "size": 1386555,
+   "sha256": "bb56c8ab0b5cd0a50a69582a5a0756132dd5a42cf2166b15f37f5ae62d1b4d56",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261204-0131-hrev60207-3384-g2ac5293588/amp-0.3.5.alpha-24-x86_64.hpkg"
+  },
+  {
+   "name": "aurora",
+   "version": "0.4.0-1",
+   "file": "aurora-0.4.0-1-x86_64.hpkg",
+   "size": 420168,
+   "sha256": "8aba121e084bf1b0ea569eb57097c52ffd8c1a886742edd22e5908312061afc8",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/aurora-0.4.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "bash",
+   "version": "5.3.015-1",
+   "file": "bash-5.3.015-1-x86_64.hpkg",
+   "size": 2931822,
+   "sha256": "90fccfeba6ffb872f7d7cadd13de58466842921c5135e9b7adaaf406e3c79b9b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/bash-5.3.015-1-x86_64.hpkg"
+  },
+  {
+   "name": "bc",
+   "version": "1.07.1-2",
+   "file": "bc-1.07.1-2-x86_64.hpkg",
+   "size": 214481,
+   "sha256": "83dd898f73dba98e43aa56b4a34cda976ecd39f90e381c128b153b55e0618ecc",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/bc-1.07.1-2-x86_64.hpkg"
+  },
+  {
+   "name": "broadcom_wifi_firmwares",
+   "version": "20240318-2",
+   "file": "broadcom_wifi_firmwares-20240318-2-any.hpkg",
+   "size": 380200,
+   "sha256": "c482a503842cb3b0f8b07a7fb0b73f004dbd2274777165e516a943fbcf40556e",
+   "equivalent": [
+    "4bb6afafc6d01b294068d0b097525b8a58d9004a499649cbd7bc0e2e627eb806",
+    "2d9f3f1a8d5423f5b54ab26e344d015a3e172527739a0ddef614317b34ea938c",
+    "c8e4cdee81b140b9cbaf783d1b39f9a07203fbead7b3b4df7bc06dc9225eed5d",
+    "1460b1f89e3b96b8d747624ca4e54aa3c65c3ffcf503f301ffcfdf05446e4a5f",
+    "e8543bfcc6323d8c07eb4d275bbc9ea5f2f9e2b752e39abdfe835f14a5fe1289",
+    "4d26b2736dc2decd48733c48069480d481fc777fbe3cc97df3f0078dcf26ca5a",
+    "e547b683efdce33b5ca9d51a4cb50aaccbbe6987930cfee1606bdc370f10d216",
+    "167ff962f2f88b44c41061e0e987b0308034e318fc537afa4077126775f4e10c",
+    "ba4661a0830e4f70c5e6409b5750ffbe221b0a0c7d011dc4c90fce418c10181d",
+    "ec24d3c92140398d2b130c336590bcf088e757f2d8e5b267cdb111d4c94398ae",
+    "fddb64b89656fce803ae52518f7c6828398b71b64d9ad329ee114efce3dc74c6",
+    "1a771d20e9bb0ee49c805ec7dce720e5037188808fc1ebf3cd1ccc3c1de56c72",
+    "f72d558040299e15efa41e99089d6eee9308342e563011b108314a82e4ed8cc5",
+    "ea6e67dc9e0e9f908c9047dd04234c31d390da02444deba333bca4029388a172",
+    "be9893014b25cb83705c843b83eb96d45cc0ef06d6346e8c9bdc2c9784d2ee4b",
+    "608b1d8cda633ad5f7e8eb766cefa6c6b6836275252069dc414053844a34ae2d",
+    "78bee4b31c8f2feff897266566050162103d0f2905ac57031ebc385582eb837f",
+    "6d8e4ec76948dbb6c5a1f36e5ff93f8115cb415e502fa8c09ddf807abcc39183",
+    "5b992c7a7e31791e231b3c640a1385495dcf1732b6a9ceb6537edb5148d86c1a",
+    "e1d868caa3849a5d7bcf30e68c63298dc0a6db47306555de774fc461bac61e0f",
+    "aa280757ceeaecf4bb6957c8afbea1aa31694e2fa059b2fa56fb957fd081d8ca",
+    "e8e305f1b74a82200cb4045e6095a119e6249f196a8208c863f55ecbb7e3ea6c",
+    "a6e26825ffbf92706e50b8271bc379eceb4d84dae62df9b0bcdba650dbae5a89",
+    "f5c6027e08f42d4cd44697696262053c8243bb082a1260ad2d69fa05f0e506db"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/broadcom_wifi_firmwares-20240318-2-any.hpkg"
+  },
+  {
+   "name": "brotli",
+   "version": "1.2.0-1",
+   "file": "brotli-1.2.0-1-x86_64.hpkg",
+   "size": 412641,
+   "sha256": "205a696b4943012aedc36409f0c6fa7eeca5060c148112359917631a64822212",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/brotli-1.2.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "burrow",
+   "version": "0.1.0~alpha-6",
+   "file": "burrow-0.1.0~alpha-6-x86_64.hpkg",
+   "size": 646640,
+   "sha256": "b0c1ea0e5f15b87d94804654cec7c8114f7803c21c1cb96d59a563682465ba95",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/burrow-0.1.0.alpha-6-x86_64.hpkg"
+  },
+  {
+   "name": "bzip2",
+   "version": "1.0.8-3",
+   "file": "bzip2-1.0.8-3-x86_64.hpkg",
+   "size": 97477,
+   "sha256": "155cfee9c39192b64b9900636d56d78017e4c1425e9e78fc3ae797e5f5a75b4f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/bzip2-1.0.8-3-x86_64.hpkg"
+  },
+  {
+   "name": "c_ares",
+   "version": "1.34.8-1",
+   "file": "c_ares-1.34.8-1-x86_64.hpkg",
+   "size": 109649,
+   "sha256": "55e8458d083198a248ebaec53c342bc575e7a1d3f7cc48dff96064aab3a0a882",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/c_ares-1.34.8-1-x86_64.hpkg"
+  },
+  {
+   "name": "ca_root_certificates",
+   "version": "2026_07_16-1",
+   "file": "ca_root_certificates-2026_07_16-1-any.hpkg",
+   "size": 107136,
+   "sha256": "ecbef09b5568aed8855321ebaf13bdb479f051a14b3d88ae8edaa452e513c321",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/ca_root_certificates-2026_07_16-1-any.hpkg"
+  },
+  {
+   "name": "clipper",
+   "version": "1.0.0-5",
+   "file": "clipper-1.0.0-5-x86_64.hpkg",
+   "size": 66328,
+   "sha256": "47e841bdf90aa281606a3deefe00eeb30ecc619756d839b67d4912cf4d03315a",
+   "equivalent": [
+    "e3607669d06ef0b557aee22f8d84c893a1e37bfafbda5b2fd42244355b4cbd83",
+    "65b855268d88e89f13963ff48f73d28204b3a15981f36f31a38bc52760476a83",
+    "ed48046ee0b821b25134ef737f6b5f87498b782b17265b076fab01622a020175",
+    "5de0004e79e2a5e403b081e28094e099db6b0471612c78ef2effe7447d42ecfd",
+    "e2cd675ac306eb104297a8217d5d45f46197987b412ed56119db8f94ba400ee8",
+    "d549d2496e640ee9e397644f16323e5a87cdc405bda4fae82bea979439e48e65",
+    "852e7d9e7c1fa1fc5306934e422071a38ff1c72891b684ce5a6a5a77b40b693c",
+    "ee9bcdb24f4bf921a53cc3b08fa10acbc145137c19824825ceaae0212930c2de",
+    "e34229be149bedfc226f326a76f606d213b0afa5cdb2cd1db2f23b270036b5c2",
+    "7203e155fef593f329888dc43ea2ae9de3c4263ff97751efd4c89f9dbb61c9b0",
+    "e86e847a714dbcad1b77013d7cd18cfd29c2cf43370debe9b25f7fbea7e5baad",
+    "995926a204e499961f0c4cd7f674c89510e4157d9fe7f4eaf789cde33a31baa0",
+    "02e65f54649233d7c4964889036165604c21dabafae59ded6243276c02fb6a99",
+    "4c7c6da3682bf56d647834f97c6240f2bd0a65802980bb41d8db93a50b0eef8d",
+    "6d7eaf0adfb7fa9517b9116792bfda57b80fb1e916e829b86595a0cf33b9b276",
+    "72dbdf7fbebe24548939a300583f73cd20170a6ca393ce86d703e8893cdcec05",
+    "2a42e23f34bc1555355f07fa0492639cf28a358d53782a049734c1409ace76cb",
+    "2db4913e42f558c1276d0228d1787ea62bf1176c4b41128337295c891eba8bd4",
+    "f8b5a05362d9db2e0f59bd1a93fddfe51819da9ed4826deb56cc3c8d6d3e7f14",
+    "9e7c965c23cc36602bae5f13f79a565b5c4ab1cdc9b60ffd193b3458ce2b5a81",
+    "9bbe76656b53c55ecb17876039679054b2c7688028d8056a0ddd020438099b86",
+    "b91a341d607b699245514aa6823cc460a3ae27e338d2a6c793bce259208df1a2",
+    "35769d1dc986cbd894a710b699068fc5fb5b0b9ccf810a58403bf32471ea3c98",
+    "26f37bbf7d4efed56669f8aae2a54ac5bd3448b9081b00c3dd43109f1d984ce7",
+    "4588f8d2d18a96b41f59c12446a5f416bd5aa74c46548998fad9c0389a644706",
+    "6f4c3fe16b65340a94cf07fc79831a574c797d1f366a6cb8cf2b0c3118d914b2",
+    "3d563c5c0b9c1d1c7c0385a0fdf9c59147454461552547b57dfc175e6cf9ceb1",
+    "8ff3cb4b1e08ca4f4b348f176901eb9a28daf5a8c11a382b56a31e3640f5a1af",
+    "beaab708e88f09d9116c409cf945135ae97c87b9cc371e4cf20efdad6d69f70b",
+    "ad78cc91ef42fe1c7d871c1cd1c7f7c9106774215b81fc479428ac445744317a",
+    "d8066b41afedee099365d30b9b25997ecd8d67e348b2ef66e728bf68e6130b7a",
+    "57d04cc7d227a3435017f28c4482064fbecc427addc8541efdb0ae4e18265384",
+    "49faea9fb365c7a8946c0af313b0e9ec9d35133d5d463604dd7832c715057971",
+    "cb3d2a62fa1689103f95e1bd06c7d44a3f4ed0b09fa6f8335803ce174da05bd4",
+    "449f4b4e3713e4ca308e0899ad03c3c334d7e1c53f66fd84b8b7b2b3d28b1b3c",
+    "0898d54fe8183779f6c0b04a67d26667206d6b8d2c581d8ee31fa3d314164246",
+    "511858d30819efd4a1cdebc7933db8b58072f44c77847a52288d2e4ab47edf9b",
+    "0b765ff1edb1158693629bfb776a5ccbc726be7458d92c7d78d725a9d0d41060",
+    "f8023c61b3a7f1ef977a00b946dfd1e46f06952aaf6c74613afd01f60bdc1d59",
+    "3230dee0a9f16381ae9e254c8a448415de5adb5dca31eec7b7257f384b9678d5",
+    "6a6c5ae92a8ee8a6bb0ff09909827dd8c0d3315d475d304cea94f3689077fe2f",
+    "14ea7cf8af85cf947050eccf8d2e98ffdcba78b9c4b490560c96f975120bf43e",
+    "1c7ddc52399d264aec976ed7c8d3475eb500db1ea0e00f34bd2f7fa35de9cc68",
+    "23c61dc379fd2e1864fe61a8241d061a506cfbd46fd33593e949a7f2a5de1579",
+    "de8cf18ba9d4e25e9d22fa003da1a73113fb799e2599dd9038c0369d3caf1373",
+    "4fdb2cb32ca8414daf5f4365bab5a76432e006d2c12150451f570e223aca787e",
+    "04dfd4d2c9545e59258e669939670cb562e85d11e1c9748bc97f8cf155c57231",
+    "98e53323d45fa0ff58e7528913f0ddd1f9c71449fd19197f486de341b1e2afd5",
+    "1e305350bb4b90d3c346bc4c0ee9d36f56f1e77ce5bd6bfd413585797ab3c1df",
+    "4f547f9255d7a19698bc84593871d7a5bb356228aa9759ad9ec3f2e49d1cd7b0",
+    "4e7ac0b641eecb3de7a31aa3a5226014dc8cee1b5541741b56d3a4f118857a62",
+    "1abac36340ffdf9bceffb64a4ee744672b805d1ed53ba013a63d4ef73fc768dd",
+    "ed4de1fe0dd7f13c3ee3abe1a26562c84fbf8c19afc6eaca7691be5b60d10644",
+    "2283c6266818d8bb8aa28f355210a3e81c9674fe11e7ef67baa46c5283bbfa5c",
+    "67321460112469dca67a7a8053d609aa53be825b6cad73f65343c4b36ec11283",
+    "d3a67b9c14bb5c78762b29ae7ad0a6100aa9f7756854596fe61b942efadff92f",
+    "616cc747da759a6a8453276ec5ef702dd4c7c57d077833aba2efd31f61ba292f",
+    "a124e302c72118af80875b63d590b58e0f8415523b6f64f6e8939261d8f75e7f",
+    "46a59e41aa548a665bfd5afe56bb7d4580ed320e4636dd846289a48b7271446b",
+    "6a31e861b07173e5059b2faef5b413573ace4aaad1fd0b7a50058bb6bc1c4fd0",
+    "7232114dd1d375c0e35533a925bb5b7edd3ab7ee8f56b5a91a1df8d3a4130c0a",
+    "00309156a4e8cf87476110fc6ed8fae59a1d1d9fc0566a27104556dadf9962cc",
+    "9c616197f2d2223b2872aa3b37da0eb4e1515a29f8238632c828ba60fb96b633",
+    "9c3bafddbc11095d89ef3d8e29746d8d0e00938b822c9167d90838064482799d"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/clipper-1.0.0-5-x86_64.hpkg"
+  },
+  {
+   "name": "code_oss",
+   "version": "1.142.0-4",
+   "file": "code_oss-1.142.0-4-x86_64.hpkg",
+   "size": 87568909,
+   "sha256": "249dfed4c587bc6d7e443b6fab704ab0be47615e1ee895a09f98057a8bb63cc8",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/code_oss-1.142.0-4-x86_64.hpkg"
+  },
+  {
+   "name": "containerd",
+   "version": "2.4.2~git.204.90e62ba44f-1",
+   "file": "containerd-2.4.2~git.204.90e62ba44f-1-x86_64.hpkg",
+   "size": 20291144,
+   "sha256": "0f3666a28f1e02f72c7add6e4b22da648a61aaf882a2a9793ab52c87b31114be",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/containerd-2.4.2.git.204.90e62ba44f-1-x86_64.hpkg"
+  },
+  {
+   "name": "coreutils",
+   "version": "9.11-2",
+   "file": "coreutils-9.11-2-x86_64.hpkg",
+   "size": 3474258,
+   "sha256": "5d7d6c9abfdda4eb5392963040ef2d31f3c09668308c14195bf21f7fef2c83dc",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/coreutils-9.11-2-x86_64.hpkg"
+  },
+  {
+   "name": "curl",
+   "version": "8.21.0-1",
+   "file": "curl-8.21.0-1-x86_64.hpkg",
+   "size": 722511,
+   "sha256": "75e6d43a09716a589e1451b404bc6d21dab2d101ccff7646a80f2ebe82a5b0d6",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/curl-8.21.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "dav1d",
+   "version": "1.5.4-2",
+   "file": "dav1d-1.5.4-2-x86_64.hpkg",
+   "size": 878870,
+   "sha256": "02b06d69175c8282ab40762cddf06f85f086a932ef35e11d87cad21bdf95b10c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/dav1d-1.5.4-2-x86_64.hpkg"
+  },
+  {
+   "name": "deckcraft",
+   "version": "0.15.0~airos1-4",
+   "file": "deckcraft-0.15.0~airos1-4-x86_64.hpkg",
+   "size": 24535872,
+   "sha256": "e32453f6c423d9288ae084fb6ad6f71cdd8af86a210a5ca3588cd90cb02cb113",
+   "equivalent": [
+    "da05078d7c524868d17c900b041e5635fe4c730469de1ba3cf86d96bc73a9d36",
+    "1f6f7accfe513a66330500d68c337c1778be71e661e86e0f93f49721f915a226",
+    "7ac7974ce60ede065d561f87097eb97c0f7a29b666b04491891e4c2858ed6874",
+    "5f46c00a2532c0af4347099d59849b4fee8bfb81d272b25bce3332d27e12dfc0",
+    "aa914d101e5e192f244958af98661624b50f551e613a98a8f3aefef88b5cd233",
+    "7b5ab217018fec487523ea810b891a2c5bec70a5171972f72d528b18860e8646",
+    "6838f60d9b7065e306817f77792ad47a66889abd111a52b5e2b62ff548f3fcf4",
+    "03654ccf94ee78b0e2adf847f3e5cd06ea299104f25486fd42e017ac55908977",
+    "24e176dd4e0315d89d4b1dd390b09da962bcd6dc7a0d2d0747a2da66b84251a2",
+    "9879ede7f1c2063165dd3905e89c58993b53f21a0c07e513eb87e8c2ff8d58ea",
+    "7ae1ca27774044da539f970e2cd122512de5376257f22fec0d6d667ac8b65d0f",
+    "24f8c3091c3308ffa58a0abb6d5087bacd5006ee925f2ffca0ef47ae60fa3aa0",
+    "dd93a9f05828608cd54859ffea19513d7e1c37fb330673385a2dc2020938d34d",
+    "c5be4eb574fe04b6ed5dee985933b84fb0191f1a4e9bacc9d4f6655b77f0b8a4",
+    "3e99fe91cca146e840d2495e47cf0da5aa1cef8b5e84b7aa982c261a84b67197",
+    "71d8e1e54a73e47792f838ccbf0a7db278811d9811c94d75b78979682f7c32a6"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261204-1413-hrev60207-3436-g9494a5a3ec/deckcraft-0.15.0.airos1-4-x86_64.hpkg"
+  },
+  {
+   "name": "diffutils",
+   "version": "3.12-1",
+   "file": "diffutils-3.12-1-x86_64.hpkg",
+   "size": 296873,
+   "sha256": "e3e3334674c4e88fc59b062a03166a02666ab04c7283fd3bee30d533e99b4715",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/diffutils-3.12-1-x86_64.hpkg"
+  },
+  {
+   "name": "docker_buildx",
+   "version": "0.38.1~git.53.6d816fc3-1",
+   "file": "docker_buildx-0.38.1~git.53.6d816fc3-1-x86_64.hpkg",
+   "size": 21443004,
+   "sha256": "67567f0676e31428f232261702a4a55f7c9d49523bdabb6b364ae3faee4a9201",
+   "equivalent": [
+    "3b2d8a6c93dcd8f4891fa43eae2679abf1d6698f9c014a0c49391e75ad658c5c",
+    "5a71ba52a9d2fd1f735999b02955c144a5a17f41f9664993b86bb5fc67a3daad",
+    "3d9878d5e2325aeabc339df998365f27852401ef36543e3a8909e8fcc7fac3c5"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/docker_buildx-0.38.1.git.53.6d816fc3-1-x86_64.hpkg"
+  },
+  {
+   "name": "docker_cli",
+   "version": "29.10.0-53",
+   "file": "docker_cli-29.10.0-53-x86_64.hpkg",
+   "size": 9666820,
+   "sha256": "95002ba94c26fcacc2a403e9f11e78e310a25f5a31b9b369899dae4d53a8b387",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/docker_cli-29.10.0-53-x86_64.hpkg"
+  },
+  {
+   "name": "docker_compose",
+   "version": "2.40.3~git.904.c30ef915a-1",
+   "file": "docker_compose-2.40.3~git.904.c30ef915a-1-x86_64.hpkg",
+   "size": 20094058,
+   "sha256": "dea41cba3cbe85919feec63d16191cfd995522ef10fa4b2c0abffc69677aa8cd",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/docker_compose-2.40.3.git.904.c30ef915a-1-x86_64.hpkg"
+  },
+  {
+   "name": "docker_engine",
+   "version": "28.5.2~git.5765.e042e2f1315-2",
+   "file": "docker_engine-28.5.2~git.5765.e042e2f1315-2-x86_64.hpkg",
+   "size": 22546855,
+   "sha256": "503229bfd7a4cdfcedf5366f8f265a602f0294db9359c50a0634267b0ad50722",
+   "equivalent": [
+    "d3ec80542a7a3e4d54d3c0f6c48198b13d6d57cb3ebafbc51f94e95715ecb24c"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/docker_engine-28.5.2.git.5765.e042e2f1315-2-x86_64.hpkg"
+  },
+  {
+   "name": "dockerdesktop",
+   "version": "0.1.0~dev.23.573d937-1",
+   "file": "dockerdesktop-0.1.0~dev.23.573d937-1-x86_64.hpkg",
+   "size": 256209,
+   "sha256": "d8a84125f5f1117e3b32c499ec5b5dc83c12bed956756e2d660600aea5fad3ca",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/dockerdesktop-0.1.0.dev.23.573d937-1-x86_64.hpkg"
+  },
+  {
+   "name": "double_conversion",
+   "version": "3.3.1-1",
+   "file": "double_conversion-3.3.1-1-x86_64.hpkg",
+   "size": 32744,
+   "sha256": "41cbd5002ae3af39fabc27cbefb61ec20d4640c61378b47fbcba95215c7fe3e5",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/double_conversion-3.3.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "effectcraft",
+   "version": "0.21.0~airos1-3",
+   "file": "effectcraft-0.21.0~airos1-3-x86_64.hpkg",
+   "size": 37844893,
+   "sha256": "52b876dbd15d45fb870156fec0f68125c864507e8e4f6e169a9a76d1694095c4",
+   "equivalent": [
+    "60fe870b0161d4da40fd9b30da55d9c8fec2fce032bfab5290d804d565a1673a",
+    "cb8ebd2897fd1f82fcaea344b0e13431c6a9245559d429d661e92134c398f9a5",
+    "a46221b318618b728345d089330888dbfe1f88853907f55f1a7b2fdf1b5eb83d",
+    "601094ebf609acc4d4880fa2fad76d90ce079e0c8f07629fd0225c095604c684",
+    "0309f603de9c81f77f705ee06bd97a395449a777c226894c9d58c73b373e6134",
+    "2a27194bb708af8b13e503d7501e6626d86a90bc4b219186827064eee5a3dac0",
+    "0530c7947ad94b87708e3a61b6ef9d60aa0ee6b09a5c4ab6e4b0435e183ffaac",
+    "104b06554e75a7e870241ad83d852e84520c6bc970e4378e0ddc5e80cfdedc5c",
+    "f29f637fc66245ea231114963ee98de4fdd976844ff5a97fb9cf08d42b411690",
+    "46c2168e4caeb25ff10002f06183afbe5f4ba58b49d9fa4425a8001b7c408516",
+    "c3de5455fd61a073df4e29f6469120ececeb7d74f696364697ca09dfb3d54198",
+    "0ed1294214a9eca3137436771a5401def5cf555228c777d1eddfa8e8da8eca1c",
+    "9a831a78712dffcb07ea36ae52ad0921ebc31f2f731d4b03ecde88379efb9bac",
+    "2810d844febc4e9a5f84571e19947d51361532d13818c36541abedca5a4c25ca",
+    "7c26c8be8a0c50e2b4d09a7b2e0525822702345ead88cdd08003cf4b3b45b7e8",
+    "9de682b1bea80111530b478b9bd357350e8a8589947e566ebea22463bebf948c",
+    "679957b280a29874cbfbc17acd580a17fc2d9eb4c0521ac6bb72a7b583deb272",
+    "5efbe6cfb8fbb00fc857bad76f88a2ae467b898267abe18cb8b8480228b65323",
+    "5313735b1f282c38ee3509694bc46525d8964111d39cc75b0031e26d910b2e80",
+    "6b2e0e09e35fbcad9a05a087e827076ebcd51075c7f02d4f03bf0ffd567a7e60",
+    "23cf9b51258f4c65344863087b7a08837391c9f1162bd0841a762099fe346f48",
+    "4586395a47c9bdd27607521020aa00a6afa8008d2aabbd845e7eefaa9c698030",
+    "b34ba9358a6431ac2ef6ff153532e2a7fecf6a232e7b63872e11f31b79216ad1",
+    "0122b2017ad3074f0852cfba9c3a95e778240f418183ad29bfeb424d14c265a2",
+    "54b736deb7c369456cdc4943020112a7f6fe436c519637118a758ebc868b6f94",
+    "eb889a3fa7a263c1398159caae037e5e8ff8395f5cc352aeaa7a60bf29ff93b0",
+    "4b958be7ea7c53e3c1578fc22308304a7509b01302b4fa817da720c666561844",
+    "33e6c5ce1ffeada4e7ab2d8ce6a834afee98e16f33ab509a74f8db1d71bc4d9b",
+    "9b8f4128b409db54aec1e574e6f5a2a3c9331359545ad0a889c93220a2beb50b",
+    "5342698bdf17990bc825365751bd2bc528f20105dbd47fdba4e4e587df74ad76",
+    "b1bc4ed202da2f8ab34a640b40d524feda16ba933e3349360ba1081599e62023"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/effectcraft-0.21.0.airos1-3-x86_64.hpkg"
+  },
+  {
+   "name": "expat",
+   "version": "2.11.0-1",
+   "file": "expat-2.11.0-1-x86_64.hpkg",
+   "size": 138917,
+   "sha256": "53f7e8c4c899dd6b4fc53e0546e497aa7a9513e40df841b5c68eacf54b880a83",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/expat-2.11.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "fdk_aac",
+   "version": "2.0.2-4",
+   "file": "fdk_aac-2.0.2-4-x86_64.hpkg",
+   "size": 840964,
+   "sha256": "3af7f514fd0b77e1a24cfde06dea53f8472390d5d3bfd53ae726120e606adf3e",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/fdk_aac-2.0.2-4-x86_64.hpkg"
+  },
+  {
+   "name": "ffmpeg6",
+   "version": "6.1.5-2",
+   "file": "ffmpeg6-6.1.5-2-x86_64.hpkg",
+   "size": 9691906,
+   "sha256": "f3b6120125bcfa58ba03df6054c8eef9f939865bdcb7cf16259d5759b73d5e14",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/ffmpeg6-6.1.5-2-x86_64.hpkg"
+  },
+  {
+   "name": "figcraft",
+   "version": "0.18.1~airos1-3",
+   "file": "figcraft-0.18.1~airos1-3-x86_64.hpkg",
+   "size": 105569465,
+   "sha256": "0782f846d5248761b7b78146e6d42ae018237c6e3baed3fb24a42b5907c7fb82",
+   "equivalent": [
+    "7184667bcb0de4d43eaadfad32f2db44b5bc24321e466d8cb0aa2665c23ae77d",
+    "44876e883de4dab67ff94e33a9d09c4ad2db9733ed1f71b75b45150dbab21885",
+    "eba5472bf25a36d7ab4df80c062bae16bb94ce45a1712a3a52717181f071e04b",
+    "7afe5478d31a9d15ef4ffafce01aab02492a333c5f13c9513dbb4c500850be93",
+    "a9faef9de8fc2be36e68f7c1ce90f93541748f168e54ef4af36efdfec068d2d5",
+    "ce3252f396947820ba373a558b4a5dc99573dccbfcd8110a648bfa942a560dda",
+    "ac7e208fcc78a9df6bd03c5cd06de4bf6bd57effe5918c51aa900225e6966284",
+    "9c30de7b8fb61397e035ae5f928b08b0b9cdfdd57204efc1884f6c597af08ef2",
+    "cead97f7b44b74724806ebbf24e06f4c4ceebc3c3dec8a47894df9b19b11267c",
+    "eea932522d0349d70ede06e436b178a8c71a26fe9684100478edc6a5b8a0c97a",
+    "ecefc3879024e1dc8152a0cdd1d3529daa7b0409dbf702c4c4cc64428318c658",
+    "8645e906eb9b023c274f94a02431f7e874ac1151189178be30a2bd6bd1244b4f",
+    "4bfa2312a3263adcc29a29f87b8d2594ffc33ed1eaa454d76c65f2476e6f608b",
+    "2a6f2006e8162522c10c01772533f7aafccaa97fc6fde76fa4e2603d14f2bbfe",
+    "20744f580c58de85f3d0064774b3a0dc1412c085774b8d9f5c36e362d6b70654",
+    "b979c42031a956eeb6ba610a9e7bbaee19c2741389e47dda71179ac64c426fab",
+    "68bdfaf38234fbc48600202c3c374a969d542e463de9925bab4bba94870fced9",
+    "61635d6815b23924730520a9d3155fb478acf293983b65432f2f0a99f8d65c58",
+    "f8b8a48bdda55c67fb0336cc460a448c4cb150e182284bda8f8e3d9c91e1d4f4",
+    "ccc8e3045a31f42e93aaef74634a4068aa25f42de3f22eccea4a80a7f8aceb9a",
+    "5fa38820c71df132459db5a32e47fb9005427ba4fade7b0206fb6803143a562d",
+    "6229818dc5fddb5c81b1ace24d5a0a7380b0fa4007240ed725915476202d332d",
+    "fc9d0fd7df3e1db44a22765a2ad448cc3826c23dffc5811e5d87f19c90279d9f",
+    "f50c9918153f5e0cbe9abac8bd0ae2514fbc271d372aa455d669b728709e152a",
+    "55549567d1254c9ed9e0a10c21cd11bcd355b1a383185a12d46707033132a0df",
+    "7c16e16df9f2d8f6e7493936f15c18be7cf8612a286cf28b402e0d5da79071ec",
+    "3739970037de6e91104cbf1ca64aba48cad0fe9f837130bdf821e964d4b7fbce",
+    "83f614248474ab378e45da9d5e361c95146f1c22d430aeb69b745bdee9fc5b23",
+    "313278a2536fdde044d3d49112524d509487940928f97f5322556732b288b0d5",
+    "9db939d96e53f4f39789ebfc144f30c80a5ed783b5d6ddd66206a35ad4e13ae3",
+    "3a04ffbaf8e40913a218891a8951055bbf9a498ab9f87d7d228455ee2fc0fad1"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/figcraft-0.18.1.airos1-3-x86_64.hpkg"
+  },
+  {
+   "name": "file",
+   "version": "5.43-2",
+   "file": "file-5.43-2-x86_64.hpkg",
+   "size": 112784,
+   "sha256": "33b0f44a00792f9bc55b136ecc61eac23092cf915ad6a29d40ecd3e11f46fa5c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/file-5.43-2-x86_64.hpkg"
+  },
+  {
+   "name": "file_data",
+   "version": "5.43-2",
+   "file": "file_data-5.43-2-any.hpkg",
+   "size": 389157,
+   "sha256": "668db41892e934304ff80f9516f632262b87a5e38ca943f7db15e713b7b026c7",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/file_data-5.43-2-any.hpkg"
+  },
+  {
+   "name": "filmcraft",
+   "version": "0.17.0~airos1-4",
+   "file": "filmcraft-0.17.0~airos1-4-x86_64.hpkg",
+   "size": 55267577,
+   "sha256": "5b3c1f950c540d3f7968ed8448dc3e471fd73e481105c03bc8cff2b1dcc1ff47",
+   "equivalent": [
+    "d7d71dee6b6a32017dd3c4393c19c5bed6576c4a1dd489edc995730994c2cd9a",
+    "3273fed75d9927b79db403f3a518887581089ddb465eb6d81096e02dc5017b42",
+    "b899bb0b44b3a244ee31b08d1794088e90e6f79e6a68c345eb213ec8bef64d67",
+    "543153d872740fed4cae76300ae29ee056257e3369d19ac6e13332cc56790db8",
+    "cc6a7f250989b28256b7924b3149890d9d930e998cc90fd4a0b27926f917ec24",
+    "743dfba46077522df628fe80e44fbb03ab082ecb1006156f85c95c9bdbb3d130",
+    "6f742983e3684ecd8dd4324eeb6858de067ade021ae5173f89affca89dcee3b6",
+    "26490e6af8b14210827b00decd787b6abef7ddaaea5ec2a6963099651cb8799a",
+    "dff5fe0a3f007de594c86a635b00694a72aae4d602cffd2b8c7b2014c9e16018",
+    "6bc3c6a052eeae2597c8a2138ffcba519faf7429dc8af3478c6507c82725d9cc",
+    "e20536a325f68dcd5584b4734e70ba42eaa4b99f942bb3d1a521e7655ab213ef",
+    "84c9efcb76f8ec7d582edb87828abb39c18396b87027e220b85b3a9f6680f981",
+    "4edfea36b1d7597eee11b3a132e3a354f57192da085afe9f77044e9c50d2ba28",
+    "75c1a3e9478fdab987cd937cb72690f32b5dec2bbe6f0826b9975c4b4ce45a72",
+    "70fae7d4a07bbb41dd1202c50c49dffea70636675e69958560494f30c57d9958",
+    "88f71477e498d37cb8b70c4397028671276b78762cdf0e40043ed2b17018fdb4",
+    "2ccfac8dba1dac70727565d4b810b46226cc09b46fc2515be2867c739df4000d",
+    "cd3bf4403a6f49fdc6329d8ca57d83b92a66e55ceeff3d3a9fd6a125bf6a3f40",
+    "eedc1e0d1f0fff4c4fa7760888473a3b4e448932c273d434a17468e44c234ba6",
+    "997bb6d3e72138e75dfd4e4d0d47ef54d0fe863b5428ff68753f296472fd4680",
+    "bd5d7e07b6606b871bb2354fc3771bcde1c7e7e83549166a747320053b5bcb6b",
+    "d9c3e1a6e8394d81b6c1b5ba9fdfa517bc76a3344186362c6ef56e9d12862e63",
+    "71837b5e04295a8a69a6c00d5bd31692f2f3dcbbfe999c3a4589b58135fff869",
+    "8a26bfa59585c445f702419a41669df2ba50cc8bfe0e51d242704025d2541915",
+    "df44b50d237e2e61f4ae380dd6f99cc4a32d3f4515464e29a219cb888d866e40",
+    "2bb9e3dfecd1b5f93309fa4419097d2afbfc707ce811b4f0cdc48e6e7c4282f8",
+    "5149794ae78a16ad2bbc0c853c5b360d1ece1224f99c47c4831cfba9cbbd97ff",
+    "689fab5d9ddbf2f666029bf5ab49f318f248e7cee3dfa85f296cc9488c7fd241",
+    "169f7604ad052959dc54ca776103ae600e4100f10448b0e38bfac592f67d9fdd",
+    "517fe0b7440f4e8bf23b53c3f4d2bca2a5e07fe454a9c9186bfcd60727ebe8ed",
+    "da96c58062511d5b01bfa6329558a6b6d84a3d56aeb75497403bc159a89fe5ae"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/filmcraft-0.17.0.airos1-4-x86_64.hpkg"
+  },
+  {
+   "name": "findutils",
+   "version": "4.9.0-3",
+   "file": "findutils-4.9.0-3-x86_64.hpkg",
+   "size": 700452,
+   "sha256": "45a5af6e476b6a3c245e001a3208e54bfdcb2c766aa3426de1e7b1f3284023e9",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/findutils-4.9.0-3-x86_64.hpkg"
+  },
+  {
+   "name": "fontconfig",
+   "version": "2.18.2-2",
+   "file": "fontconfig-2.18.2-2-x86_64.hpkg",
+   "size": 239647,
+   "sha256": "53ad150fcc55095df9da5bab3b62c59b2965b9dd938c5fd96af3bdcae707c6c4",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/fontconfig-2.18.2-2-x86_64.hpkg"
+  },
+  {
+   "name": "freetype",
+   "version": "2.14.3-1",
+   "file": "freetype-2.14.3-1-x86_64.hpkg",
+   "size": 424725,
+   "sha256": "293fc36d2ff1ac13c0a7cfd5d29e5c819392cabf0f3b4a0310bfd25543a5e68f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/freetype-2.14.3-1-x86_64.hpkg"
+  },
+  {
+   "name": "fribidi",
+   "version": "1.0.16-1",
+   "file": "fribidi-1.0.16-1-x86_64.hpkg",
+   "size": 27045,
+   "sha256": "92ad1f29de14a0f1d7c698152e685b16f59709ff98685ac1145e3ef48159fbdf",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/fribidi-1.0.16-1-x86_64.hpkg"
+  },
+  {
+   "name": "game_music_emu",
+   "version": "0.6.5-1",
+   "file": "game_music_emu-0.6.5-1-x86_64.hpkg",
+   "size": 188801,
+   "sha256": "27d4e9cc6bb0889079c3cd1d9e132e64cae5b57e76ce7d737e0448a90863ea83",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/game_music_emu-0.6.5-1-x86_64.hpkg"
+  },
+  {
+   "name": "gawk",
+   "version": "5.3.0-1",
+   "file": "gawk-5.3.0-1-x86_64.hpkg",
+   "size": 1239215,
+   "sha256": "fd72e442b74aa41b3b5dbd9d985ae1b107cf6f8c207a74bb15681df37cd600dd",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/gawk-5.3.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "gcc_syslibs",
+   "version": "13.3.0_2023_08_10-6",
+   "file": "gcc_syslibs-13.3.0_2023_08_10-6-x86_64.hpkg",
+   "size": 2866923,
+   "sha256": "446ee35e40cb1d09a2e0be69988c89561519c79a04d2bfd49ba67c0b024b9a8c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/gcc_syslibs-13.3.0_2023_08_10-6-x86_64.hpkg"
+  },
+  {
+   "name": "gettext_libintl",
+   "version": "1.0-1",
+   "file": "gettext_libintl-1.0-1-x86_64.hpkg",
+   "size": 155371,
+   "sha256": "6e6ea9e28eec81b74eba862bdc2cd9968cec9c1d410d4856d64e440f7f31df49",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/gettext_libintl-1.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "giflib",
+   "version": "5.2.2-1",
+   "file": "giflib-5.2.2-1-x86_64.hpkg",
+   "size": 16975,
+   "sha256": "f5f4b9f56550b13c30493bbb2d737ec7df138ee28ab948a392bd699f14afdb8d",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/giflib-5.2.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "git",
+   "version": "2.54.0-1",
+   "file": "git-2.54.0-1-x86_64.hpkg",
+   "size": 17299389,
+   "sha256": "8658409600ea0e7a2c58bad64a26cc2a2de5c42e989435e3ae03a7ec0fa30f49",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/git-2.54.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "github_desktop",
+   "version": "3.6.7-3",
+   "file": "github_desktop-3.6.7-3-x86_64.hpkg",
+   "size": 5790331,
+   "sha256": "b052ef36624bad3df10521fdb48f76c7e17f3cf43b22e748d65c2b90b08f23ed",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/github_desktop-3.6.7-3-x86_64.hpkg"
+  },
+  {
+   "name": "glib2",
+   "version": "2.90.1-9",
+   "file": "glib2-2.90.1-9-x86_64.hpkg",
+   "size": 4923134,
+   "sha256": "9803633940e88023a0326efd661acedf46b393ecdb7c1335b44984273737d68a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/glib2-2.90.1-9-x86_64.hpkg"
+  },
+  {
+   "name": "glu",
+   "version": "9.0.0-8",
+   "file": "glu-9.0.0-8-x86_64.hpkg",
+   "size": 230586,
+   "sha256": "a7be0be712969a6d233398163b1d35006d8f806e49d5653e36dcb54afd2f456b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/glu-9.0.0-8-x86_64.hpkg"
+  },
+  {
+   "name": "gmp",
+   "version": "6.3.0-1",
+   "file": "gmp-6.3.0-1-x86_64.hpkg",
+   "size": 421671,
+   "sha256": "48b825aae5d03212a817203e27c8cce6895bba9c5d03398c18cbb4327646e00a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/gmp-6.3.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "graphite2",
+   "version": "1.3.14-4",
+   "file": "graphite2-1.3.14-4-x86_64.hpkg",
+   "size": 81466,
+   "sha256": "872c45321f5f8464ce9d097b068c4df4d556f13a636ac70d70c2dc6462029c4c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/graphite2-1.3.14-4-x86_64.hpkg"
+  },
+  {
+   "name": "grep",
+   "version": "3.11-2",
+   "file": "grep-3.11-2-x86_64.hpkg",
+   "size": 334353,
+   "sha256": "02e2a3534b32203bcdf4888934fc5e51e476f072f138f28fa879dd872182851d",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/grep-3.11-2-x86_64.hpkg"
+  },
+  {
+   "name": "gridcraft",
+   "version": "0.16.0~airos1-6",
+   "file": "gridcraft-0.16.0~airos1-6-x86_64.hpkg",
+   "size": 19410161,
+   "sha256": "34dabece604a9d5bfc108de79d81d536c4bda7a2422c48b4fcabb04207439733",
+   "equivalent": [
+    "5a05404ff68b8349bf44881d48986336625c85aa3ddac4ed54fe2b43200fe5bf"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-0140-hrev60207-3539-gcbb3a28489/gridcraft-0.16.0.airos1-6-x86_64.hpkg"
+  },
+  {
+   "name": "grpc",
+   "version": "1.53.0-3",
+   "file": "grpc-1.53.0-3-x86_64.hpkg",
+   "size": 7231119,
+   "sha256": "545728dd2e2aa733fab3f006428d33a155dc8d2b54f9384d07ef110571f86245",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/grpc-1.53.0-3-x86_64.hpkg"
+  },
+  {
+   "name": "gutenprint9",
+   "version": "5.3.4-2",
+   "file": "gutenprint9-5.3.4-2-x86_64.hpkg",
+   "size": 7174144,
+   "sha256": "390381291c7ab10f3f374fd35b2b50b5650083ea7f5dcc436f138f462f3283c3",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/gutenprint9-5.3.4-2-x86_64.hpkg"
+  },
+  {
+   "name": "gzip",
+   "version": "1.14-1",
+   "file": "gzip-1.14-1-x86_64.hpkg",
+   "size": 105010,
+   "sha256": "d22075101de9f1b2597c0aa5c81b368e537d507e5725685311b912b25fd4549f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/gzip-1.14-1-x86_64.hpkg"
+  },
+  {
+   "name": "haiku",
+   "version": "r1~beta6_hrev60207_3540-1",
+   "file": "haiku-r1~beta6_hrev60207_3540-1-x86_64.hpkg",
+   "size": 50088047,
+   "sha256": "e7c761c84ad4e6307d0415daddea8b64bb680ab3390465d79fbe782e700538a7",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-1138-hrev60207-3540-gb020e8a0a7/haiku-r1.beta6_hrev60207_3540-1-x86_64.hpkg"
+  },
+  {
+   "name": "haiku_datatranslators",
+   "version": "r1~beta6_hrev60207_3535-1",
+   "file": "haiku_datatranslators-r1~beta6_hrev60207_3535-1-x86_64.hpkg",
+   "size": 2175849,
+   "sha256": "0be4977e30a47fef6777a2e73baed50df264bcd1e6e70b143a0e3b006d9f9f4b",
+   "equivalent": [
+    "a80b9c7b6084762c791afab8cb517f730eae50658dbb423275b5dcf8e2522154",
+    "1f81abf28ba0fb12f5ea5890dcb593609927ce95eeb6c15807ed32d3bf63d90d",
+    "262525ae301cd1b0e5f98e0d683e7f053247664e1a8ae936280e19b94e321f96"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261207-1310-hrev60207-3535-g4a5b8e8253/haiku_datatranslators-r1.beta6_hrev60207_3535-1-x86_64.hpkg"
+  },
+  {
+   "name": "haiku_loader",
+   "version": "r1~beta6_hrev60207_3540-1",
+   "file": "haiku_loader-r1~beta6_hrev60207_3540-1-x86_64.hpkg",
+   "size": 311922,
+   "sha256": "cc66b8c3866a04ec47a5352bd94da8c0403ff2fb5da12c412fcdbf64ca79d16c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-1138-hrev60207-3540-gb020e8a0a7/haiku_loader-r1.beta6_hrev60207_3540-1-x86_64.hpkg"
+  },
+  {
+   "name": "haiku_svg_icon_theme",
+   "version": "5.15.19.0-1",
+   "file": "haiku_svg_icon_theme-5.15.19.0-1-any.hpkg",
+   "size": 3582353,
+   "sha256": "dec9b83a8b6b9fcdd589ccebecb820405313ba6572f186739816423641167f2f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/haiku_svg_icon_theme-5.15.19.0-1-any.hpkg"
+  },
+  {
+   "name": "harfbuzz",
+   "version": "14.2.0-1",
+   "file": "harfbuzz-14.2.0-1-x86_64.hpkg",
+   "size": 1570045,
+   "sha256": "93b844cd7b6a9bef51b98e0dbed040553e8deeada8fc720c734c887a4382c08a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/harfbuzz-14.2.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "i915_drm",
+   "version": "6.18.52~git20261202-1",
+   "file": "i915_drm-6.18.52~git20261202-1-x86_64.hpkg",
+   "size": 3367524,
+   "sha256": "d99cb1e8afeb41517cd4608df12ebe9c78b1445e314f965abfd2dd0d5d5e8a2a",
+   "equivalent": [
+    "00e205bb22382a71395407bddeb5c15c8f0fc0ea8a46a0943fc52cf4a05346cf",
+    "e6278077b8e7343ce550dee8eb45604e0bbff9f1e88fd77d72c416529c7ba28d",
+    "77ac968d7d51fd098c51e35cb8d9f2fe807aa5ac5ca5ed2159702fe74d154493",
+    "a2bf6fe6214d5b8c7c1cf02fb93bc95760b0f4319204eb023a0597d50ead58c1",
+    "c3eae6de168cb09490e57247ac97f7916c64d31385e9736e511ccc27316f4de3",
+    "df1d269e78558cefc7209000cdb36fa2390d6aa471a590d13ae522ce5b82811e"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261206-1230-hrev60207-3520-g2887613e7d/i915_drm-6.18.52.git20261202-1-x86_64.hpkg"
+  },
+  {
+   "name": "i915_firmwares",
+   "version": "20261109-1",
+   "file": "i915_firmwares-20261109-1-any.hpkg",
+   "size": 10935817,
+   "sha256": "f346566dad0e470fd9e33e2f25b7a68481bfd51231532e98b8886deb1ff46da8",
+   "equivalent": [
+    "4165f7e15cbf767a312e35107bcc88a6fd011a2d8ae1eb43acd216bbd42eef08",
+    "4561338f563b7c92dc67cf77a72e582eb052d57942d7a8be3a64d5810546549a",
+    "7ece66c02d92279654f7a95b2b45b4a413ab942489d8f27d4c550ef53c61b465",
+    "ea30a7bedf209a9a49919aa63b709dbb2156e169aaa3914ff200669e07e08538",
+    "2bb52a095932f8c038e3e5be2c326fc67d6afbff2c94fdfb2c4db90908a79288",
+    "4549a07bf497e1bf52828099956f8fff973f146b6d8688299a4941432aeb2ec3",
+    "1fcea63bc213cf6f1c1832a75a2b1af766802e8df94f0c55e87c44e708763eee",
+    "e57adadea95dd293f0f3bd45477f0a852199f0cf96c8dd4fd6a0f66451a6aa0f",
+    "7bdf6be945e9654759eef71741d17b5b11774cb91a69aad671b68ba97e4ecd30",
+    "5c0cb1892d48914ef1cdac8a30f61ff4c8156363126984c82ae3125d85cfb963",
+    "f0124e4fed99dd588685f6453aefeaa2fb518139b84e9ec635b0e4c144128d9d",
+    "2fc3a20c2d3b9ec3ecc3b3c66c492d004e9a75e9581882b41df3e79d7f1442ad",
+    "3527566931c55d94652377a87fcbc93bf5a4c6b3d8c32dfe9bce9e120455e074",
+    "b9cc088efe0650bef535eea201c1ddf45b8455b0caa46f5b54391131f696e99b",
+    "91ef4829121c297f1e811a19f3600aeae4501f5db770eabe89a77aae2d8445a7",
+    "ce0ac6b946500b9888507b0576758ebc2aa82ae30e9e9a8ee130f53063d9e8fc",
+    "a8100fdf436f88946406da67d6962d1b996daf404315a48b5f6fc8888158e64b",
+    "cbed810d873f5f0d2572840abcc280044ed7e56ca75a7f8a180f9f94315ad4bf",
+    "31622c2b4f7b8006c41a9f85ad7f4a27e08911fd851a6c7f0df1d38f03230f9e",
+    "6d0d46cd2a63afd8332b016dae4d47e5dae69bad10c74fd22ca239b94fd120e5",
+    "a03a13a00497446e905302198fff313854177844f36edd22eb82ebdb25b31512",
+    "be856a2b97c58ae87eccf5f5281ed24604e74f23d8ae14c91adce575e3cc9b84",
+    "ef63e07ba19d2a1c5b2ca57d0faa1c4f7a54efc96004381e966ce55065bc80ab",
+    "9db9e97818b064867ec84bab71fec0ba573d33ed99f49016c7fb1f2c5d8777f8",
+    "5a2e55682902ad52e90266e3d1576fafcec35e7c4cba5094a152f9c302d2da26",
+    "384369f5c8730d8f09ab3475f436647a96897f3a1aecb3c2b471b6b2193fcfa4",
+    "70a42250870c88f5987a7ce3aec9233f7aaa02178c4b6ccf136e25ced1c204e2",
+    "82f72d493331fe64807f37ab1d7693f646c0869dc3995d73524a7110dbcafe3e",
+    "f1243db1450b84fb0ca419fed3281c2c62c16a429a6cacf35d2cc5ebadbfd426",
+    "386b400e317dab2f926daf52766483fdb1795beab7b38b6149dcdf51c2b0f2bc",
+    "addfffb4c8a6fae2a93449e25a42cca372c7ab8c4708baf56c8d031ec11f11f7",
+    "0f49402dd83566bdb6c093d524d3ad1b655fd65759ffb81aa5fb328e50db43f8",
+    "ab18a99e04f68a5ec374ff42aaa142e7edbe3710893fb61abc83fc1e8faf3e18",
+    "8e41ee49ff97b44d3433daa9e2c5c971ac5c0ae150441eff91f6ab06c8f1d72b",
+    "fe6ddfd0f2922fa30640395d6f662699a36f93156c8d4513f8c0f38e3fbe1b1c",
+    "9bf45c583fd7c9cb4ae2a8cbd324b1eb93206c3e870d177bbc43b43e65e3911c",
+    "b743f3271e4a945ecfaba7d762391b62bea468449b6ae9c056898a5fd7bea41c",
+    "fa260e3cdab85f003fb635b432014e53913a3a2d60ab408abd02cdb9b5c14112",
+    "87524948a947e97fc82134d1ebbb1d4ba0c9ef6140484575d4bebedb67460df9",
+    "17a86097f2368a81fc5fcd405782fa5ccef0d41398ad7ba8dc257ff0e32e79c9",
+    "3fdcda411963ae13576894aa226672983ac7cf07f29cebe3827d7d6fb2b89255",
+    "2211c4ea506d99fdab8f5248ac66d06f491e8dfe37d33db57df86848569e54fd",
+    "feada25c7b8699c24453e303b00e85e661e82fbadd4dd62a2b40d606ae8f872f",
+    "9ac99e04081347867b893e8e525e41e373ec77060570a4cec139d0422e8de4fa",
+    "4fc9094d77526ced23f9f05d3058c47189bd062eada4ee6bfe7e6e60ecfcd4be",
+    "cb9f1e34f1ced09fcebfe1ba7badc4bfe49446c1d260c7fbdb511609960890c8",
+    "b97e08b9d32b3cc3c434794719f93e2c2f14227bb837a202ec341bb7deeb9f40",
+    "c9b6e7f1cc4d5cee4ca4e3be5e54eaad47c046b7252523c2ca61666e86f0e877",
+    "fa6c329b22c6c144327703e3c69516940faf8d71935ce9ddc43f75f5ff27eb22",
+    "c0c435bd3acb47c3941585663379d7e0b6b9257bb3b5e75f9bed49ebffd532a8",
+    "a9998ecacd1c7170a56efb5769eccda65fd22e5534aadbd637fcb7cc09ca961f",
+    "113777f7e6a88bb6b3b53d1a2de92e07967b65e29b836fe898901cb53b5c5de9",
+    "b611fb89861b55e10e952325028bee0db23c786804df3c08600b9d3dbb81e554",
+    "c27fbd5d54e421382f7ace288c857b1d5424d2d713e04534fdbf4167b8834caf",
+    "e334f483e57170ffbde287c2c20e0dca04dc65f2e1de278c8a507a5019522d42",
+    "5f922a9a98660186ce2bac53e9cc01b6a84bdb26e22a8d2de32dcaddbd40b703",
+    "0f8e446cb8e02c68149b77b2990d10238b94660076687c5f60f35e7eebc487c6",
+    "68858d0116e7fc9c4fa048e03d1b5e43a99d7146cdeace8252df123bbdfd7845",
+    "b6efc588d4fda8a822c258c1e480521807b5118f05d640159aa9dd7431032b9b",
+    "4f7d42234070c5403ccca80dcb1476688956fe9aa4c5cd733de749997d1beedd",
+    "b6e4075aeed72ae01b9f032c660ca02b58266d3cb98d445f7f1f44db748a296a",
+    "702f3e46ce7485ef8917c113f36d9c975f3af7cf1e65c5b2cac9b0f58bfa1763",
+    "caf9c78265ba2fec9fcf8fd6a57c38282f40d959e5fde551bdc0fef77726fa7d",
+    "d9d1d09990b6e4937e5ecfbf5529a4e0bb8c58123a55dfeee48badfdcb35c345"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/i915_firmwares-20261109-1-any.hpkg"
+  },
+  {
+   "name": "icu74",
+   "version": "74.1-6",
+   "file": "icu74-74.1-6-x86_64.hpkg",
+   "size": 14130396,
+   "sha256": "0343d1b0592d5b8b25f0a845635c5f3999eff994f126226c5411e2a84b4f62f6",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/icu74-74.1-6-x86_64.hpkg"
+  },
+  {
+   "name": "intel_bluetooth_firmwares",
+   "version": "20240318-2",
+   "file": "intel_bluetooth_firmwares-20240318-2-any.hpkg",
+   "size": 29228277,
+   "sha256": "a8e05731f98222a70405afc1a3ce64e24eed0eed8b7511799371bd963b374b03",
+   "equivalent": [
+    "3b7bb2bb03207614a98b97590b9b45a8415893425ee05b2a4b1d9dcf138a82de",
+    "ba064d69cb3e9c887210d29f77a81f3efe9e60f9ee9916569a3c7dbd4a68d9e5",
+    "30bc2d1833428c98a113d61b34f9c5e42ce222c228afce86ee1a3ea9bea3af4c",
+    "9355e826b776c17c4a02df35cde4327aee097ddede1c62b6ef919fdfc467836d",
+    "91b592c6f24d1df7c4490765aadb0e3cd305cff50101ed5d4c02ded596299f8e",
+    "9f089c1334cbde3d089c691a041d13fac8510cf1a6204b5bc45bd10e71042efa",
+    "b8e7a02cb9832ca6d3c3376aa8b641ad17bedcd3fd7c9b5ca8aa30c0ec06d8f5",
+    "bde2addad78900a0ef8d23ca5612614fdd1a7339fc4413bed17cd448e11d34ae",
+    "841598d4553f1c50834c03ffde33c90b94e12667e3a10ff99828b87d460a2eb9",
+    "30fe044424dd69a6c91d511880290dfd27e5250e1edf74758c85d8c372bf99ac",
+    "944efe02ab7f74b75d908ea9b21e1ea136034fcfade5f27f7f4e4600fea511c7",
+    "7b91802ab3f4c3e43352584049f08b4cdc5cb16b95e61152041ec7497e49c398",
+    "459a6e13c764ebfe31365f4865850826042c1961990baaf742591af602d6780b",
+    "2881dba456545544bfecd62a9aab7637a65d4adff1a7c90f6df192091bebab39",
+    "eecceb6036cbc8280e86e5f8205136b8142f4785af7b0d915946b7fa53713b93",
+    "27a4190351d57cfe20505f8543443de19efacfdcf353179af9a6f77b1f2a0a9a",
+    "16028018bfa7825e26752472ded39c6276dae63ac8e1711c65b05182a67af600",
+    "e333f6d031cece6a9951ad81698eae4f4ff4ffdde30e084ad78c789f8accac65",
+    "182b74f7c44c559bd9d3309bf11a71d1aed9ed458a65f78da30a25081613ac10",
+    "922cde528a7eb793811d22cdf390ea7c9e1d5782ddadc4da3c9a598b8343101e",
+    "c8c718c009bdf6ab42e2fe7e89ed654ab62aaaf7fed61e855de9c80495720c62",
+    "c5fe87fa4f885b55c094b22d469bc8e70931d760fb68168fb4799120dc9b2633",
+    "0c14de574f9c0393f8c61b7f012c73e5c20e4ef800ae4c261f999c6abf731cd5",
+    "d6d5472f820670216c57a712aedf5089ad69b555f56e424da494655593dcb7b3"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/intel_bluetooth_firmwares-20240318-2-any.hpkg"
+  },
+  {
+   "name": "intel_wifi7_firmwares",
+   "version": "20240318-2",
+   "file": "intel_wifi7_firmwares-20240318-2-any.hpkg",
+   "size": 656818,
+   "sha256": "3fee2a7d1ec18970d6ab99f6b921d1b17590d5fa143824a08cca340ea13c1370",
+   "equivalent": [
+    "23e9da50c524c0f563b0361cb3f05422a93ca787a1f85546faf4256759b33c64",
+    "97300b9801911f46f002ae83bfb19f377525994b36719604d365b34f4fa6dee8",
+    "20545f6cda070c61bd0665f2efaf3fbf2286db7bbd58421309290deb8e7aae22",
+    "ddfc0b856225bc7e35cd3604e6a1b1c19ec30b053e19e1846c5e8cfe39267fbc",
+    "97855091c8ba3d64e9a09f75d722d6627dfacbc602be61769bd27970d9b0eddf",
+    "4ef41d275e332353495b1e89db4697263178e6160195a3789808be625e549bd7",
+    "739da1ed829e43b569b1ab2dcaf7976603178a2a0699ff5a10c735333f235a97",
+    "79e16e02e9278ec318835166dd807e5be56a0875b47c1943d78f4ec7860e98fc",
+    "0ebe6924844b4aeeb413bb9311e941b765b6d7d81dc114c313d8824484f6723b",
+    "2819526805162d7d7f05f399f1a5b1967d8aff3b72b48272eb8bc1797c97f9cf",
+    "484b9ed5389e5004724dbd442c41475297f128326592d85473138ceae2e4e634",
+    "6d1e6aec0dc97bcf2ffbb1f984ff23ab050be5f5700871aa73ba430b9184d4ba",
+    "7392258d48b1ebf2bf1d40301721db2bf3d7a7ee0c992918b297543153402331",
+    "91a98735ff92f8f2f27fb81bf3e3054df5c2cd433ac928202dbe314ba8d22304",
+    "43617c8592ef855cca9e3e37aa975565fbe0bf7e8296d23d79280f316cbe1849",
+    "5ae313b2bfb342e61712d17d63503022aa68ecbc887d8037281a622a453e2d24",
+    "c5268ab7396592ac57c5125948120692ac92a7e0d36d04047e83ed5f8269c55e",
+    "d7c031609e39c3274839514719b9ea99bf8559710aeb9bee3f77ab9eb6cbf869",
+    "febbf65d0ad2e3b25dd7cc162aada415296138137fb871691ec4db78769948a7",
+    "d0784aaaf9e817722768dda0c40a681ebe655aa66235ced701880c0cd2455a47",
+    "a407a8c50d40df2d23940ec861f4d67286004f477097e2b1d5621b16c37f2d58",
+    "079434dbf1229d40732a66e1905d120f55bbf0770547dd6c2b67698533067b35",
+    "62b99d28035ae215a65ccfd6a43e2761a4b78130111412c1668515207bebbec9",
+    "f1c91ca5b1457430f4de6918afa5e22045f8ec2ab698bbc179abe4124aec70f7"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/intel_wifi7_firmwares-20240318-2-any.hpkg"
+  },
+  {
+   "name": "intel_wifi_firmwares",
+   "version": "2025_02_11-1",
+   "file": "intel_wifi_firmwares-2025_02_11-1-any.hpkg",
+   "size": 21121051,
+   "sha256": "8a8a5cb0aeed4f3ad2cb95b87e980dd85b143c7382985127606d3abacef637a1",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/intel_wifi_firmwares-2025_02_11-1-any.hpkg"
+  },
+  {
+   "name": "jasper",
+   "version": "2.0.33-2",
+   "file": "jasper-2.0.33-2-x86_64.hpkg",
+   "size": 181736,
+   "sha256": "5dbe184a2c6c5baae8a100b825cb61934f7539e5a9c334e1c1ed7605088490b9",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/jasper-2.0.33-2-x86_64.hpkg"
+  },
+  {
+   "name": "jbig2dec",
+   "version": "0.19-3",
+   "file": "jbig2dec-0.19-3-x86_64.hpkg",
+   "size": 177696,
+   "sha256": "241dc079dce5b8d41843b88a96f50980cb7517c4081f7585b5a4dca58ab47f8c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/jbig2dec-0.19-3-x86_64.hpkg"
+  },
+  {
+   "name": "jpeg",
+   "version": "9c-5",
+   "file": "jpeg-9c-5-x86_64.hpkg",
+   "size": 129381,
+   "sha256": "987c2104e282142679c9234340e43a671ba417be751ee8393c8a11a5846e9d5a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/jpeg-9c-5-x86_64.hpkg"
+  },
+  {
+   "name": "kiri",
+   "version": "0.0.2~alpha-3",
+   "file": "kiri-0.0.2~alpha-3-x86_64.hpkg",
+   "size": 2354873,
+   "sha256": "daa4a37cde099a4525c9f85494aaaf309ceb119af37d5926865c207fdbe4835b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/kiri-0.0.2.alpha-3-x86_64.hpkg"
+  },
+  {
+   "name": "lame",
+   "version": "3.100-4",
+   "file": "lame-3.100-4-x86_64.hpkg",
+   "size": 290492,
+   "sha256": "b8148a57fc9633301d30414258f039c09d56f8297fbcd5c2501a9882fddd3bff",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/lame-3.100-4-x86_64.hpkg"
+  },
+  {
+   "name": "lcms",
+   "version": "2.19.1-1",
+   "file": "lcms-2.19.1-1-x86_64.hpkg",
+   "size": 180632,
+   "sha256": "142de43a4c1b11d66b737d837ea6a5154a3342d69793e20fdb97a883cb833c18",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/lcms-2.19.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "less",
+   "version": "668-1",
+   "file": "less-668-1-x86_64.hpkg",
+   "size": 158568,
+   "sha256": "53cf971d11b9ebb9278072e472c6d0cd33529c039b73966b5568ab4f173452d0",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/less-668-1-x86_64.hpkg"
+  },
+  {
+   "name": "lexilla",
+   "version": "5.4.6-1",
+   "file": "lexilla-5.4.6-1-x86_64.hpkg",
+   "size": 1446396,
+   "sha256": "dcab00dbd230c585768fdf023ba265daaacbbda4e36f96d17c123709a896ebb9",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/lexilla-5.4.6-1-x86_64.hpkg"
+  },
+  {
+   "name": "libass",
+   "version": "0.17.5-2",
+   "file": "libass-0.17.5-2-x86_64.hpkg",
+   "size": 124281,
+   "sha256": "79a5aa94bedb840fb8e0e7388a326074f96b2a53c9f028368d125b282357f591",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libass-0.17.5-2-x86_64.hpkg"
+  },
+  {
+   "name": "libavif1.0",
+   "version": "1.4.2-1",
+   "file": "libavif1.0-1.4.2-1-x86_64.hpkg",
+   "size": 113026,
+   "sha256": "cd7ee2448e2293785cdcf4077cbd5808e1122b0ee903cdb5deec765e7dcad94d",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libavif1.0-1.4.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "libedit",
+   "version": "20260512_3.1-1",
+   "file": "libedit-20260512_3.1-1-x86_64.hpkg",
+   "size": 102518,
+   "sha256": "28223979fe346853aee30f79d97061cb2337e89dbe208ec96575053cb5618c85",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libedit-20260512_3.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "libelf",
+   "version": "0.8.13-4",
+   "file": "libelf-0.8.13-4-x86_64.hpkg",
+   "size": 132428,
+   "sha256": "c8f15b0666192b9332ecea4b605066435087b0cffb7d75dcaa0531d565627a79",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libelf-0.8.13-4-x86_64.hpkg"
+  },
+  {
+   "name": "libexecinfo",
+   "version": "1.1-6",
+   "file": "libexecinfo-1.1-6-x86_64.hpkg",
+   "size": 6701,
+   "sha256": "2a434ba7a3b55aca10ae171829a397e1d1d60e5564e2bcabecb91256fbc56d7c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libexecinfo-1.1-6-x86_64.hpkg"
+  },
+  {
+   "name": "libffi",
+   "version": "3.4.6-1",
+   "file": "libffi-3.4.6-1-x86_64.hpkg",
+   "size": 20275,
+   "sha256": "9f3788e433701498e4409f2d7e2f8aec38d608af05b8391a79947145ab576685",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libffi-3.4.6-1-x86_64.hpkg"
+  },
+  {
+   "name": "libicns",
+   "version": "0.8.1-9",
+   "file": "libicns-0.8.1-9-x86_64.hpkg",
+   "size": 41891,
+   "sha256": "a9f3f6048c6c15a5ba744fac7a6c88c01f2a0ca9d7dfee5ee449f885f7201c04",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libicns-0.8.1-9-x86_64.hpkg"
+  },
+  {
+   "name": "libiconv",
+   "version": "1.18-1",
+   "file": "libiconv-1.18-1-x86_64.hpkg",
+   "size": 784777,
+   "sha256": "7d4d895f03f6146d2b4b58d07d55e45b308756e6b22374db6b86ffddce69b2a0",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libiconv-1.18-1-x86_64.hpkg"
+  },
+  {
+   "name": "libidn2",
+   "version": "2.0.5-4",
+   "file": "libidn2-2.0.5-4-x86_64.hpkg",
+   "size": 184334,
+   "sha256": "6e4cc4c1770c8ed78a8e0b84d1eba950c59b689a5aa7c617bae594f5032774c1",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libidn2-2.0.5-4-x86_64.hpkg"
+  },
+  {
+   "name": "libjpeg_turbo",
+   "version": "3.1.4.1-1",
+   "file": "libjpeg_turbo-3.1.4.1-1-x86_64.hpkg",
+   "size": 584628,
+   "sha256": "7db77b7e56b5f9f648334451272a97906b47cefc1e4a162a4caa9885765feb4e",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libjpeg_turbo-3.1.4.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "libogg",
+   "version": "1.3.6-2",
+   "file": "libogg-1.3.6-2-x86_64.hpkg",
+   "size": 33277,
+   "sha256": "f5ce34e5ef6de12f51255ca1d4578522408f7251df4fc8add4815b3155224f57",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libogg-1.3.6-2-x86_64.hpkg"
+  },
+  {
+   "name": "libopenmpt",
+   "version": "0.8.3-1",
+   "file": "libopenmpt-0.8.3-1-x86_64.hpkg",
+   "size": 1108849,
+   "sha256": "f45e6ff57c294f445a7cb3236c07e0feeff8fef51ab4b3980639a84f437eedb6",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libopenmpt-0.8.3-1-x86_64.hpkg"
+  },
+  {
+   "name": "libpcap",
+   "version": "1.10.6-1",
+   "file": "libpcap-1.10.6-1-x86_64.hpkg",
+   "size": 320514,
+   "sha256": "5d45291a8e319238b52e0992875b0acf52029b7f0ace04e4378789ca9dbfb3ee",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libpcap-1.10.6-1-x86_64.hpkg"
+  },
+  {
+   "name": "libpcre",
+   "version": "8.45-3",
+   "file": "libpcre-8.45-3-x86_64.hpkg",
+   "size": 1963970,
+   "sha256": "f4ac7e377547f23829a2018bae5a3015d73176d02a564d103b1ef925087ed332",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libpcre-8.45-3-x86_64.hpkg"
+  },
+  {
+   "name": "libpcre2",
+   "version": "10.45-1",
+   "file": "libpcre2-10.45-1-x86_64.hpkg",
+   "size": 1476235,
+   "sha256": "7c6f92ad44f049918d6160a724e40851b24df2b8120f2e234bd4ed4e61b31437",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libpcre2-10.45-1-x86_64.hpkg"
+  },
+  {
+   "name": "libpng16",
+   "version": "1.6.53-1",
+   "file": "libpng16-1.6.53-1-x86_64.hpkg",
+   "size": 305021,
+   "sha256": "7c2c31fd72ae128712c809323c4ffc355c9b3fa146b203512b2a0b70cb9ad531",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libpng16-1.6.53-1-x86_64.hpkg"
+  },
+  {
+   "name": "libpsl",
+   "version": "0.21.5-1",
+   "file": "libpsl-0.21.5-1-x86_64.hpkg",
+   "size": 69703,
+   "sha256": "4bd612cfd103c5bb99220d04089e0ad5a6c0f814805a3b249ebfdb3800460a6f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libpsl-0.21.5-1-x86_64.hpkg"
+  },
+  {
+   "name": "libraw",
+   "version": "0.20.2-2",
+   "file": "libraw-0.20.2-2-x86_64.hpkg",
+   "size": 794978,
+   "sha256": "97047fbcf03801daaa9e29eb225d3a64be3a1ded5b7e816ed15ad8e1f72e0fe5",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libraw-0.20.2-2-x86_64.hpkg"
+  },
+  {
+   "name": "libslirp",
+   "version": "4.7.0-1",
+   "file": "libslirp-4.7.0-1-x86_64.hpkg",
+   "size": 68783,
+   "sha256": "44c1689ab43f98cddf0e34cb8e03ace351ba8a9109101b70cb85d5a9899285af",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libslirp-4.7.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "libssh2",
+   "version": "1.11.1-1",
+   "file": "libssh2-1.11.1-1-x86_64.hpkg",
+   "size": 123477,
+   "sha256": "86cd9f3bcb41f878433a9d796d924ac66d0a1aca595c392dc0f2af8757f543cf",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libssh2-1.11.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "libtheora",
+   "version": "1.1.1-8",
+   "file": "libtheora-1.1.1-8-x86_64.hpkg",
+   "size": 384235,
+   "sha256": "0ac9278a2663884a17bf764fac582bf7b69146479e9502052a25469eb24e474d",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libtheora-1.1.1-8-x86_64.hpkg"
+  },
+  {
+   "name": "libunibreak",
+   "version": "5.1-1",
+   "file": "libunibreak-5.1-1-x86_64.hpkg",
+   "size": 27885,
+   "sha256": "e61fe2a51b74ce5d4e66835ee0766dbb22d88f5a1b7977d9ddd0500f7a40224a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libunibreak-5.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "libunistring",
+   "version": "1.3-1",
+   "file": "libunistring-1.3-1-x86_64.hpkg",
+   "size": 757890,
+   "sha256": "5f21842336e5dbf3af01cf31f801b671c57228db410621d85d8cf654d53f3920",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libunistring-1.3-1-x86_64.hpkg"
+  },
+  {
+   "name": "libuv",
+   "version": "1.52.1-1",
+   "file": "libuv-1.52.1-1-x86_64.hpkg",
+   "size": 84315,
+   "sha256": "e91b975fe5112accd6fde059558aa483eeb087efdeda061023527ba783dd522e",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libuv-1.52.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "libvorbis",
+   "version": "1.3.7-1",
+   "file": "libvorbis-1.3.7-1-x86_64.hpkg",
+   "size": 272534,
+   "sha256": "7c74a3896dbd0eea4b9ce17bba082e34440e56eb5c17211226ec3fca79cbc35b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libvorbis-1.3.7-1-x86_64.hpkg"
+  },
+  {
+   "name": "libvpx1.16",
+   "version": "1.16.0-1",
+   "file": "libvpx1.16-1.16.0-1-x86_64.hpkg",
+   "size": 801621,
+   "sha256": "89b0d3d8451158cfa45e2ce2053c6da74ff69e4ea16773131c172335b4e8c205",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libvpx1.16-1.16.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "libwebp",
+   "version": "1.6.0-3",
+   "file": "libwebp-1.6.0-3-x86_64.hpkg",
+   "size": 418655,
+   "sha256": "f7fdadf652fa2960f72e833626890a61fb7828284d5f12df3a3942cc4a60de39",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libwebp-1.6.0-3-x86_64.hpkg"
+  },
+  {
+   "name": "libxml2",
+   "version": "2.15.3-1",
+   "file": "libxml2-2.15.3-1-x86_64.hpkg",
+   "size": 1732961,
+   "sha256": "4071cae96aaf3c26a96e459ae7cbc457aa8c7d3187ec6dd39e8931134d583722",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libxml2-2.15.3-1-x86_64.hpkg"
+  },
+  {
+   "name": "libxslt",
+   "version": "1.1.45-2",
+   "file": "libxslt-1.1.45-2-x86_64.hpkg",
+   "size": 443255,
+   "sha256": "44bff60b6876bf2902de8a63a056ddf193a5441fc1b6b0487eb5b47919a012c5",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libxslt-1.1.45-2-x86_64.hpkg"
+  },
+  {
+   "name": "lightcraft",
+   "version": "0.18.0~airos1-5",
+   "file": "lightcraft-0.18.0~airos1-5-x86_64.hpkg",
+   "size": 59025814,
+   "sha256": "03a2c7155ac962a91a8790bcf16389185225f29207fc07f6e82a109984e3b77a",
+   "equivalent": [
+    "e272fd3ae646b516bc3fabb94803e4aa4f74bb27696b29e694d80f8638265f1b",
+    "3a642f16bf381ff1193be16c8bcf10b3524e7d606377ea71225058bbab879a56",
+    "f03bf54dabe5b2e385fa36f265706811764f8bc7b79c09063c4160287ff6dd7a",
+    "ef9b9d5b6f0c98cf4dd5954d296fc1be86b469b338504493ed78daa8e72a92a2",
+    "a8a0da5532a0ed2b0ead5044ff6c392385a0994ab8168fb2fb89f08af8fb08ff",
+    "66a32b57aa27bf74c10d660524f0991d99b0e79405a1fbbeb2feef0dba222626",
+    "9364fbf5b11d88c66b1f81c390cc692d29693ddf39889c68a85771d3c5199530",
+    "c776e40e94ee086306bced81e1c2f47bcc323452ec39841f5419494dfe2c5032",
+    "7225549a61246b283634fcbfb74fcc9b449af57e65ec8f3d5e1e69e30039a5df",
+    "a77dbbff9bbe283912b0ab84dcfbfa596f7d158c684f620c1523f0729a478afd",
+    "ace59e8065634aea3d49182a3d1358ae9904fca7e71079f8ecd52f69670ccb07",
+    "21ef3297c6ecfdc656c970c43836cc9b7916bd6ff89a717579356ee10b627c31",
+    "1e151995eb949037fba8ce7bc833e11593d837ac7c77164fd94a28a5546127e9",
+    "1156a2a3472a4faca4c9f4e888afdbe3db8c3ed71b6740bb1c4e2f0317cbc246",
+    "0644fb089b3cc2f846506533aea4e8f1e6e4c1540c8635b108d751b7c7c3530e",
+    "791a436e59817e709190a13bddf46dbee68808460312ba57f9e6213755af8b69",
+    "7b34128bc5bcdae244a14c965e44b746a680172b8a961fcbf384b860dd5431f3",
+    "8fc2d334075a3e5425c2f6a6b8fcdaa1cc3103bc8e4757f750f4ee8928387820",
+    "e9d70feb669fad1016152e4f70cb33419ad3a3e00b094dc2a346ef97298af0eb",
+    "8d8b21585e5e77b4d75d99fc710d2c39f3c248a09192067e881113efd55ba1ae",
+    "c2559ee2c789f6a230dfb034064eefeff816fb09162555539396229cf183067b",
+    "3869fcabafbf16f5f57e63c658a9b9105c132b61fe2bf502a485c0cfc80e663b",
+    "85d4890edd761f6e778e9ee075d67444563be57dce1bc144a33f244d28d3b044",
+    "4b10519fa06e7dd7c465107709d9e7eb464d12ea0053c1fcbdd072ff252a2e9c",
+    "cd50a7d61659c18004af0871d3541f3772ac21fb6516c01f206d591341f50ae5",
+    "69a463150d171519d36aff4509f3f8642f484edfbd8df16c1906aabbce2be895",
+    "bf95d4d114f8dbaed2089620c4b91c33c13841ad06105bf813a4a45f9f22202b",
+    "63837c6b9a8b750e9a43b9f3c2d62ce27cac21b189828dc794453a06a0bdbb56",
+    "67440bded073435342587e6075fe622d30f8cf37a799f9c4857ad2309f5eb9ad",
+    "028ddb0d834543f488b15c66b13c9bcef1524c2034522d04b8a94dfd065632ce",
+    "d83d115e91cc9cfc649bd505618a52aac33e80fcb69b0ea627310e726d7c0759"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/lightcraft-0.18.0.airos1-5-x86_64.hpkg"
+  },
+  {
+   "name": "linuxvm",
+   "version": "0.1.0~git.5.204.9ce7f61-1",
+   "file": "linuxvm-0.1.0~git.5.204.9ce7f61-1-x86_64.hpkg",
+   "size": 26903656,
+   "sha256": "e6f18b63ed03ad97a77c86519c2fad9ec9e5d4dd61d827ace856b955eafa3695",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/linuxvm-0.1.0.git.5.204.9ce7f61-1-x86_64.hpkg"
+  },
+  {
+   "name": "llvm12_libs",
+   "version": "12.0.1-8",
+   "file": "llvm12_libs-12.0.1-8-x86_64.hpkg",
+   "size": 71228318,
+   "sha256": "cf89569399dce0221c859fffcda8b7dbb062a4050d6dc9eedef3a4f5e166ce0c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/llvm12_libs-12.0.1-8-x86_64.hpkg"
+  },
+  {
+   "name": "llvm21_libs",
+   "version": "21.1.8-4",
+   "file": "llvm21_libs-21.1.8-4-x86_64.hpkg",
+   "size": 53902215,
+   "sha256": "da1f92f62cae3741c8b811ba27139b613433135338e866f76a9fab75301bfeb0",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261130-0108-hrev60207-3028-g442cf14fb2/llvm21_libs-21.1.8-4-x86_64.hpkg"
+  },
+  {
+   "name": "lz4",
+   "version": "1.9.4-2",
+   "file": "lz4-1.9.4-2-x86_64.hpkg",
+   "size": 242456,
+   "sha256": "505682c0584144a7086c7ec4177aba06a6e9c11e22fc22958247e04e78a23b31",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/lz4-1.9.4-2-x86_64.hpkg"
+  },
+  {
+   "name": "lzo",
+   "version": "2.10-3",
+   "file": "lzo-2.10-3-x86_64.hpkg",
+   "size": 192124,
+   "sha256": "872afa0cb38469ea924747687c2a7085aa3c9fef5f21262ad95db8e793006b7a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/lzo-2.10-3-x86_64.hpkg"
+  },
+  {
+   "name": "mandoc",
+   "version": "1.14.6-1",
+   "file": "mandoc-1.14.6-1-x86_64.hpkg",
+   "size": 420118,
+   "sha256": "2c7c8657007ee33e187c99e9383fefa3d9a983749abf03060c641ae071209c3a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mandoc-1.14.6-1-x86_64.hpkg"
+  },
+  {
+   "name": "mediatek_bluetooth_firmwares",
+   "version": "20240318-2",
+   "file": "mediatek_bluetooth_firmwares-20240318-2-any.hpkg",
+   "size": 908108,
+   "sha256": "118d2f139f20a72827dcb7544614536ef284fbf2a34aa31f73d9492f20dbac98",
+   "equivalent": [
+    "6cdaf08569ff574c90db918a6952743a4cfaca70f11ae1c8c43d0cfce393ff07",
+    "9d65219d558a5140a2805535e0c4f433d709ece34e4bd78458e9d1bfeb068960",
+    "5c91076fa3d6d4215eeb8e71224d89035a1dc778eb0c603b43830964a68bb00c",
+    "d437d31d1327483bcbb155ec17d0e21777e542a77dbcefcece8cf3afdf71362f",
+    "485d15dec3210db9d43550c5d00bc092fa1448cc3a95f5bf772a314407899c7d",
+    "0bca4fc3b1a6af2e8585714e9b81291a63b06f7609bc2dd9504ebeb6f721f636",
+    "98f11e50f74dfca4d85db5f188485f30731a09c2db9ec7f38952bc9b5d90a694",
+    "b9274ac64fe12e9be68f6f09bb2b026b47735e0b5be0ad91b20c921c40b924f8",
+    "f7e4845049c3c6b1f7434cabecd99615fbdd8f78a8289c0589e01de76b26d244",
+    "dec61f855daf40d3b495326b0c1325c579d42b5f14ec36ef4f92150654985c71",
+    "10d4aaf579acfd4a62eb5d2ff54eb3a58c369775c3b16514a91a86e0c42352da",
+    "a072c86be914e273c4b07810f107e357ddd6dea5b51f570a1b0c3aa96f3b9093",
+    "a384a83405445e5fa7d6d91b46313ac9832bbef4c249cb5e575edbcf5dbbfe6b",
+    "b184ed7b635e4d2afa5554acd39bff93ae7a0f66631d48d9b4de693f2544b608",
+    "6c25863aa9c6b8a319efe258d8d853b0ddc49181cdfa872e78f20811ba1e553f",
+    "241c9541cbe31d0dc8d1ae1fdce331adc73318fbde558309074cd741dc815593",
+    "f8c0eb3ab3fe5444bd2cb0d90c3db367a2c3ac5e0d14bbbdc8b36972a44a1b5c",
+    "757f40acfc680007016dfb9eae09a1193fca15b953d8e91b1d54c1051e748448",
+    "4d8ff2e46547643c1d2725cb63df31f5337c9e30ae757f0c0eef96c81ba73ec0",
+    "00280c3f0b57a5e7fc00aac953eddcf3db9d1042fafdcac27ae2810615fe0a60",
+    "0e64dc2e2688f0139fffd8049d5e9d22e62fbb1da3e1cff4511b5850893e9145",
+    "3e0d87166cfd6e3c96ecf5cea02ffcaecd6e6394da207b531cd9d91680e76369",
+    "275bc3fd3a9857dbb8a42d0b761789f14f0005d0793a44ced87872365ec19fae",
+    "79b7c57e3db80df0f544e47bc365e78c50a8a01aab8aa88f9cd75fbfe5afbdaf"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mediatek_bluetooth_firmwares-20240318-2-any.hpkg"
+  },
+  {
+   "name": "mediatek_wifi_firmwares",
+   "version": "20240318-2",
+   "file": "mediatek_wifi_firmwares-20240318-2-any.hpkg",
+   "size": 1568663,
+   "sha256": "68131e3eab36db607d4f73b9fb4871da2a9f25fde59fe2f38c70bf801881cf86",
+   "equivalent": [
+    "ac93f81a0fa1228239b68d98c554323067c276c84e2592e6baea25236c85568e",
+    "06374b332c822f605efa11a7d76e8b5d71506617dbb4c5592ba05c0aeec3a27f",
+    "6f4805f785da289c68af70703e5e233a67b318c20e8091fa751f72244cbe7da5",
+    "8b1668aac270b6531f14c6794bc9b91603642cb4c1e8e66fccd10af2d7d74dc1",
+    "9b6499e5d0c13459df6740c1385c046580b9f3c317d6759d62bfe99de4254964",
+    "27f80292f197d72b6f3b9038c3e5e3b87a13ecea5eefbc8ae6e389d93fe9ddb4",
+    "3aed3b54c4e0aec34daac2c989798a700042f149654822871f9ea034b13504dc",
+    "76e1c29ccc88e88642da9f89c68a98b160abda9ed083ed34d3f82712d8b991a1",
+    "8fc73346e1e165a2b242d365b033d58f2cc4cd02ded21f6ae0f3a0ba9be8fcf9",
+    "b847f383c3af242b2314cf0c41a214a5ff2d1e8ffb46022230f7a8d24c65f3b6",
+    "48af975598836cfc17de3a2669ce92971edd232c7ccd777f7342a76fba4d5de8",
+    "89b5d4da2ea2ea2436c8f4b12e8ff438824d32cf5d31a800773bfc00dbcc5e4a",
+    "fe7b38292df9087c6e273904ebf88158c7c1349eb42fd42383379855f4af3fe4",
+    "468bd1980b8abf6c177cc29257b5d85f490592eb9bc85fddea286df8c5809d51",
+    "14976917098148bcda82a7f33b0a7a6f7605826c4c4bcd241a1c2c59ee5f1b6e",
+    "3f81401f85c08a87dcfb8c1fb477a65bae193b80919bbf74b2dd44f3b100979d",
+    "4e486893fdafe972a97623a35c8d87703c95ba94a13d49737f79d8f3247531e9",
+    "ed204a17fc261a7e420ebbae9497f69ce8f2b25fa85e54770560452dc66dae9e",
+    "128558bf725633d8bda57a96202efbe520e7c4172e9b6eddfdd540a6ce13c15d",
+    "dc5cd400b500cda49fc2bdb999ff56eeded2795e2e272073ff44dcd038a810f8",
+    "1c7367fdc290702e99b68749812d6a539ee6eafd867304f0f13cf50bc2ab8630",
+    "0e2492d29dc51be913c862dc67e4737d6359714fcf0cb81d5d351b9d23f8850e",
+    "b545af6f12cf77f8174bd98e764be71f94f29704df59c493fb65aee4d682715f",
+    "034b03fddee622896143a53a752f8cea6a17ae762dffc230a368ece6c56c8897"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mediatek_wifi_firmwares-20240318-2-any.hpkg"
+  },
+  {
+   "name": "mesa",
+   "version": "22.0.5-3",
+   "file": "mesa-22.0.5-3-x86_64.hpkg",
+   "size": 4633198,
+   "sha256": "63dc1688dc1620d41ebcee876699e30ca2ac0891897f8de3aaee5c2daba4f022",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mesa-22.0.5-3-x86_64.hpkg"
+  },
+  {
+   "name": "mesa_devel",
+   "version": "22.0.5-3",
+   "file": "mesa_devel-22.0.5-3-x86_64.hpkg",
+   "size": 299536,
+   "sha256": "c7a588c62b5e7d9ceb57e2779d9f4a536fac4eff35d114248f622304215f0736",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mesa_devel-22.0.5-3-x86_64.hpkg"
+  },
+  {
+   "name": "mesa_swpipe",
+   "version": "22.0.5-3",
+   "file": "mesa_swpipe-22.0.5-3-x86_64.hpkg",
+   "size": 4108265,
+   "sha256": "fd4dcad6d22fe2fba0e74d7dfcafb0c49a7430418922d7c26b8460138eacfc13",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mesa_swpipe-22.0.5-3-x86_64.hpkg"
+  },
+  {
+   "name": "msga",
+   "version": "43~airos1-14",
+   "file": "msga-43~airos1-14-x86_64.hpkg",
+   "size": 2278190,
+   "sha256": "973995252969af1d0b4614bd43534279534e8d45e2f9ec559d87cff428f279cf",
+   "equivalent": [
+    "db084744e70990f5c3d85d2be12c2763c6942102b8fe3d771b437bd088ca6b4e",
+    "fecdf3ffd82b7a6a7e434d48d044024a1b0da73af3956a385598c8427a57e6a5",
+    "64469c53fe8c56b532b34bcc26c54ac62e582f8c17faa9a44620638d09e0d381",
+    "1f495a91d2982461cfc49c009929ad6a462a90bcff2c6aa86e196e3d78d191b3",
+    "a12a62483aef3e88995a2ed7be92056b5a51803a6a3521cc8b46d7c6ab1eeb08"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261206-0230-hrev60207-3509-g89373920bf/msga-43.airos1-14-x86_64.hpkg"
+  },
+  {
+   "name": "mupdf",
+   "version": "1.20.3-3",
+   "file": "mupdf-1.20.3-3-x86_64.hpkg",
+   "size": 32708336,
+   "sha256": "20e5a5da5baeca1193d9d985576b2f35596af794952b761643deca0266c654c1",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mupdf-1.20.3-3-x86_64.hpkg"
+  },
+  {
+   "name": "nano",
+   "version": "9.1-1",
+   "file": "nano-9.1-1-x86_64.hpkg",
+   "size": 1428196,
+   "sha256": "a6d7d68182cc1c9f7381fb50f8ce5a5fa3168c03ff0245a4f4729aa2824f4dd5",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/nano-9.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "ncurses6",
+   "version": "6.6-1",
+   "file": "ncurses6-6.6-1-x86_64.hpkg",
+   "size": 835358,
+   "sha256": "b4391bf2e1f79038469575fa5ec2b815a2bfcb52c80f93229eeee54345417872",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/ncurses6-6.6-1-x86_64.hpkg"
+  },
+  {
+   "name": "netcat",
+   "version": "1.10-4",
+   "file": "netcat-1.10-4-x86_64.hpkg",
+   "size": 13723,
+   "sha256": "b49e5605d04aa039c514edefc3fed74a354e6e6ec88c337911f9dc9a00496faf",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/netcat-1.10-4-x86_64.hpkg"
+  },
+  {
+   "name": "nghttp2",
+   "version": "1.63.0-1",
+   "file": "nghttp2-1.63.0-1-x86_64.hpkg",
+   "size": 98387,
+   "sha256": "962d4c3412bfa313ea9d9732de15e6f03edbb59a189a5d7b960e88a2bd9b78b2",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/nghttp2-1.63.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "nodejs22",
+   "version": "22.23.3-1",
+   "file": "nodejs22-22.23.3-1-x86_64.hpkg",
+   "size": 19604466,
+   "sha256": "88785be4f111ccb2f9287cf4f09bb8b3075ea43752de21585c9f61f2f322ee43",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/nodejs22-22.23.3-1-x86_64.hpkg"
+  },
+  {
+   "name": "noto",
+   "version": "20260201-1",
+   "file": "noto-20260201-1-any.hpkg",
+   "size": 24215176,
+   "sha256": "e835cdf8436a5d2da8336f9406958b0926c1ada31d1db11698fb7a5d57851d5b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/noto-20260201-1-any.hpkg"
+  },
+  {
+   "name": "noto_emoji_color",
+   "version": "2.042-1",
+   "file": "noto_emoji_color-2.042-1-any.hpkg",
+   "size": 12543163,
+   "sha256": "c1885cb910f405bf6eb39fcdc6239ff608941aad81c1f73aa7fb7593c6604659",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/noto_emoji_color-2.042-1-any.hpkg"
+  },
+  {
+   "name": "noto_regional",
+   "version": "20260201-1",
+   "file": "noto_regional-20260201-1-any.hpkg",
+   "size": 37346180,
+   "sha256": "5c77ee3ed0c78f14a5dd5cbe0951afdf0c3f6bc26f9282b4586208ae21b85fa7",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/noto_regional-20260201-1-any.hpkg"
+  },
+  {
+   "name": "noto_sans_cjk_jp",
+   "version": "2.004-2",
+   "file": "noto_sans_cjk_jp-2.004-2-any.hpkg",
+   "size": 35786832,
+   "sha256": "42acc6e1f7b805cd0a1515e8db0503d076ca23e7d31106ba9a0362121790ba6e",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/noto_sans_cjk_jp-2.004-2-any.hpkg"
+  },
+  {
+   "name": "nouveau_drm",
+   "version": "6.18.52~git20261202-1",
+   "file": "nouveau_drm-6.18.52~git20261202-1-x86_64.hpkg",
+   "size": 2304445,
+   "sha256": "bac10d298509daf5c276ad888d0b044349563f2c30b2aa182ab84582ab7dd09f",
+   "equivalent": [
+    "c9249dac910887e0af87ba55b9f63dae994b13c799889916e95ac32457ce0e9d",
+    "0a820bb889847f1a5a091fb33862ff31b762d76992d34179b855212ae5cb90e7",
+    "92c4d80308e7096cdefa987382170fe172262b790ff7d861dbd65102299f5b19",
+    "bfcd7363557ef11592301221114358292fad67143c5eb572720f4c22c4b9d150",
+    "df661703a3c63a8d723ebf283c6ff25508487cbe6b126e4a61c922ea4ba9e78e",
+    "8ff65363fc13ff13974c7467bb72b2ef11333057be718cf5490bdf486d8af4df"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261206-1230-hrev60207-3520-g2887613e7d/nouveau_drm-6.18.52.git20261202-1-x86_64.hpkg"
+  },
+  {
+   "name": "nvm",
+   "version": "0.40.8-2",
+   "file": "nvm-0.40.8-2-any.hpkg",
+   "size": 86540,
+   "sha256": "a12e8637c145e47a84f65a431107b4b3e5b78c1a4fac59b39f8fd1c7e4169acc",
+   "equivalent": [
+    "b6a0eedddd871c3c244560d3fe065655d972460bc241d5e2b4f73dba0770def0",
+    "5c9eac59099da61603046f363356c1559a67721fb6e06bee5245c21e7724ebd8",
+    "7c09e04b8cfd57b4658d84993bcc1fb551a07a729a34cb79f32998dc12fb31e5",
+    "26447833319d4faccc12f0e6c5ef96d38ab7c78b228afad2fbda5bba3fe67c9c",
+    "02be66f5a5b8c811ed397eb2c58afc8d1c50980d8b67fc92dff1a1b03d24ac1b",
+    "cd3ba4efeeb55491e586e49494d1ddcc4c40e5e20fe41f1745c3acc1bc6d13a6",
+    "095b2158d0dc429eeed01aaa876e242cdda4cd512d30a09da0ca0baf672825f5",
+    "e9e6681c7188ba494668f01f2f2868e20a905e67b4cbeab764beae3306f58558",
+    "57b510b5ddffe2ce673500633a7e6928d2fb2426f395cd577ebb5c15d7800ee9",
+    "492bb197f76bfac9902a6033e438090f7b4180d379857ca9a0b82681d940e91c",
+    "1a56be98745d23ba8d3ab7f8714cc18c86fe1685e6d093e984b2e2b9349ca1b5",
+    "d3cd5a0f5d41fc1d2914e500859f03ef76effc5f17e1b49426031996b54b8932",
+    "1e6bca3c3b7e232c850d32a9df38c1c4cef1b46d0027e22c2daf751fb36cca9b",
+    "4f1f3ac43b57fe117e79f51f1f0c2984eb047e9e8058418497c4b0ea00c4f0b4",
+    "a72f401ce83621cca4aeb21d881576dafd37be36de5d8947b6060d65eb47174c",
+    "0160b3f76112c2420c8235b65ad62ab81970965649cd1450ff1e31520a882786",
+    "701662c499e54cb5772ac99de30297eaf38f5da1e3485f9ea0d04c433366de2b",
+    "f52f31491f3f00b642cc5e9dba01472d7226f618dd790b38e69f4da9fe59e737",
+    "60a0c4ff040a7fd7fefc5605e8ddc98c616b56f1af115146bd2b01d91c4fea01",
+    "b0f4e7640d6342961ba22754a50fd74cd3d19567687e8fd3c2b235ccc2c66a2f",
+    "d0ff962c3f8d08224a5f92157e2ba7fcd716bb0c0f9c5137280f939a04619fb8",
+    "24908df4e452b38e3e2408e2338b4d692f686b6c9b136ab4c4e0fdce81ed41c9",
+    "441010565965b55ad03d4aa58dd8e7df0c6336218b11c11e69afab2e31e34b6c",
+    "66b0d297dc1c3c3b479c6d02c5851e7c88cf3b3ee70f378821bb2505f75e7e45",
+    "9484c060ae07b9238c68f0d88ffe0ca85d5ee51607bd1715ffb181866fc7ba2c",
+    "19d98f8d383565fa79912ab0e40beb9aea71dfb84ff661c06acace7f0e25acc6",
+    "0bf7ecf7f598e93b8a3326b7ad9824c65a84c846758d8f9a2b11abef9690fded",
+    "7d314ff8ce540e050469709d99ebc6657494a209af2a7bf3f980378a7ee0170a",
+    "7c43c07dadc100bf58bfe9437d78a032c7ba29d4e34726bcdc836284773c24fd",
+    "693556d9296527cf7701379df7845daf76948120d7538fde8ef2aa201c647884",
+    "ea9ff87844923a2852ed3e5118aa46523b0f92fa656879ce48d4b3b2b8864059",
+    "3530259497b02158d277e4c3d8184af385ffb023208731aafa15b6a28d8c7aa2",
+    "f432de34b6fa49cb6802a877368566355c755868cc4aac8326c4e02b6793725a",
+    "cc37ca633a724e9351210dc5a16b07b16d2871a907416a642868a011e66bae8d",
+    "0eaf3cd3519d068f54c07ae7891b66393ca570d5bc1c7b0ac59216f4eeaafb84",
+    "1340bf37bce5d89609cf5021faf59d56b04d8eeec4eea968c76ef0fea7813933",
+    "f0d4f60f9153cf2be04c656fb0281e66b6871130603476c7dbba68773fa5c2bf",
+    "38eaa86f4e02b92d3f70712c5d0472b539cef75ddbe7d4900abc7f8dfff1253d",
+    "cf056d6e33bd65b6daf8e6c6c87467d957f49364581f00169429dbc3e3070f79",
+    "571f95c202637cbefa94601c6feafb50c1e1738c6db5320a64dc81dd81b13db6",
+    "96ad3cf174cd216481c7f938e2ea8f4d1c2979e054a4f8334c809934f7dd9040",
+    "54b2bb6d089ea5f68c284a1ff01cae9cdb72c21b35464ffccd97e8e8f1676b19",
+    "28b7431c6dafc204323775fd33f6ecb954b679eb43b68a4dabafe3a175cc083f",
+    "93ddf83dcff7f9a0684f919698efb7057e4c5bf033cc64bc7e84f56eea14bc67",
+    "a6d75c32b867f3abd0e5c90ca7c514102ba8a86e57512b453a3423606de4db41",
+    "36503ab0235dffe2a9de7c2ae8a94e4757fcda5c0a112662472e4916d12a0c40",
+    "f88da4320d6857b16ae087f0d22f9a60c0e3ee0f5f027570f7b7ce4ec9ea90e0",
+    "9a8b91afb0be7179f9ad8fe1fc72e6824dd0d693fd9103e65785c3c6ea2c2991",
+    "6a8865739ddfc536593c5a0bccff547c209d4fe14bcd90dcc297b618a5c80763",
+    "d7ede4d220b48e6c84d7205311cc2781944c9557ee6fe63fe9f316d5fba013e2",
+    "eaa2d5b4d98603ba25b03a56d6f52f900edee9596dbbf86a66276b5f975f5ffd",
+    "dcc17f821e1d7f565d11e5c6ba202ffb01681bd5409ad6c0b36443436b908a98",
+    "c70f6aa56fe11117d8083a78887573373345b59c39be17142fbd17fdcc59ce19",
+    "e3939342e8b4d1913a55c871b7745209cf7989732738035b0b19691c74ac3d89",
+    "6912c617174ef11abd7f9c9eb0291959ca87184594c1c860c4b63066b05f3963",
+    "4b0c405a305749c7645f189fbef88739bff64ebd0822577b01f2eda6a31706e6",
+    "70c5b2d8eacbcd47d268b59deb033b8626aab8bec6c6055f41a0745de4ee33ef",
+    "580d2fc68728f8615925eaaf1b4ff1a7527b40257ce5b7941598383b94d806f6",
+    "47e7f08e3bb81a25c2482e8eeacbcbaf561157e2fe3efde0cc848b41ab1d31cf",
+    "3ebf94c3e7a7ce230f5ac1b2d46ac46e5bb82c9d307dae4f855d253beb8431de",
+    "a8310a2ccda2aab0972620647d15027e9d0af88710e7a7d4eb83c112196bfffb",
+    "15a17e3c3c6f64155fb7d356da3c4fd121c50d415adf312f293cafb93121341d",
+    "63722586f9cd5300b157be93defc8b77c0c2f83df22f2649a2fe9cb0db00c727",
+    "aac8257ab4ab4c494becf6c695571d3bc0e6a73638a90b8a0fd3a21d8f70a68e"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/nvm-0.40.8-2-any.hpkg"
+  },
+  {
+   "name": "openh264",
+   "version": "2.4.1-1",
+   "file": "openh264-2.4.1-1-x86_64.hpkg",
+   "size": 653131,
+   "sha256": "e6c98ce6e181ab69fcae656de0867dc04d32a28da680f102633f6cd691c79121",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/openh264-2.4.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "openjpeg",
+   "version": "2.5.3-2",
+   "file": "openjpeg-2.5.3-2-x86_64.hpkg",
+   "size": 426808,
+   "sha256": "d25a8b0f3568676b5ab6481a74c7d8c3641eda7ed30de32641411195a48d1d5c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/openjpeg-2.5.3-2-x86_64.hpkg"
+  },
+  {
+   "name": "openldap",
+   "version": "2.6.10-1",
+   "file": "openldap-2.6.10-1-x86_64.hpkg",
+   "size": 377739,
+   "sha256": "2c4598a5b31a4a174f6f440a5896fe6301a4a60c1f0e8e05ac96ee2298cc6a9b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/openldap-2.6.10-1-x86_64.hpkg"
+  },
+  {
+   "name": "openpam",
+   "version": "20250531-1",
+   "file": "openpam-20250531-1-x86_64.hpkg",
+   "size": 65856,
+   "sha256": "8fb433bafcda0e1fa8334a511f9cc47a72100d5bb3eaea174d6426d5fb0e031a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/openpam-20250531-1-x86_64.hpkg"
+  },
+  {
+   "name": "openssh",
+   "version": "10.4p1-1",
+   "file": "openssh-10.4p1-1-x86_64.hpkg",
+   "size": 3268481,
+   "sha256": "303c28437ec8ff109096dab22d4712593213707be5606784d64db24a9e323f51",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/openssh-10.4p1-1-x86_64.hpkg"
+  },
+  {
+   "name": "openssl3",
+   "version": "3.5.7-1",
+   "file": "openssl3-3.5.7-1-x86_64.hpkg",
+   "size": 4131102,
+   "sha256": "9c28d1fd4f81535c459e5c716e7c9f6caab471a3fe13150ff7c8e31e8fb07334",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/openssl3-3.5.7-1-x86_64.hpkg"
+  },
+  {
+   "name": "opus",
+   "version": "1.3.1-2",
+   "file": "opus-1.3.1-2-x86_64.hpkg",
+   "size": 714182,
+   "sha256": "0b4eadda0588941c9b5bcf7f7c818309625819da9173e5895247b39faeaa0ff0",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/opus-1.3.1-2-x86_64.hpkg"
+  },
+  {
+   "name": "p7zip",
+   "version": "17.05-2",
+   "file": "p7zip-17.05-2-x86_64.hpkg",
+   "size": 4564201,
+   "sha256": "f12c31901e68c923bd6ae51f76e0b4516d2ccfb880d765454dea199f873e2ff7",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/p7zip-17.05-2-x86_64.hpkg"
+  },
+  {
+   "name": "pdfcraft",
+   "version": "0.18.0~airos1-4",
+   "file": "pdfcraft-0.18.0~airos1-4-x86_64.hpkg",
+   "size": 44985183,
+   "sha256": "d8d6964e0700de0ea0b87c893ce04a72e43b5250b43dcc99ae86661cd2114deb",
+   "equivalent": [
+    "e3f18335fe3178ff587e2cd98bbaa68d2c1227251080d524a252c66dafbdb361",
+    "744bed6261b913bab3b0d4e1d0b44f12f79bd3a4b22b829ad535aaa03187af2f",
+    "5f2216a85ef30d64fc1379b0c43d318ec99c354b1c5563200e457a107939bc2f",
+    "947b4b6160bbad503c186ded9b64c94c79b167b1afb2a89c7981f5ec7b72fe2d",
+    "91611eb7cdc5414402853220686306074a34d3ca92830d5934cc4037a06b69bc",
+    "3313b103f4c4c1574f509713e9e275ac2c20b8d79b8dc2f0219169b732276088",
+    "aed5c3a238f09de860c2904d3a52951b42ab5749308782d5c098492f8577579b",
+    "355aa1ede0b715bdf1d3f0d8c8956ed1f58d410e5145eab20cbbfabb23b492d5",
+    "fcc4728763c091720d7d892acb5c0f0527aac840ba0e8b9731783d14de972294",
+    "5f4ea77db627e25678862591d346c8aa0b9a9c57322315d5d09263836fae51ab",
+    "304c48209e684f279fb74963b32641ce370cdab7af6c5940b3c674a8677957c2",
+    "80e0931b8f83850c6b9579425fdd2732b95d690eacae2dce86e5a55aee2abb59",
+    "35564820baed2a146d6807c5e8b31a871d9c0d674681d42597a91484a37f38b6",
+    "c31e5fbcfb55de7391475a0b124ff42e562cb1530d3285d50a2a59ac3c578a20",
+    "f92e0109a8d85434b90dc417ea6caa134ba1cb841f92d7584ddf3c73dd7387d0",
+    "9de9defba63efc84a9366a46cf1c9b7e1714d82175ca7b9cde1e5cf42f99f7c7",
+    "c4e43c3bef65e603dc0be4a4cf513b112544fdbefed92e8d200a00790f5fa7ab",
+    "76621e2c1d4788d0e70542b7984297b6ea58670b6703f895438695bc2d197fb7",
+    "77ca474fa36f7833aeaf048a4a5e8ee21488ac1dfdbd11ee1f852dec404b7f5b",
+    "8cba9e342d00828056c41d8456a2249db62eb84f2e53a3ed20044609893e22ea",
+    "2a5de8b530e352a93f346de01702685fa81162a14be022f57628e70c11c48217",
+    "fa07566f448ea735361608130c324929e3dfa38ae0a31bc10b98832d0c1eb3fe",
+    "a70ce8d7266ca9bdcfb0492834ca10fc3bc80642654d4e0cb50c6749971233df",
+    "f262d9a96b85524569c4f45f8b349a94359ffe115b0509e889e72d0c056a0050",
+    "760193de74040587b7828e92df26be6ec145b9dca13153c532a1088cdaa89d66",
+    "7ea5783c9264eeba9a8cabb76e6cfe2c1412ad6df1cf86a47e5d1c1a7b370528",
+    "9641690c2ab16bd431e71326be5d6ee4a36570c21b57dcecae945a3723fe1a0e",
+    "f1f998ef03395ee54b65a608eb0aef66dd8b28c4864d9a4b0e33b94fe6d48cb7",
+    "2baaeea6199ef043cd1a5b28cb384f5ee46c3d86f550dd76ebcb94281c64bb56",
+    "a9d0ea5d94271ed55e1687b77df67304bbc2ae46169ac61f88446cfe87ab032e",
+    "7db01c24378c16ecaf7fff7f6be2a6a41b7c5aa7b356db8f1cf7fd717078a373"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/pdfcraft-0.18.0.airos1-4-x86_64.hpkg"
+  },
+  {
+   "name": "pe",
+   "version": "2.5.0-1",
+   "file": "pe-2.5.0-1-x86_64.hpkg",
+   "size": 1158764,
+   "sha256": "4d3f9c24afb644edd96a18842e4e4094a78bc39ac2d878e0d3224e57b338af21",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/pe-2.5.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "perl",
+   "version": "5.42.2-1",
+   "file": "perl-5.42.2-1-x86_64.hpkg",
+   "size": 13365505,
+   "sha256": "7ea74a66e5d431068f1ffec964ebf593a63cb361df40f2ec47a8e6470d2886e1",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/perl-5.42.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "pgadmin4",
+   "version": "9.18-4",
+   "file": "pgadmin4-9.18-4-x86_64.hpkg",
+   "size": 183147913,
+   "sha256": "333865f05716f0c5a4e0bc3da07ddc9b6e04c634b3c7807ec4a3cd90734bece0",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/pgadmin4-9.18-4-x86_64.hpkg"
+  },
+  {
+   "name": "photocraft",
+   "version": "0.20.1~airos1-9",
+   "file": "photocraft-0.20.1~airos1-9-x86_64.hpkg",
+   "size": 69069748,
+   "sha256": "6bff1439530955dc22c061b8628df83d9c518e8883565f649a986277da5ca669",
+   "equivalent": [
+    "7f87b2664b74074e661a31ea6b317d536b5a85869b6608f2752ad5b3569b8672",
+    "2727d2d6e0b40f134a7365a82ba5b4bd58be6a8554025d14e88d0601182147db",
+    "d694e79fca5e23530736b74abc6a7ed30f7cbc85a2215df077fc52e1a9c29997",
+    "de89731252eaa1af50f1e59cea8106ef64542964b20f77abbf8bca5f6a4e18ee",
+    "c5ce6656a2e50af37e7ddfb2b612a8ce67ace235407683546f67ad4230572ccb",
+    "59a23275cb1ced8613bb9d9b3f8165e22c63376836b2ae262d9b78da4723f831",
+    "04077c94b889962774f2d9acd159d8b096b815d7e5d0971e2c26e37bd53986b0",
+    "bade9b9497b4ce6590364a9e56e207791e875a5edfbfe0f1af3bb6a34719b50e",
+    "dc7f7efc8dc170ae7fc301c6676e9218d4b18f46ce2168b13ed8105269cb9854",
+    "431edcbc548775e33158895f88576aa0a568cf65ac7dba2a43532f1b8b9b4300",
+    "480495a9d2dec1bf3e0319264c02f185e29b384fd05bba3c99d5c18b82a9ee88",
+    "71e4377b0b96b9006ac6f6735a19a08a6fc6cc86877337cd726b768d4a6178b4",
+    "ee92acaa0e1670a5be1da146a819b6b5267376a40874c2de861793ece2464ad7",
+    "3228a4e4e342887b4a11c3ef70c123dd8ea84021d098131d4431d9178d51370c",
+    "4d704172352dc1b958cfc7af378488069a211219bdfe7f4bce4a41aff2b00783",
+    "8661186b26bffba3992b23b521de2ca968cffc02ee1bb8cc0fa7618c115a8d94",
+    "570b2d944972015246541c449ccdf3d9f2d109b172e69e7d2f6934f6355d662d",
+    "b942853d0e5c04a088a0c20ad4c809688660d12569597ac0c064bad5256aba99",
+    "f45990ae0ec0fd2508f3f888270367785a0971f7a5a5460c6fd1d75e1573b0b4",
+    "eb53457f6643be6528f1f6b54f17bfc8d8cd6affe4f7b4a70b1217b7494a6aed",
+    "8713a6ec72e74a98a478936fdb6a5ff6e04519434d4949f011e463b3ced85b7c",
+    "540349ace39473062c54cd58bf72f02992e6ec7e7b2db0942313ef3e8c65be31",
+    "46a5cd7f6291a2198bb8b31a026a62f63f4ac5a7b40951d4437456e912e513ef",
+    "8ad36073e4dd803d7453ebbfa6d484c2a24da6944948300b6c99c57bdc6fd77f",
+    "027bb6ab0b0c6e0938ee80e3bae5bb570f92d48696eff19fa23f7794dc536936",
+    "f94ad732a11d57c31ade3383d0d0fb33abfde20953c0163d067714ae0cb7e96d",
+    "917ac1cdfe74080280151ee9ace59d764772076b05c1d8ea08dca38a088184f3",
+    "ea6ddfdb3e3d31a50898a64af6851d0f7f6c97f2081c480f49d049e802e00e2b",
+    "bcc2a8e80c53348f163eff80cc782702d82e27dfe2b5b39f37759336087ce0fb",
+    "87e2090fe890c9ee93e20db6f7f91609bd00b0d3c848a6cb63b6c2534baceb7d",
+    "c67962b74d9150ee1f029b4998d109785429623fa79656dec56db0df0beb2d2b"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/photocraft-0.20.1.airos1-9-x86_64.hpkg"
+  },
+  {
+   "name": "photos",
+   "version": "1.0.0-3",
+   "file": "photos-1.0.0-3-x86_64.hpkg",
+   "size": 45973787,
+   "sha256": "b255ff16f0ae90112cb85dbe845dc47c585e06af9721214b2c219433acf6dcd8",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261207-1310-hrev60207-3535-g4a5b8e8253/photos-1.0.0-3-x86_64.hpkg"
+  },
+  {
+   "name": "postgresql18",
+   "version": "18.4-2",
+   "file": "postgresql18-18.4-2-x86_64.hpkg",
+   "size": 532718,
+   "sha256": "56954e72b89b25abaa501695a029bcbc4603e9ce0bba392c7eaef30327221581",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/postgresql18-18.4-2-x86_64.hpkg"
+  },
+  {
+   "name": "postgresql18_server",
+   "version": "18.4-2",
+   "file": "postgresql18_server-18.4-2-x86_64.hpkg",
+   "size": 7782515,
+   "sha256": "fbf70a5f195b4fcf832804f76aa986e1872b3500fac2e010ea4fa4770499a124",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/postgresql18_server-18.4-2-x86_64.hpkg"
+  },
+  {
+   "name": "protobuf",
+   "version": "3.20.1-1",
+   "file": "protobuf-3.20.1-1-x86_64.hpkg",
+   "size": 2638997,
+   "sha256": "c5c9ec0b3c33a9ba7945976cae23ab5a5e2d12e3c35d77e2fe3f7069e222efeb",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/protobuf-3.20.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "proton_bridge",
+   "version": "3.27.1~airos1793738554-1",
+   "file": "proton_bridge-3.27.1~airos1793738554-1-x86_64.hpkg",
+   "size": 18054436,
+   "sha256": "52eb9557c4a353a54beaed3d5065b1448d6a6e6fb93aab8ef8b295592c15476a",
+   "equivalent": [
+    "43a9791d7dd129cdcf5d173f4c9abbb14c5222c7695098715a15ba487de837cf"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-0140-hrev60207-3539-gcbb3a28489/proton_bridge-3.27.1.airos1793738554-1-x86_64.hpkg"
+  },
+  {
+   "name": "proton_vpn",
+   "version": "0.1.0~alpha-6",
+   "file": "proton_vpn-0.1.0~alpha-6-x86_64.hpkg",
+   "size": 2258014,
+   "sha256": "e89cf1386098f0c48d0aa5d34f1ecc04ac291600b16f8ad0689827c7fb644365",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1137-hrev60207-3355-gf91755bd03/proton_vpn-0.1.0.alpha-6-x86_64.hpkg"
+  },
+  {
+   "name": "python3.12",
+   "version": "3.12.16-1",
+   "file": "python3.12-3.12.16-1-x86_64.hpkg",
+   "size": 19398569,
+   "sha256": "caf590e75fc7d7d34e1bd170790ef15c3d9e24c0cff60d0a17e1a3bba090ab91",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/python3.12-3.12.16-1-x86_64.hpkg"
+  },
+  {
+   "name": "qsystray",
+   "version": "5.15.2.14-1",
+   "file": "qsystray-5.15.2.14-1-x86_64.hpkg",
+   "size": 74846,
+   "sha256": "74571007777202d38c45ecdebb151bbe55f48b0aa064e93402432ff2db099e0f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/qsystray-5.15.2.14-1-x86_64.hpkg"
+  },
+  {
+   "name": "qt6_base",
+   "version": "6.10.3-104",
+   "file": "qt6_base-6.10.3-104-x86_64.hpkg",
+   "size": 19190981,
+   "sha256": "d42acba048476e32a7537f940fdb554041b75062f2d74df7937046a12056287f",
+   "equivalent": [
+    "3d57eb6a69ddaf223dcbe07f4feb1ebd34b566c0c8d8dbcb1df4bdbd93cc94c4",
+    "5849c83b922f37899d176b0c868540f26b1a204fb9b3e8cdd96b8bedba28ceda",
+    "8d250bb08ba5a4ab4eb4a54e90491ad98cfc770438e1a4ade797678292c53927",
+    "81c43a6b9ff7576fedc78dad4f1cf48e5da23686adcaef3acf679e4b736003f7",
+    "74b92d9d920ddb2a7f0ac6ce4512ef3e22742ba512f43625daf8090f3a6da99e"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/qt6_base-6.10.3-104-x86_64.hpkg"
+  },
+  {
+   "name": "qt6_declarative",
+   "version": "6.10.3-2",
+   "file": "qt6_declarative-6.10.3-2-x86_64.hpkg",
+   "size": 25836649,
+   "sha256": "dd9dc0de623e6d4422f3cee7025dbc2324d80992a1059bc940db132e0c7def4b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/qt6_declarative-6.10.3-2-x86_64.hpkg"
+  },
+  {
+   "name": "qt6_svg",
+   "version": "6.10.3-2",
+   "file": "qt6_svg-6.10.3-2-x86_64.hpkg",
+   "size": 340913,
+   "sha256": "25c138b0debfa3c1408ce6fd1173f549f035afaef77c7f9567cbce54c51b1184",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/qt6_svg-6.10.3-2-x86_64.hpkg"
+  },
+  {
+   "name": "ralink_wifi_firmwares",
+   "version": "2023_08_04-1",
+   "file": "ralink_wifi_firmwares-2023_08_04-1-any.hpkg",
+   "size": 42287,
+   "sha256": "b96ff9d0fc8eb1e3a397a0f62b1e7d0d2cd084cc5d063d7a269afd754f302b1f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/ralink_wifi_firmwares-2023_08_04-1-any.hpkg"
+  },
+  {
+   "name": "rav1e",
+   "version": "0.8.1-1",
+   "file": "rav1e-0.8.1-1-x86_64.hpkg",
+   "size": 3152682,
+   "sha256": "6fa1bcb15f852a486d221000f8887b047f17a326833274fbdd134f24bfae6658",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/rav1e-0.8.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "rclone",
+   "version": "1.76.0-13",
+   "file": "rclone-1.76.0-13-x86_64.hpkg",
+   "size": 27503054,
+   "sha256": "10d3e886410fdc029f6a95cc2e3d8551329738e5478d1c7dc1cc8550a795fdcb",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261204-0409-hrev60207-3397-g3eeb9161c2/rclone-1.76.0-13-x86_64.hpkg"
+  },
+  {
+   "name": "re2",
+   "version": "2022.06.01-2",
+   "file": "re2-2022.06.01-2-x86_64.hpkg",
+   "size": 246976,
+   "sha256": "f0d9701570fbc7af4ad93266f91a6a2d1d1daef4f867f234e38cce7e7065b7b6",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/re2-2022.06.01-2-x86_64.hpkg"
+  },
+  {
+   "name": "readline",
+   "version": "8.3.003-1",
+   "file": "readline-8.3.003-1-x86_64.hpkg",
+   "size": 186432,
+   "sha256": "2d80d30e82922504ec33410de8a8e9b29742107e8024f418b65f247d869b4fdc",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/readline-8.3.003-1-x86_64.hpkg"
+  },
+  {
+   "name": "realtek_bluetooth_firmwares",
+   "version": "20240318-2",
+   "file": "realtek_bluetooth_firmwares-20240318-2-any.hpkg",
+   "size": 815826,
+   "sha256": "b8352f234d69b4290e0b180459c2eaf014ca55968d21a7bd90cef2ca6429075d",
+   "equivalent": [
+    "97784d65d5496b44b0cbca33d09d08eab372a8c635d7809567dd1a3998c78d10",
+    "ee63218e87f95a740eb892a4764c2f3342259f62735423eb9649cc3b7cdca8f6",
+    "67c9f98506082b07bbb77864d5bd8b9a335dbd7cdffdce1bc247fd32dbb25236",
+    "9255615712e4ad3c1270bcff7423bf3ebbf9c2276203a4d9110b1c0c3788f004",
+    "28e2ac5cfe5677badd14f516c8df107a72afbe644fd40e19a2716f5da23078f9",
+    "4bcb77cec0cc81f39f969d993a306ded22c8ad4bd1f130742e67b8676d550600",
+    "f523189f3333c6a2abe807eee528a355caa5ebc46761911c1c87460eb508bdfb",
+    "b328e5c4c31a6693c39bc55a11e28114fdc6c1c1299864a0869a38b7d05b0843",
+    "b33fec726c1d35558ee1f30dd08e045df81b03d2fd696cb790c6ec1506d09ab5",
+    "10d0951f0b31c0102f373f241016ef8c62be5b7d4183665e465455d9f1ec1552",
+    "5b4b1294c682b90421539adb5617224f77196eb9bc8d53fbb6966fd03ac9101e",
+    "c92cb47541f1090f87e024dc87ad4de8eb107edb0115d810b4291511f59a320c",
+    "515d97335d05921b45c317700d5b3bcabb076c2f39d642474bd1553a9d4d06ff",
+    "8d234d8ed7b68cacacb3a092e84dc582a0fc54c906556e5a4098b87fcf03d698",
+    "6166dd04161b983e17251d0ac1f734b890908c9a3becd81f220187a4782c66b1",
+    "3af78f6a5519cc4bf56d85f0b1d9564d340177b8bee7742e5c512585052dff92",
+    "1c41109c583e1394409ab1780e762cb749da20ba75eca378a69a4173edff52a6",
+    "332267bdb3312b66a882a80f31999cd49c4b7bcbe87b339a31165d454b9476d6",
+    "08c670fb722efdb9c7305cc1fb6182afbc811e93ca3142770a1c0bdb061713c2",
+    "7612b20b743a84f1bb5a9190b44d84c1dc3ea2b85d3e56f7350039a8261acc5d",
+    "54d41acae68a10cdcb87cfc9591f2b0f2d07c0375038d903c883e835192bfb52",
+    "5d965cb5fb967483cbc6fe7e03c1ab807f22129148d492fa09e02433ad8bf844",
+    "125a02de16bdfcea1a3677ddf8b2109ae71acee48e2956cb665d5cad7732c711",
+    "2ab863df8834917584e8d92e12f38dbe3ea94f8bd26232be6e2082743424cef0"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/realtek_bluetooth_firmwares-20240318-2-any.hpkg"
+  },
+  {
+   "name": "realtek_wifi_firmwares",
+   "version": "2019_01_02-1",
+   "file": "realtek_wifi_firmwares-2019_01_02-1-any.hpkg",
+   "size": 86426,
+   "sha256": "8aa15535dc90b81ac8dba2eb9fbdb8958a27f03b1d2e70193fde08adbb77d887",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/realtek_wifi_firmwares-2019_01_02-1-any.hpkg"
+  },
+  {
+   "name": "ripgrep",
+   "version": "14.0.1-1",
+   "file": "ripgrep-14.0.1-1-x86_64.hpkg",
+   "size": 2697682,
+   "sha256": "332396b0e4c3c35559af5bd6efe17ff9fa7a79c3307c617e6036ba4da3653ee4",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/ripgrep-14.0.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "scintilla",
+   "version": "5.3.4-2",
+   "file": "scintilla-5.3.4-2-x86_64.hpkg",
+   "size": 477904,
+   "sha256": "d3e34ea7df7259ea2737e94e083fc011c3ed901d117067364131106c0e1c38f3",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/scintilla-5.3.4-2-x86_64.hpkg"
+  },
+  {
+   "name": "sed",
+   "version": "4.9-1",
+   "file": "sed-4.9-1-x86_64.hpkg",
+   "size": 124501,
+   "sha256": "5e322326dd5c132bea78b2742084d873d4e2bf98c949586233431a21843dba72",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/sed-4.9-1-x86_64.hpkg"
+  },
+  {
+   "name": "sharutils",
+   "version": "4.15.2-3",
+   "file": "sharutils-4.15.2-3-x86_64.hpkg",
+   "size": 755412,
+   "sha256": "b581b205d90854c450310bbb3053502aa8e21acfffe587fe38adf8b9e7816a99",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/sharutils-4.15.2-3-x86_64.hpkg"
+  },
+  {
+   "name": "signal_desktop",
+   "version": "8.35.0-1",
+   "file": "signal_desktop-8.35.0-1-x86_64.hpkg",
+   "size": 25161450,
+   "sha256": "95d9a0d377dc2405bd9bf487c8a32ffccac6638d7742d08d05d5d125b8def0ec",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/signal_desktop-8.35.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "smbfs",
+   "version": "r1~beta6_hrev60207_3235-1",
+   "file": "smbfs-r1~beta6_hrev60207_3235-1-x86_64.hpkg",
+   "size": 129111,
+   "sha256": "2f318c69efd035900cd0d00cb0eb89f0ea79b4eba06601fac9dff6b1501778d3",
+   "equivalent": [
+    "2449a2be6ec82172b92277fd89dfd3f36001552aae49ea0324ddba08c332422a",
+    "6e9e06531284b66b6c5782daa9fa4215935957e6f3dfca373164dfaf924448f3",
+    "2a32a0cc2cf2d56441a4622349bd600e40111064de8b47300de0e6b524b94e04",
+    "b840bc868c65b20f2b19bca99d8f4d9b659652ab171e1d2122de57018034ccb1",
+    "201270ec1c65f116fd80f782f12933d7c03c20fe4b965f426815bcf85953642b",
+    "ff7b1bffbf784a7832f49b52f8fe25c847459ae517f2139274b9a8a3a04d7cf3",
+    "979f85744d42eac6198bbe2a26601fb19210562d96c152c60ba481df71c2dd07",
+    "6af6f07bf31b00c9e697928537ec27d9cec0a535aae2b230b8827cc32a84a5e0",
+    "3ec9611028cfaeaec0c96bf48c1afb4635dc4b8b1c6cad58fadda4ee6926287f",
+    "077446b1bcdf9ff43a331184431115b996cfdb56326a95337aebb4f1e219da95",
+    "47b26b80c2bc467b1a5b2861f6f18915bb043fc53d7aac8cc9999ffdb40fa444",
+    "e70cd0f6dcefeec312401a7b6e6858ea45e2696034202b21716fff615639155d",
+    "40986827c0791d7198c98195771a1ded25ff1806d3112cd036109e715b0d1669",
+    "496c7011eab53ca170ab4d6c39bbb25f781832e080abece5aa49b8ac0a137147",
+    "7202949c14f59303372bac06ad938d24d1ddab44b37d988c7a69f7483293f494",
+    "c07b395c42a1ffa91b7e1528751fddaad8e0369f97036a44176b335f0c3ce803",
+    "d28677ea21c7cf281d09394923aa80176b297bee1ba272aeb5a738755e335db7",
+    "7814a581a076ff5ae614a0f45bba53bd1fc8a96d91db5b886b36aece2e299d6c",
+    "72205eebdbdf60761a9f7ff62b98b1ca46cb696ff8da61a892fbf3ded79d2dea",
+    "489d4f9c457f43a7bca22f2c36a12a2570d22a4e6c5b1562785b984672ac3f36",
+    "32a7a578d259a3f913467355d0a99227dc502b2746cf4d1aec7b8485eddcb055",
+    "6c08066676e45dd3e05bbda10b100419ed3ab4c1afd17042080726f2159342e8",
+    "9b2a84d3c2b66182f81dfcb453cc18179ac7cfcb3dfbcacbdb132f70578ea3a5",
+    "2ef4fa9dcd17b8636d6a7e686ec9260a4aea4e1429e263f966a35b76a69ba2b6",
+    "20b66f14a06800de43435bec6b5d1b1be5c61c1ac36f1765aeecce1ce6f85429",
+    "2e584171b0c725e8dad107c5dadf8877ab1a3e23295139735a5a6c1ac1329078",
+    "488e9ff6ef5c46ebaa68bd31b2c9bb8baf22ccc53302090b5f6f49d17d8727d7",
+    "62dc603ae42590d22d72be09d34f93080b8e170826907c176ac8af4d91b83f5f",
+    "ffb18e3bc4660e0d730056be97841d3585b6faf14ec95c522695970a036e16dc",
+    "27451ee838f063fd3ea83f2591a156320d803c3c93f92d0444a2468daaf13af2",
+    "ceead59ebb7384733f5712c384125638b529aca94e472b1adf7ceed5bdbe1102",
+    "c118f248cd8e0bdbb97e30e2818410cb417ade45511e4f0bc6d308d507f74b1d",
+    "ada49aa8e1833b2479c19c29742b71dfb8d083c41ca84a02830f86be17c0ef9d",
+    "a6bd28b16a7f76c474bb977877c4a07b28c14c01cbab6c35f7408ef999ccb634",
+    "b274c5e236c085f6cb254f59d7c510c62aa4fb6c134f6c6d190fb35269f260f0",
+    "bd90296d43e2accd25bfb5a964bb587ecae227faa1227ff357a1dea01ab46f28",
+    "81b72416bb1a06222809aec233d4891d4808825fe870561989df71a98b1450fe",
+    "fd482ba43f5080569dcd71480dda3481d9ad83323a8cdd84a203b09f191bb540",
+    "eb56f73799794611db0c9248f5fa66dfe77a2fb8c6c433f7d9fecc95aa6fdc41",
+    "f7a3ff0ccd9ec9fbfcc649083543562d2896b321befcfca2fbaaad63bad79370",
+    "0a989f168c01e904923cea8fb1a864bda26f969ad26e3e279fd4c9b28da50101",
+    "f4914fa9caf8cb62ea18bc777dff0485839de591a2565c0ab07a34f02654f630",
+    "68e6c456b2453acc3161af6a36ee107475c6b5b162896fa3e107c121173e06d9",
+    "b35496f2f93aac8a9c7ffa2701ac6e885c1f81eb211ce62b4288f772e049c08d",
+    "f23443d72981230e81a87ae2575b86372438756c78f71a0b36d8e87d4f74f200",
+    "f78bb368981220269e1ae136ce7255fc59ad72ce9b8f80dee185fc04f33ea4ef",
+    "6e746415a3478101fd0924eb1beb89cb3697c9c2c9641995d095a20b779b3117",
+    "f034205ad8eb58a7a161de73653a555de5ba2239f88f25fabd15ad9898eec397",
+    "6deb3ec6ac86fb579dc74c2b83ba642c6fdca9c0bfb28fc7735319157684d660",
+    "93a7c9178c60d4526da76d23b9aa036afb4b563ef49f60d6ec20e8bd50cdac46",
+    "ba5dd9b0043157c695260dd2da4865fc29860a5180401a89dc410ae696631788",
+    "3bc5ff9b4116bccc5651b63f687d92e94c32d7f3e719c38500c75c050d72925c",
+    "80423ede06bf53ed7a0e29bb369cc94f6fea63b33e040173c266581e0c0a9a9f",
+    "d95b2e03c57342a0a69ed8bdaf579f8ac76add1d7d250d30541149065d05735d",
+    "4b792da80a6848f8002a6454d4373d298171e8ccf037061a49998aa0c53e8d8a",
+    "315d91c4fa812443f83d72e6abeb98b3ac7800e9d2f0a50c670a999607cc69e1",
+    "dbfc34341275989e8a60179c5d17464d2690a08bbe2ee00453724bdf53751ba8",
+    "e4f227c479332d07a822a942f8b24852f839a31dfedcfbea26b75f62c1a67207",
+    "cdb4ab9eaea249f12f2fed26b25203f963e369b359dd7262b100b53e88fcf1d6",
+    "4653f560ed9e7201fb1516ae0c6c9fce8519085bfa191f1f3c5668eb6ca025ae",
+    "b6ac8a80444b352d2cfaf491244f3f14588c43aadfeef802fef9d7227c58c80b",
+    "90ff259855d72b7aff6d40d25ef792bd8ebd9abceed7713d4099fedf19c45d12",
+    "ff8e282e0e42330ab1fef79b7fa1aa424c9ec32f0689e5a7db415564e94e3a83",
+    "a23c232c4119856de50dbeb20926a2a4b9de13f0155892f0d4ba7aab15fe0348"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/smbfs-r1.beta6_hrev60207_3235-1-x86_64.hpkg"
+  },
+  {
+   "name": "snap",
+   "version": "1.0.0-1",
+   "file": "snap-1.0.0-1-x86_64.hpkg",
+   "size": 794145,
+   "sha256": "2f5df95093c67efa467e4992a2f24a97f9834b09bf92426f3a79d4094c90e403",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/snap-1.0.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "snappy",
+   "version": "1.2.2-2",
+   "file": "snappy-1.2.2-2-x86_64.hpkg",
+   "size": 23309,
+   "sha256": "2437eaa8956805238934d3e4a3a9d0421cbc310efc6814a7b02ddc5cc3187739",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/snappy-1.2.2-2-x86_64.hpkg"
+  },
+  {
+   "name": "sounds_community_default",
+   "version": "0.1-1",
+   "file": "sounds_community_default-0.1-1-any.hpkg",
+   "size": 211431,
+   "sha256": "ac3b170b0cad0e22128abd94b994f6a3466e7d8a6ac5438024b44202d1cca26c",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/sounds_community_default-0.1-1-any.hpkg"
+  },
+  {
+   "name": "soxr",
+   "version": "0.1.3-2",
+   "file": "soxr-0.1.3-2-x86_64.hpkg",
+   "size": 144049,
+   "sha256": "a81814306b31ad6a0f06c17d1edb98d0b561bb6937db4f6b24fb4c00301af209",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/soxr-0.1.3-2-x86_64.hpkg"
+  },
+  {
+   "name": "speex",
+   "version": "1.2.1-2",
+   "file": "speex-1.2.1-2-x86_64.hpkg",
+   "size": 626875,
+   "sha256": "b8eecaf55de49effe3429cf4c0e18f1fe88bd14bdff65e0ff455f1eae18f8c50",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/speex-1.2.1-2-x86_64.hpkg"
+  },
+  {
+   "name": "speexdsp",
+   "version": "1.2.1-1",
+   "file": "speexdsp-1.2.1-1-x86_64.hpkg",
+   "size": 457333,
+   "sha256": "e765c3859f0d992c30dd39fb3faa46cee68b18e01b5e6be89347af7607c46c9b",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/speexdsp-1.2.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "sqlite",
+   "version": "3.54.1.0-1",
+   "file": "sqlite-3.54.1.0-1-x86_64.hpkg",
+   "size": 3974513,
+   "sha256": "15f1031806de5bdc5ef2bfe19d0dc4689dee275b247c9838e5d255aac0832a34",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-0409-hrev60207-3128-gea8cfba2e4/sqlite-3.54.1.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "summit",
+   "version": "0.1.0~git20261208.0750-1",
+   "file": "summit-0.1.0~git20261208.0750-1-x86_64.hpkg",
+   "size": 21547719,
+   "sha256": "8cccac8199e718e56a21b0240b7a41cc4dbb77e2d01e69c60fb955702849de18",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-1138-hrev60207-3540-gb020e8a0a7/summit-0.1.0.git20261208.0750-1-x86_64.hpkg"
+  },
+  {
+   "name": "summit_webkit",
+   "version": "1.10.1~git20261208.0750-1",
+   "file": "summit_webkit-1.10.1~git20261208.0750-1-x86_64.hpkg",
+   "size": 106310070,
+   "sha256": "39c214892845b9ae0691780d5df5c92e395310293a9f8b18f0b88ea9f23b1430",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-1138-hrev60207-3540-gb020e8a0a7/summit_webkit-1.10.1.git20261208.0750-1-x86_64.hpkg"
+  },
+  {
+   "name": "summit_webkitlegacy",
+   "version": "1.10.1~git20261208.0750-1",
+   "file": "summit_webkitlegacy-1.10.1~git20261208.0750-1-x86_64.hpkg",
+   "size": 896663,
+   "sha256": "c8b1916afba6df559fc827d880759a94159376f0b1345cf512aaebd1869a1b36",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-1138-hrev60207-3540-gb020e8a0a7/summit_webkitlegacy-1.10.1.git20261208.0750-1-x86_64.hpkg"
+  },
+  {
+   "name": "svt_av13",
+   "version": "3.0.2-1",
+   "file": "svt_av13-3.0.2-1-x86_64.hpkg",
+   "size": 1808737,
+   "sha256": "519a76d873c103a91fef56b2d300b102ec81990510cf6315af064e1cdfd12f35",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/svt_av13-3.0.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "taglib2",
+   "version": "2.3-1",
+   "file": "taglib2-2.3-1-x86_64.hpkg",
+   "size": 583462,
+   "sha256": "cd941cbc4090f6d0f3e7bba0df979bb549dbcc87de87df79a87f8b9774929fed",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/taglib2-2.3-1-x86_64.hpkg"
+  },
+  {
+   "name": "tar",
+   "version": "1.35-2",
+   "file": "tar-1.35-2-x86_64.hpkg",
+   "size": 514404,
+   "sha256": "4296b3c6850bb0ffdde8dc73ea647e172b4c6bac0da187eb8a0b7d6e6fa0fafd",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/tar-1.35-2-x86_64.hpkg"
+  },
+  {
+   "name": "tcpdump",
+   "version": "4.99.6-1",
+   "file": "tcpdump-4.99.6-1-x86_64.hpkg",
+   "size": 483998,
+   "sha256": "0a6dc33ad8b729af0641d39988486ef70f533820afaaaab0de00382d22dff73f",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/tcpdump-4.99.6-1-x86_64.hpkg"
+  },
+  {
+   "name": "tiff",
+   "version": "4.7.0-1",
+   "file": "tiff-4.7.0-1-x86_64.hpkg",
+   "size": 199734,
+   "sha256": "603c989b0512e3071d6316a2e11a750f97f17b1f256006d9c3792ea212e31dc7",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/tiff-4.7.0-1-x86_64.hpkg"
+  },
+  {
+   "name": "unzip",
+   "version": "6.10c23-6",
+   "file": "unzip-6.10c23-6-x86_64.hpkg",
+   "size": 219471,
+   "sha256": "1cf730e20a30a2246fc58f4e1e8669faac957afd7968480b1368d9040ca9e42a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/unzip-6.10c23-6-x86_64.hpkg"
+  },
+  {
+   "name": "userland_fs",
+   "version": "r1~beta6_hrev60207_3429-1",
+   "file": "userland_fs-r1~beta6_hrev60207_3429-1-x86_64.hpkg",
+   "size": 339506,
+   "sha256": "db8a8d4ceafa780eee7216484300b978bab91404866358782f82f7d273925410",
+   "equivalent": [
+    "0c2a54f5d3b11615e527a83fec446be79e48ba8507d22a1bb07541f99bdf0631",
+    "3d3b1193928a997f285df520fdbd8c9db25b263142bf25a8dfcc6d48f2d31121",
+    "9a501f4a7a014625fb6b179df6d6b4db86320511212522933dbc483e6b38125b",
+    "3ffd838cd3f0b0187c09ea4115d55dc14df90eb6d98d9bbf3740a08b6ddbb75b",
+    "e297a4f31c19f521e5a69139bc07f58d28f5ded52ee0479723d2bcbf434aefcc",
+    "4f88873723ef6ef09dba74af0c2e03689524a2ab55969e7e45b83ddca5f91140",
+    "65bd883beb63676598d4d7ebd7a912388ad5bef03d928b227bc0e22f8b0f9619",
+    "3efdd7e9474b8f8965184b8a01f9b5a0434c06bf346c1ea99e648b76b2ad5a4b",
+    "5c439a3500709fe7adb88cc4c8468cfa1c17fd46b135ac1bf1689db74f92d5a8",
+    "99659de8038fdd3041b00f909c29c9807a6bc5dc5faba360b2a89f5b845314f9",
+    "db3fa0fef1268fd09d2ad37fc5c2d07f96af7e622fc1421ebbe62dd1f49a71d6",
+    "1307465680861aef32b881fd067a8079e16b70f2ab8703fd4cda8fe637bf185a",
+    "c35b564445a64db3a5d76810a02d360f7a050a5fcaf5eb35f1ea484866546687",
+    "8d7de92c902dcb7a440f214a4b00083efbaa91fdcda98e68c628ab1ce27c0421",
+    "ca5b8d84f107f08c80fdaf5ec51337b9c6aaac854ceced44cb6121f70d2c01b0",
+    "ba279b5c130d5a2620100cb2be5f6c76f93f27c5439b3bbef46df4480b4f9fbe",
+    "e96375ad497a55508e704068616579deabd02ea624e0df041f43895f0dd68f49",
+    "83b8a9bbc9d3f1aec152bb5748d3e05dea787d7d5b6f1d65baa7094563e72235",
+    "3110c7cabcf82b0ec8274431d29a6bae2aba0cd3d5d06ca86820df5efe0b1700",
+    "221abdc6ca1fed8e2fee007a6ed14de96ffad087db057c5f41b89007b666431d"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261204-1239-hrev60207-3429-gee0fe827cb/userland_fs-r1.beta6_hrev60207_3429-1-x86_64.hpkg"
+  },
+  {
+   "name": "vectorcraft",
+   "version": "0.21.0~airos1-5",
+   "file": "vectorcraft-0.21.0~airos1-5-x86_64.hpkg",
+   "size": 78506622,
+   "sha256": "bbf207713cdb5b512fb2247996e5a8eb4f5e7a3d419e7640ba1209a59025a9ca",
+   "equivalent": [
+    "baf318f8f572b077cd9c496dc0ba6c741b6bc9295e704008828d0882bb0e47bb",
+    "51bc1cd0fb37caeb4e4aebff4505d4b2a97b7e20d0488a483c256585593921eb",
+    "f180b5f7d07ab64d037f953c9d0606227eb2c61d821a048606b357a576b7b9be",
+    "f0c0d1d7cda9d65d9c51f304230417c85cdcea49c4c080f3d074e703becba550",
+    "03e49397d351f7624b89e8c4d26b355cc44ccd5e9be7ca1eb1d751b26ab9b157",
+    "a1cce4e3ea83c0ba222473a02c34b9c48a93857b615d8875e8c82c8182a89dc9",
+    "0ab948c4734996eae229d333606e5e7436e12105079e8a3a17ec35ed9ed699de",
+    "c1569f12721db8b35be0d20b3d226f199ef2d699276e972a28afd1e89be2e928",
+    "9e2f92f30b38a74b77e73c9187b43655c18772485d4bad413f893a158ec9f19f",
+    "d9d6c3851fd14969ab8daeb5da5043703c0ddff2edb6bab712603ca8a67f824f",
+    "239dc0a9c120ad6718cac7ed88b09718c510b4a9ea9bccb8a898fd155a00f22d",
+    "1509ce850a24d682e9d197b45ae58f233cefa012481f6b60771fb094297e4122",
+    "9362fd19cdeb780b5c595e44ce7b8d504e0399ef1a94ae4e767e6fd5683dbecb",
+    "984789c74a2b9d180dceedafe53fcccf2f9210b5dc9cae76b8050881e6dbe32c",
+    "abac8df9f620ef1776473ab60d7a05cffc7b9ccc73c9ff55725eab30431776ee",
+    "309c6553d36f23809b6a0c032d64a037ec5181bd4b33c9353571c71f98255f94",
+    "fd6d999f7ccb43f55c8bab90caf2fd0d02a344e58415d2d51147b2bf90651cea",
+    "2220331858ff6a0508e9e46034799ccf3dd0b2f6e0288e80a785632bb8884c54",
+    "864085bd7107296039cc8592f9f7166cafe6346019de9a906f1531222638d23a",
+    "7270c9ecbe9164bb87f6213d1e8ffb6a892cc8574fef80f55981b1a0bae408fb",
+    "414c4080d57a1454fbd14e466aa5e31a0df46bf9bf7d2b9579275453acc1423a",
+    "3e6bf30f9dd2419c40d9873ca872afd349b33c7a134e985d1614fed58b6dffdc",
+    "b8618558f9fc5643c4bbdc0e82931afe9c8e6d4e82693492ed153e4673d18b67",
+    "e9a42c080497e7c82c0a15d21202d6e82951b93b705be9fe2b906e407f890579",
+    "cf29ad81c5ffa4a48ec98e8a01c72af0b7a12ef1f539b074e123157daf86c89c",
+    "0d3d3d2d1650c93775041b32465813fa28cdad90b124eb44319fb68925789f38",
+    "529d51fc81ea5fdb28a01d88e03499c71c067f91ad1ff9f60c3408e8d536dd2a",
+    "86557f6ce6c8c169a79be338f0c3571d8ebb1f19e5b95bd62ed8550b7f7f1d7c",
+    "af32dd89388ac0bac26b50c6398d32ea67a1b244e2b050f1594eaaafd959a611",
+    "08abb99a95f11e6c4fa76a96a50f61342a75f9d5726600377320ee0e21cc9fb6",
+    "3f5ff5af44c14e8184842db59a9796d4bac2d4b8c1e60fbaabfe679b52e251d6"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/vectorcraft-0.21.0.airos1-5-x86_64.hpkg"
+  },
+  {
+   "name": "vision",
+   "version": "0.10.6-104",
+   "file": "vision-0.10.6-104-x86_64.hpkg",
+   "size": 631184,
+   "sha256": "679d99de482f39a4a3dbb4e0add2a6983c51c05fd6aaec6cd85deca74ff759cd",
+   "equivalent": [
+    "799271158b1ec0c8ac2345e02ea3e73af8a555ef9634b11eaa60c15e5e77403a",
+    "e2bb62bba56211824dee05c43817bcbb0c19a96f8cab0c9f4f54de90495ee335",
+    "2a2a83b35bbb2d53e9be2164c7b2b930bc3b1f3d5afe993664f43e6f679290e7",
+    "56fd53539f86db37378d38c14eb0908c5f80bc331fc1db8e4bd6172360e151ea",
+    "0cb1afe9344b007d208fa91f40bcd456e752f476fb456c098d0555d2973d18fc",
+    "72239817c857235d7d6de0f5636d7f6fe0d3e3281058ecba30258ddcf9e8748c",
+    "a0df64dee827ab74b4efb2f0b7cb6365abc482fec4ccdd80174a6ddc443e1fa0",
+    "c5be9c0a354ea73c0bd43eacd0898caba002c2ee6f32156a00bcd9544e903daa",
+    "8b5486be3691a2b05c5374f190158f90990376c29559e69600962f2aea19cafc",
+    "bb8352acec62765397a0ae34685606a3e14c1be277908ff3ee56f90cca074a63",
+    "908fedc9840ee90420e6974714b52a28e6b73b22f4eb1ef113566de17c9824df",
+    "5b4ad1d6418f8f22f764558e580a6cdc096f8ca83b3c37cfb049862e1681002c",
+    "96b4bfe6e8eecdf974a1bbe70553a26716376c5a48292a67a0e18560424378d1",
+    "ec2da201862c72f289b4f2427715c47366d3303b52b0399624642f114a715aaf",
+    "40c7836f06b4d2393bfe2d384d5038b2f5f9cc34693c0fa03527a4519c6cbc44",
+    "cabe7903f25559b17ff0d4750f3d66e38f47bbacaa620a8945989e30cae4f0f6",
+    "12aedaa1dbb7e5cc61624909f0167a01e2d26124e24743c690c561823ba33116",
+    "cba92835493f77a9233c088952315ffd4d8352427a4fc668ee6af877253e9d35",
+    "35c84a48f8dda792b40208895aa0735438908d680085d9b647013731c87c14d0",
+    "6991c7d182455212508785103320053da757f9b509b5400efea42fd62efffa36",
+    "7051a3816ab88d191316a9561e35dc2b83657eb2d549a5aeda92bc0d5d3a5348",
+    "e45005e5aa685eb1bec8b899571ca6266b466cca4cc1e98acbdfc8224f630981",
+    "205799970848736f692e2f6ed0b3896ac06635694e50b9a88fbbd476df0ff83e",
+    "e77e7dd8955f607275863b5b77f6f07abfe9ce6658dade07f64216f9f0bc78b8",
+    "2fa26a9e1370bdc1ec7c8bd7c735cd3d4198bae6a884cec04bd3bed970d83829",
+    "a1d07bafd78c2cc41991b38c8b85a90ea870d789c31fd03ad5f0fdf32065b4f1",
+    "6cc27154715fbad7dc67c834cef0af14969d8bc776cf47832ed92c45384a1949",
+    "d8a0d951177246f27ff49bf11d5efe9493218803e8567e77313e55701e54a5b2",
+    "858b1e44f013473cc189db722497c76958ce621a888b7779dc913474e658a87a",
+    "dd353d7e92cca916b7a8515dfa5fbcbbcb728309298fa42a6a045cd83f149d3c",
+    "6ded2ec89c5c0b6f1d232dcf342bdbc8577e6e4776631e3a17c560684f815352",
+    "8aab3f28b350850209ca58753322358d683d7b0d325dfb61f9fac47dc220d5ba",
+    "cc50723398bd2f32a9dc5c12ca07b11897938a313e0952a1dd713982ecc68b95",
+    "929a2a6769737eb9f1cfbfe8410cde086760f54a8fd5c4f809804e1aa6b59f42",
+    "3853a3cb072be4f528770c019ce31f2584db3e0feab04d4bc0d720c21f8d85eb",
+    "5a4f4693f8f45d08d2359f7fad1d6b0b4c6378b3c71e35b1264bc15c6183724b",
+    "a751f93f426cb8293971f1ad0ea233a9cdd73368e43d31fd09c434a6238ee649",
+    "146a739ead7056272fb4e42d56919ae77ddc608242e945d1af6f61d170fa1061",
+    "6ebb0b75e95730ce1a7cd1f1aa43d6bd790647721699251154f2c9abcfa26df1",
+    "fc3e572556725c124476ec87749ed7d319debd36b69a36ccd16cf71328fe2fac",
+    "af9e7a8c189f1b8d7b0a46efa4ef20cefc55f52d3460beaf4df903ccd9aaf5d5",
+    "be0958fa6199eb4dc400425a3dd31c4b7a9a4cf5b14f921cb3596e80d69384b8",
+    "9d557ba372f5b8c8bb90ed9a490120eb6b6b990faac90296b3cff09d582f6fbd",
+    "d05f1067d4a54b2ee324307aa7843bf6dccc3b0cb34183bf65fda5876b62c07e",
+    "11a105adea39fe687781425061d4cab692e2c783eba64a1d6eb5ffa5251beffd",
+    "39dda1d4add1776ccb1cab4e85a04f773e1e082e585aa314ff31290e4c0a71d7",
+    "e6a6e13b339bb84f5b424ba9e0fd5b586ac433d45916f74e9e36f7ff941908fe",
+    "c606c08aec06311bf3894b4730b8d9cb96aef813528cd8f6bc0139040b7c15d4",
+    "640a03c88e1e17a2613fee7a110e60cc3650278cddd6e07b723fb7cc5d492cd3",
+    "16877f044213d95bca99ee7bba389eb848668b57c3495b9949bfeef68e33029e",
+    "f347b2db715ce21a7b3eb59395eb1800dd25a36d9b78171944398f64e730ab3d",
+    "09cfdc0b6a7f41e808ebad10fa7b2eccbc2164971d4c72b9c6afd931cceaca11",
+    "96f627a0da2803d350757f8e3a944617be949d3f37e0a01ea539a84d5f624456",
+    "0941590b238ed3320ab9d1348e3e370d59acfc01aef726a85473d6b8a5960602",
+    "9ff149e9914b6a73cf91e04dd9fef7459d8fc43451d436fdf94d4638e4932448",
+    "0292bc203e4a45be77d7ab935b7bd9b81ad8ccad2ee62ea7e3880a2313ab23e2",
+    "c55ca2f57aa9869d6de65cba990e051fdbc4d9ee3e0e9f4dfd53e138af3c254e",
+    "5c4107486dbda58a9d8eeab58697ce38bcffe228a0f3f6de776d7b9a59350c51",
+    "dc52687bafcc9a339dfe95a487da10f81edfa77c3d31acaae05925868110419f",
+    "4c99a41f0e7b56938a9e9018eee0d433c6b79ccffb39bd4e67a7e0c9c752b1de",
+    "bb15c94f81ac81dd5ceef93cb3917308cd314b2d7468afea779bfc67dd37e755",
+    "52d4b7accab029d01427e3daf2e63b6bf1f59e5e2e19901435d87a44c7bfb744",
+    "00f089cf930374a03f42e16441da1b8dac45dfabd14a4aac523ec1d3f9c2e696",
+    "65fee660ba7bce641a6582af042f9b6ae8bb9eb0dad0fdfc9c6fc2899a6061b8"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/vision-0.10.6-104-x86_64.hpkg"
+  },
+  {
+   "name": "vulkan_loader",
+   "version": "1.4.367-1",
+   "file": "vulkan_loader-1.4.367-1-x86_64.hpkg",
+   "size": 189595,
+   "sha256": "99cf3507de32353752a2afad5b8a4cc23319eac028c7ee39867baeb7d4233df1",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/vulkan_loader-1.4.367-1-x86_64.hpkg"
+  },
+  {
+   "name": "wayland",
+   "version": "1.21.0~git-4",
+   "file": "wayland-1.21.0~git-4-x86_64.hpkg",
+   "size": 123168,
+   "sha256": "4fc7cfa39ed25a79dcd88e5119f24c47ec122194ab1a24b6c162ecc3d298a523",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/wayland-1.21.0.git-4-x86_64.hpkg"
+  },
+  {
+   "name": "wayland_server",
+   "version": "0.1.20251004-1",
+   "file": "wayland_server-0.1.20251004-1-x86_64.hpkg",
+   "size": 76558,
+   "sha256": "d00d4410f18c140a9ea9bb7e9a544b82a07260274cffad869db65421fdf1c3c0",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/wayland_server-0.1.20251004-1-x86_64.hpkg"
+  },
+  {
+   "name": "wget",
+   "version": "1.24.5-2",
+   "file": "wget-1.24.5-2-x86_64.hpkg",
+   "size": 858797,
+   "sha256": "a123613f26a9cc3b97cfffe0d056fd8088c21580dde3b318498073235707cee7",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/wget-1.24.5-2-x86_64.hpkg"
+  },
+  {
+   "name": "which",
+   "version": "2.21-6",
+   "file": "which-2.21-6-x86_64.hpkg",
+   "size": 16480,
+   "sha256": "fb6f30da69f1affcfd5d031f7c928ff0c4457bc7d7ee336745a8248549b07636",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/which-2.21-6-x86_64.hpkg"
+  },
+  {
+   "name": "woff2",
+   "version": "1.0.2-3",
+   "file": "woff2-1.0.2-3-x86_64.hpkg",
+   "size": 56056,
+   "sha256": "0112650da6c60cdd85128572dce719391f05dc20d829f7effc2086cd5c1dbddf",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/woff2-1.0.2-3-x86_64.hpkg"
+  },
+  {
+   "name": "wordcraft",
+   "version": "0.15.0~airos1-6",
+   "file": "wordcraft-0.15.0~airos1-6-x86_64.hpkg",
+   "size": 34813877,
+   "sha256": "86756246ee28515a6cf81917f8db3a61bc49ab743b539b807808da78c05804d1",
+   "equivalent": [
+    "30c69b4b5195a1da73e11b81a8cf040634a021b8df9cb5befd02db04e9603398",
+    "2f4f47c7c2e75f738d9a372931ea0d74dfe26e8da2df80a9f6868be64486dd29",
+    "72961685932e95bcc7141e66045d8a31fd55f37ae528b408488d8038f2f0403a",
+    "98bf50524a6f53cdbb198a259767baecee768db3b9285c38bbaae23b90d6c7c4",
+    "75b3c9371d396ba4702f8740dab984a66b4e4338b489be42ffeac633ae808158",
+    "48f627c65fc58ff248eca5032b51b95285ad70c9bcd2b076d05685b2e1bc7b72",
+    "b7a9a92f5783b1b80fc1beb5b957120ac2a21c71ea956fca87ad76a5d04fc027",
+    "08b911b7f0835945913c205954b337c08b951bedfadd6ad228441fc95a12ba7f",
+    "513c40d2b26380461a043d3d9640b8eb988cd3132f223c0827eba66fe7c6d52c",
+    "f38afd0ce39925b9350dbe59e070212bc2b095dc76cfb3374ab67ea6dcb9ecbd",
+    "faea047c4165bf3866b896bc1a82bcc16b7d60d1d16354807fda58f9bf4af894",
+    "410e8374eb9fb3e5cfac3f3ec375e8c941906d5acb42b90167687a1f1cc1d18e",
+    "370c7969cef3c04f3eaf05e98f881efcbfe42cbf103331018347dacabe4e8f47",
+    "32a03cf68bce91db0a08237b0e50995f962dca9f16e17bd2b1db7da400ee42e6",
+    "71dc2a9cff4ed07900fcfec7e78e1002df24f95d5ebb604488862d58fb78fb47",
+    "636171748a3f410e665accfe68908cee3afe91dd1715fb2a32abc9c506e8f13a",
+    "e75c881ef4edf9e9381d9ff4ffb91f035bda291120da3e0c1af9f5bcd370bced",
+    "afc6cb5e3edc0bfd0b52de2df1280cf165a6e56c8d996cffda21dadbb596efb8",
+    "d20ccd1d50c46bac9e9610a9d76fa7509c14a4bd2516a39b06d7c4df0ab38923",
+    "01272a5efa06c3806a08ddecb08b8608670a05a9528b053db1f5db25d34ccf22",
+    "9eb37eb9d5d80ad57ae0efa563882bea6e8b2e4a5f6ad306131cfad971a41fde",
+    "18eb048ffc9529f25f1c4b9e2fbfeb760f3e3c0008a978e18d88075d12bac10d",
+    "2ff612ab3ecad4b143f7e2ed1c9721fa004fb4d811526e9c728fd688d81f66e6",
+    "c7e7551b752550762f9fe5f82ecd2332efac1f443a1918165e608be89b71e62b",
+    "2ad8b21a53465872b1628303b72b189f51a90c8c8b2a1b9753dbfd713f95c111",
+    "f5ae9d4388ad1c13b347c5b88b29c047e531f1c4babd732147cd3274e2a691c9",
+    "8093bb0c4c9641c5ac94a7eeba3f283ceed016d522cbb3724f1732afa0e4dc73",
+    "667fe3df4b14063a126a74658b2aae6a6ee3ffb7f2217c598f30b5a1bf266b83",
+    "8d13c75e9d5df8f08cf5fb8ef49d6fea5e6b053ae725a906b7473dc2ba9a73e5",
+    "f1142c450bda7481cef631861798a9dc64a1304aab448dbe19eab2bb7560c416",
+    "5437245274bc82930e1534759e1b95184408b87a76d8770e1534f83607cfdca8"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261203-1013-hrev60207-3334-g0f7172b2e8/wordcraft-0.15.0.airos1-6-x86_64.hpkg"
+  },
+  {
+   "name": "wpa_supplicant",
+   "version": "2.11.haiku.1-1",
+   "file": "wpa_supplicant-2.11.haiku.1-1-x86_64.hpkg",
+   "size": 975527,
+   "sha256": "82e572c6a23d35510215828d86899954703a68ef51efbe0f3796c9a0ace6d777",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/wpa_supplicant-2.11.haiku.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "x264",
+   "version": "20220222-1",
+   "file": "x264-20220222-1-x86_64.hpkg",
+   "size": 944646,
+   "sha256": "3f0ed147dadca2acbb74dc0444e4eb5ee34180f4dc3c207dd0a458857490cd68",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/x264-20220222-1-x86_64.hpkg"
+  },
+  {
+   "name": "x265",
+   "version": "3.5-6",
+   "file": "x265-3.5-6-x86_64.hpkg",
+   "size": 2467431,
+   "sha256": "b14fb2e5d1d53728a5796e10f934935d5f02185d89147465634c960801418eb3",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/x265-3.5-6-x86_64.hpkg"
+  },
+  {
+   "name": "xz_utils",
+   "version": "5.8.4-1",
+   "file": "xz_utils-5.8.4-1-x86_64.hpkg",
+   "size": 190035,
+   "sha256": "89218f740277bb8334b5baecd93b861eeab29430818d7ec25b6f22b1b5f3649a",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/xz_utils-5.8.4-1-x86_64.hpkg"
+  },
+  {
+   "name": "zip",
+   "version": "3.0-4",
+   "file": "zip-3.0-4-x86_64.hpkg",
+   "size": 334477,
+   "sha256": "8b9c3bbd20b83302db8c88609c35e2490e9a89756185bbd6b2414c22307493ed",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/zip-3.0-4-x86_64.hpkg"
+  },
+  {
+   "name": "zlib",
+   "version": "1.3.2-1",
+   "file": "zlib-1.3.2-1-x86_64.hpkg",
+   "size": 129548,
+   "sha256": "daaa0f4edf8759d4b03063da93c095708d4a687815a2bdfcad17cfd852fccd98",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/zlib-1.3.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "zstd",
+   "version": "1.5.6-2",
+   "file": "zstd-1.5.6-2-x86_64.hpkg",
+   "size": 484814,
+   "sha256": "4de7e10e7ca3a12209bf635d40a6e34809e1f02601e9789b09c1c18c32374638",
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/zstd-1.5.6-2-x86_64.hpkg"
+  },
+  {
+   "name": "autoconf",
+   "version": "2.72-1",
+   "file": "autoconf-2.72-1-x86_64.hpkg",
+   "size": 1576474,
+   "sha256": "ceea5f8a6be41a23e7c38d8c7ad99d34948dbcb582999515a1ef704c658918f7",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/autoconf-2.72-1-x86_64.hpkg"
+  },
+  {
+   "name": "automake",
+   "version": "1.18.1-1",
+   "file": "automake-1.18.1-1-x86_64.hpkg",
+   "size": 780390,
+   "sha256": "8439a621751c74960b700fea0c8fd5cee97d8bfa8b23a364fa5856b73f423395",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/automake-1.18.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "binutils",
+   "version": "2.46.1-1",
+   "file": "binutils-2.46.1-1-x86_64.hpkg",
+   "size": 12010761,
+   "sha256": "9dd1c698001858f3226be4461c099a346bfe67c324ccff2733f3976845442cd3",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/binutils-2.46.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "bison",
+   "version": "3.8.2-1",
+   "file": "bison-3.8.2-1-x86_64.hpkg",
+   "size": 626907,
+   "sha256": "523015721c1d55602ad982e4b66369f75a3e9146ad124050119194f65c641906",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/bison-3.8.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "cdrtools",
+   "version": "3.02~a09-2",
+   "file": "cdrtools-3.02~a09-2-x86_64.hpkg",
+   "size": 1705628,
+   "sha256": "db0634bad672c07338551b8424c0d3ef303f8f7b87415b92a8466700444e030e",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/cdrtools-3.02.a09-2-x86_64.hpkg"
+  },
+  {
+   "name": "flex",
+   "version": "2.6.4-4",
+   "file": "flex-2.6.4-4-x86_64.hpkg",
+   "size": 408885,
+   "sha256": "0cbba8125aa9e2b5278617b1931c1795441438437e99d06a402bd3cec4a06c10",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/flex-2.6.4-4-x86_64.hpkg"
+  },
+  {
+   "name": "gcc",
+   "version": "13.3.0_2023_08_10-6",
+   "file": "gcc-13.3.0_2023_08_10-6-x86_64.hpkg",
+   "size": 79680562,
+   "sha256": "8f485b4c3aadbdfb235e12d6a16c41708d034ec59a4345323ee8a8ab8cce39d8",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/gcc-13.3.0_2023_08_10-6-x86_64.hpkg"
+  },
+  {
+   "name": "haiku_devel",
+   "version": "r1~beta6_hrev60207_3540-1",
+   "file": "haiku_devel-r1~beta6_hrev60207_3540-1-x86_64.hpkg",
+   "size": 4467766,
+   "sha256": "c061d624c0e5f523a3f1637de094e5151fbd7139f04320020a2bdc5260ae8aa5",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261208-1138-hrev60207-3540-gb020e8a0a7/haiku_devel-r1.beta6_hrev60207_3540-1-x86_64.hpkg"
+  },
+  {
+   "name": "jam",
+   "version": "2.5_2021_10_29-2",
+   "file": "jam-2.5_2021_10_29-2-x86_64.hpkg",
+   "size": 95108,
+   "sha256": "1aec03867e36e2ebd428f7da3f4576c34ca2d0b3d213bb50f11044422f92ac06",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/jam-2.5_2021_10_29-2-x86_64.hpkg"
+  },
+  {
+   "name": "libjpeg_turbo_devel",
+   "version": "3.1.4.1-1",
+   "file": "libjpeg_turbo_devel-3.1.4.1-1-x86_64.hpkg",
+   "size": 54612,
+   "sha256": "b4af2f93e6a16720a3fe35ccabbbe7ef482f906a4c6c994505918404ba6d5355",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libjpeg_turbo_devel-3.1.4.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "libpng16_devel",
+   "version": "1.6.53-1",
+   "file": "libpng16_devel-1.6.53-1-x86_64.hpkg",
+   "size": 185176,
+   "sha256": "21a752fb7aa8e07cf1f051c01ad4c42dee03adac1b15dac250dee4adb3a5afc6",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/libpng16_devel-1.6.53-1-x86_64.hpkg"
+  },
+  {
+   "name": "m4",
+   "version": "1.4.19-1",
+   "file": "m4-1.4.19-1-x86_64.hpkg",
+   "size": 266167,
+   "sha256": "d634ba5b5be713a1141b6056c85ee4e06c219b8dc0b51074c151386fb300b07c",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/m4-1.4.19-1-x86_64.hpkg"
+  },
+  {
+   "name": "make",
+   "version": "4.4.1-1",
+   "file": "make-4.4.1-1-x86_64.hpkg",
+   "size": 321533,
+   "sha256": "3b93eda94080cdddd32c68c61529622b0525730041e7859fad9c318f2aa0686d",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/make-4.4.1-1-x86_64.hpkg"
+  },
+  {
+   "name": "makefile_engine",
+   "version": "r1~beta6_hrev60207_3235-1",
+   "file": "makefile_engine-r1~beta6_hrev60207_3235-1-any.hpkg",
+   "size": 9461,
+   "sha256": "bc0ff4bd0ad39483e05057ba977414a1c0a9fd4d564935fde7f6c38f07ee60fa",
+   "optional": true,
+   "equivalent": [
+    "b4bc016a5b6137793ee0a7c9e5d75b0dd919f54d0800dcebd380382e6444059b",
+    "c6b766d4a24084c8250b7365239fc375380c7c4c7097a080f18a22ae8b1379cf",
+    "98b91ec75948116b88173d31ca7ebf8d40f00f18283b70a7a0c8f3d964aa004c",
+    "e2a972e419acb904f8994a4a5ebf6b21dc9d4a3343cb198757f4ff83f6af5926",
+    "3f3736a44f37c6625cd936dc54f2e62c44384104388738ad4f6699d2161ecd41",
+    "23cab6abaa41ab1ee1faf184aa3dbc1f77b002b7e27f6bc5a4be71b820b71725",
+    "4cad371be660ff9652305343d5f8590a3c921b52c1de9c2f1e28b072763ff637",
+    "76f099bba910e3a9aa6825ec5467f9e24abef53a738c96b2094a98319f047d68",
+    "58550a8cb335a9c096d85cf910aeee9c206fd104157667bb4cb58aad57fe2fbc",
+    "c6d1dc6c5286268b7c1a0dbfcc2eb0e6263b801528212f6b5146c33f9e0cb257",
+    "a9f42ab7c0b076ab7d3f4d0fc742e58fe891a0ca04a36e6821df005f2e40d873",
+    "5f7532835d73673e0791201fe9070840b9de385ce63837623d174e78f5ee1b4a",
+    "c8583f1a0016a1e0d2be02476f36f761ba320090a4f498e3923f1b5475cc92d5",
+    "c917603b439edf7260391bb20a881012158c147c493358ba65d91fb2a9c3469e",
+    "89aeaa9b92699177a7bd7a66341996664be1b33ef4bb7595a0ec7407aa3a2017",
+    "6d85aa06ad54e7cd7ac83d601b21df766a3cd08abe1cdbc09f706b5ec5086e62",
+    "c1c807eb86beb9d0e9dc3b5a93432120df9964d60a4024cf10beb267352d242a",
+    "f03f9b657a91b8302c484c684efb1141cb5548e033028b0b71d29ef2fd02ff72",
+    "1e24350fdcd3d5fe41409ab3dc289c037cae6e2ea65741c19e4a1604d1be0532",
+    "55a89d7f902e7119dc650618bb9f1911834e1f69afa9a2196d530aeb74dcd779",
+    "49a5216bdaf76dbc08ddc60f44a9b5a082f55a79fedf42c78ec4cd070643ca2d",
+    "5bc1ecdc8ca4a81bed5ecf5ea39cf254a2e39be6be9ce7e7eb2746dad64d59d6",
+    "c23aad1a39831ddc2f537d2e97458007599440559a7780f11de068e238fb4862",
+    "3ee9d2383dc69013746045a0a6f49931df1382818f31d7511a38282c84c9441f",
+    "0e66552f376f4bcaa678f20eac5658257deffee66f702389166d7b129f0968cb",
+    "0fda4408966f8933b63fee0c6bb4da3ad6b9c3f6fcc759e1aa7e77d59c3f8091",
+    "0c4e89fb80dd19000b9d7b9999d011e5b0c5331829d890bc4445dcbc7d8dda74",
+    "92463ffc8c5e7cd4bf6f69e3b161212364f4d445d73966ffefcc614c0d9ae910",
+    "dd780b4810d3f105bb3a5310211636485c48646ec03242d5be74ea0229e9808d",
+    "96c648e7e700ffc87cbec18f1ede6024eeec41ce8113908dd7d78969d23768f6",
+    "1d99144139e1ba92a2d71044b8b8f7b9dd8b81a126e25cae1f7b4fa934631ff1",
+    "be9fc4f768c926c7157dc26b041be20dccc123f613fa482658b79c038c075920",
+    "783203bfcde745da5fa2e520dcc6611662b42b2812219109794fb58f7a3a4b66",
+    "e9a76e85c19dc6cd060fc116057b89d60f0ec8b3842154e1e399fceb1e3fea7b",
+    "a7180557a3e6cddf2c6f864cafebe0270af56960e57b4b2d69efeeb5e7f4f5ab",
+    "aa2ab4de869f301c6ec9fa76e2cfb1b2d1ff8074c343dc6d72733433fe34d496",
+    "bc6e0d00631a23a87acc88c6e438690b5a126aeb773f877945c881be258418f6",
+    "aba54ffda9162088d1dc28e214a2451440a540aa6234730ada109ecddd2234ba",
+    "ccf5ad2976f8af9cd17f26e63c3c88e8ea72c82cae6bd5143cfda4290571fde1",
+    "62f62df2a08957aa4ce9099be647bba48cab219317cfe4649d7619004d6b31cc",
+    "a0d9f025b5104a648472b742bf05e9d86821b17577bc46bc42f2bb75093b0663",
+    "3331cc6700c079c0c3cae60524fb195528f79be63f769e01a43ce23e7c2d8e05",
+    "664009ba63706769c4f12c18bd54ab6ef916f0e5130ab523884b802f4dad38b3",
+    "bc6dbb9177c8fd2af44fcc737e30371be2629a59f9ee21d7a3361842d6dc134c",
+    "3655e33cb9e86e2030126e2b6614a91d4cfa48e428f2482e81b27a602345cb0d",
+    "372048b4c12d9653e46a22eeef93dc686980f006162b0c8210032ca2112c27ef",
+    "f4ce2203a96ef05749c16fb1a05bed6a4f9f103ca78dad407df3090cb95ad73c",
+    "9d78679d97642b556a9624cfd6fe183afa8c4d1c5696269d2f59cec7554cb7e3",
+    "b170df7885622cec767eb7eb643568737ecae143cf9ee803fe25a994002fc416",
+    "437cb2bada37499c81993d3255f06d4bb4ce788bcf1bf1f1bb3209d9be05ba6f",
+    "b4ac3b293156dc0a2380778bcee84500dedcb279cc2787a3efff409ce455dec7",
+    "738bf612e2ea3cb6b174b71012885aafda1f91735f74d09fe08b0ed7105cfdd0",
+    "0a5cad453a6032e70169513163582a1694663be713da394297f40bbba7f52816",
+    "495d929e024317311878fe2f333909f3cfb0f803f6a8116aae6381520653608d",
+    "babe36f2177bae8ee075bf4ccf029fd6993b5344ec8b1de0a3d7c28fe6903c58",
+    "147e8b9a4512ff1b8486c7bccff5d4158d862ff8fb2e56fad242e239a5d65330",
+    "27a1267ee9efc86f1d441cc779fd0b1f9229fa37d00d520681d3f844fbcb30f3",
+    "71bb90baf378267ec99fdbfd5a606760853ac92e5c5c21e1f0438349f1360a71",
+    "5cc5a3ce7c90e7554680190c5b5186ac9449f4aef6b6c3d601d80c8d85037f96",
+    "7634b0226cfeae7f81c87b25181ce2de6e192f6e7b55cb977774fc428106b383",
+    "4fbd4240860763bca4b19a0ccc50f38b1726601ea49e8a8d66ecc886f89ed42c",
+    "c8424ac47f9787174353ab81d0eea69fc8eb43f0f12f4b9c9b1276a8243d6650",
+    "8a843fd0f81f5ab845fcc1b581da2b55eb7274e6af194f7c94c11881fff12427",
+    "1f10bc3638b3325f8ac8a1727dee0945501166ee36e4e1149fab84bc9d6085f4"
+   ],
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/makefile_engine-r1.beta6_hrev60207_3235-1-any.hpkg"
+  },
+  {
+   "name": "mkdepend",
+   "version": "1.7-5",
+   "file": "mkdepend-1.7-5-x86_64.hpkg",
+   "size": 29286,
+   "sha256": "e2f534da2d9c461a6a216122bdfd0aac7f255e5239c0af67276b869018ba29c2",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mkdepend-1.7-5-x86_64.hpkg"
+  },
+  {
+   "name": "mpc",
+   "version": "1.2.1-2",
+   "file": "mpc-1.2.1-2-x86_64.hpkg",
+   "size": 76589,
+   "sha256": "1a442784d69ccee341784e7bd5550c98e729b98e4ff5099fafa458b109e4a799",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mpc-1.2.1-2-x86_64.hpkg"
+  },
+  {
+   "name": "mpfr",
+   "version": "4.2.0-3",
+   "file": "mpfr-4.2.0-3-x86_64.hpkg",
+   "size": 391187,
+   "sha256": "6b2099b7901d647c802e56d921ce97628a004ef9ec0c381e1711d223f04c1bf5",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/mpfr-4.2.0-3-x86_64.hpkg"
+  },
+  {
+   "name": "nasm",
+   "version": "2.16.03-1",
+   "file": "nasm-2.16.03-1-x86_64.hpkg",
+   "size": 518551,
+   "sha256": "9aa38f5404ef971c71e190cd07fca83af5d2507aa64992d5ed29367d89959e36",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/nasm-2.16.03-1-x86_64.hpkg"
+  },
+  {
+   "name": "openssl3_devel",
+   "version": "3.5.7-1",
+   "file": "openssl3_devel-3.5.7-1-x86_64.hpkg",
+   "size": 2144056,
+   "sha256": "38f96f26a124ab07eaf04b85e66b075f3c589d922419080825f1952be2a49d67",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/openssl3_devel-3.5.7-1-x86_64.hpkg"
+  },
+  {
+   "name": "patch",
+   "version": "2.7.6-2",
+   "file": "patch-2.7.6-2-x86_64.hpkg",
+   "size": 337714,
+   "sha256": "d2358315dd0eeaf1de6caf9c3f4522fca9d056522a9b63ffa57b4f31a21472c0",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/patch-2.7.6-2-x86_64.hpkg"
+  },
+  {
+   "name": "pkgconfig",
+   "version": "0.29.2-4",
+   "file": "pkgconfig-0.29.2-4-x86_64.hpkg",
+   "size": 272441,
+   "sha256": "c56197a86c0aef87b14daee10e2d3f1161533c402d30d6f5f7999b6758c768b8",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/pkgconfig-0.29.2-4-x86_64.hpkg"
+  },
+  {
+   "name": "texinfo",
+   "version": "7.2-1",
+   "file": "texinfo-7.2-1-x86_64.hpkg",
+   "size": 3717829,
+   "sha256": "60a2f26238779393d47a5e832126b109a3aa70db4ce999ce607c3607b0738ce8",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/texinfo-7.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "zlib_devel",
+   "version": "1.3.2-1",
+   "file": "zlib_devel-1.3.2-1-x86_64.hpkg",
+   "size": 34850,
+   "sha256": "813a8bd1f934bee607936f0028d67f14c8c939da6447a351430c67ea66df7901",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/zlib_devel-1.3.2-1-x86_64.hpkg"
+  },
+  {
+   "name": "zstd_devel",
+   "version": "1.5.6-2",
+   "file": "zstd_devel-1.5.6-2-x86_64.hpkg",
+   "size": 86637,
+   "sha256": "989736be20f90bf3ed25b5150e8a074d6e60005040e476a51183a5914e6f40e2",
+   "optional": true,
+   "url": "https://github.com/airos-works/haiku/releases/download/update-x86_64-20261202-1703-hrev60207-3235-g00eec1bf66/zstd_devel-1.5.6-2-x86_64.hpkg"
+  }
+ ],
+ "payload": {
+  "links": [
+   {
+    "path": "add-ons/accelerants/nvidia_rm.accelerant",
+    "type": "file"
+   },
+   {
+    "path": "add-ons/kernel/drivers/bin/nvidia_rm",
+    "type": "file"
+   },
+   {
+    "path": "add-ons/kernel/drivers/bin/nvidia_rm_modeset",
+    "type": "file"
+   },
+   {
+    "path": "add-ons/kernel/drivers/dev/graphics/nvidia_rm",
+    "type": "symlink",
+    "target": "../../bin/nvidia_rm"
+   },
+   {
+    "path": "add-ons/kernel/drivers/dev/nvidia_rm_modeset",
+    "type": "symlink",
+    "target": "../bin/nvidia_rm_modeset"
+   },
+   {
+    "path": "add-ons/media/encoders/nvenc",
+    "type": "file"
+   },
+   {
+    "path": "add-ons/media/plugins/nvdec",
+    "type": "file"
+   },
+   {
+    "path": "add-ons/opengl-zink/Zink",
+    "type": "file"
+   },
+   {
+    "path": "add-ons/vulkan/icd.d/nouveau_icd.x86_64.json",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/add-ons/media/plugins/amduvd",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/add-ons/opengl/egl_vendor.d/50_mesa.json",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/add-ons/vulkan/icd.d/intel_icd.x86_64.json",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/add-ons/vulkan/icd.d/nouveau_drm_icd.x86_64.json",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/add-ons/vulkan/icd.d/radeon_icd.x86_64.json",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/data/libdrm/amdgpu.ids",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/dri/i965_drv_video.so",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/dri/iHD_drv_video.so",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/dri/libgallium_drv_video.so",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/dri/nouveau_drv_video.so",
+    "type": "symlink",
+    "target": "libgallium_drv_video.so"
+   },
+   {
+    "path": "amdgpu/lib/dri/radeonsi_drv_video.so",
+    "type": "symlink",
+    "target": "libgallium_drv_video.so"
+   },
+   {
+    "path": "amdgpu/lib/libEGL.so",
+    "type": "symlink",
+    "target": "libEGL.so.1"
+   },
+   {
+    "path": "amdgpu/lib/libEGL.so.1",
+    "type": "symlink",
+    "target": "libEGL.so.1.1.0"
+   },
+   {
+    "path": "amdgpu/lib/libEGL.so.1.1.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libEGL_mesa.so",
+    "type": "symlink",
+    "target": "libEGL_mesa.so.0"
+   },
+   {
+    "path": "amdgpu/lib/libEGL_mesa.so.0",
+    "type": "symlink",
+    "target": "libEGL_mesa.so.0.0.0"
+   },
+   {
+    "path": "amdgpu/lib/libEGL_mesa.so.0.0.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libGL.so",
+    "type": "symlink",
+    "target": "libGL.so.1"
+   },
+   {
+    "path": "amdgpu/lib/libGL.so.1",
+    "type": "symlink",
+    "target": "libGL.so.1.0.0"
+   },
+   {
+    "path": "amdgpu/lib/libGL.so.1.0.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libGLESv2.so",
+    "type": "symlink",
+    "target": "libGLESv2.so.2"
+   },
+   {
+    "path": "amdgpu/lib/libGLESv2.so.2",
+    "type": "symlink",
+    "target": "libGLESv2.so.2.1.0"
+   },
+   {
+    "path": "amdgpu/lib/libGLESv2.so.2.1.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libGLdispatch.so",
+    "type": "symlink",
+    "target": "libGLdispatch.so.0"
+   },
+   {
+    "path": "amdgpu/lib/libGLdispatch.so.0",
+    "type": "symlink",
+    "target": "libGLdispatch.so.0.0.0"
+   },
+   {
+    "path": "amdgpu/lib/libGLdispatch.so.0.0.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libOpenGL.so",
+    "type": "symlink",
+    "target": "libOpenGL.so.0"
+   },
+   {
+    "path": "amdgpu/lib/libOpenGL.so.0",
+    "type": "symlink",
+    "target": "libOpenGL.so.0.0.0"
+   },
+   {
+    "path": "amdgpu/lib/libOpenGL.so.0.0.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libdrm.so",
+    "type": "symlink",
+    "target": "libdrm.so.2"
+   },
+   {
+    "path": "amdgpu/lib/libdrm.so.2",
+    "type": "symlink",
+    "target": "libdrm.so.2.134.0"
+   },
+   {
+    "path": "amdgpu/lib/libdrm.so.2.134.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_amdgpu.so",
+    "type": "symlink",
+    "target": "libdrm_amdgpu.so.1"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_amdgpu.so.1",
+    "type": "symlink",
+    "target": "libdrm_amdgpu.so.1.134.0"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_amdgpu.so.1.134.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_intel.so",
+    "type": "symlink",
+    "target": "libdrm_intel.so.1"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_intel.so.1",
+    "type": "symlink",
+    "target": "libdrm_intel.so.1.134.0"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_intel.so.1.134.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_nouveau.so",
+    "type": "symlink",
+    "target": "libdrm_nouveau.so.2"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_nouveau.so.2",
+    "type": "symlink",
+    "target": "libdrm_nouveau.so.2.134.0"
+   },
+   {
+    "path": "amdgpu/lib/libdrm_nouveau.so.2.134.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libigdgmm.so",
+    "type": "symlink",
+    "target": "libigdgmm.so.12"
+   },
+   {
+    "path": "amdgpu/lib/libigdgmm.so.12",
+    "type": "symlink",
+    "target": "libigdgmm.so.12.10.0"
+   },
+   {
+    "path": "amdgpu/lib/libigdgmm.so.12.10.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libva-drm.so",
+    "type": "symlink",
+    "target": "libva-drm.so.2"
+   },
+   {
+    "path": "amdgpu/lib/libva-drm.so.2",
+    "type": "symlink",
+    "target": "libva-drm.so.2.2400.0"
+   },
+   {
+    "path": "amdgpu/lib/libva-drm.so.2.2400.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libva.so",
+    "type": "symlink",
+    "target": "libva.so.2"
+   },
+   {
+    "path": "amdgpu/lib/libva.so.2",
+    "type": "symlink",
+    "target": "libva.so.2.2400.0"
+   },
+   {
+    "path": "amdgpu/lib/libva.so.2.2400.0",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libvulkan_intel.so",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libvulkan_nouveau_drm.so",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/libvulkan_radeon.so",
+    "type": "file"
+   },
+   {
+    "path": "amdgpu/lib/wayland-server-inproc.so",
+    "type": "file"
+   },
+   {
+    "path": "data/airos-boot/gpu-user-land",
+    "type": "file"
+   },
+   {
+    "path": "data/user_launch/airos-gpu-user-land",
+    "type": "file"
+   },
+   {
+    "path": "lib/libvpx.so.12",
+    "type": "file"
+   },
+   {
+    "path": "lib/libvulkan_nouveau.so",
+    "type": "file"
+   },
+   {
+    "path": "lib/wayland-server-inproc.so",
+    "type": "file"
+   }
+  ]
+ },
+ "changes": {
+  "previous": "20261208-0442-hrev60207-3539-gcbb3a28489",
+  "haiku": [
+   {
+    "commit": "b020e8a0a7",
+    "date": "2026-12-08T21:22:55+11:00",
+    "subject": "app_server: a direct window behind its sheet no longer flickers"
+   }
+  ],
+  "haiku_more": 0,
+  "packages": [
+   {
+    "name": "haiku",
+    "from": "r1~beta6_hrev60207_3539-1",
+    "to": "r1~beta6_hrev60207_3540-1"
+   },
+   {
+    "name": "haiku_devel",
+    "from": "r1~beta6_hrev60207_3539-1",
+    "to": "r1~beta6_hrev60207_3540-1"
+   },
+   {
+    "name": "haiku_loader",
+    "from": "r1~beta6_hrev60207_3539-1",
+    "to": "r1~beta6_hrev60207_3540-1"
+   },
+   {
+    "name": "summit",
+    "from": "0.1.0~git20261207.1632-1",
+    "to": "0.1.0~git20261208.0750-1"
+   },
+   {
+    "name": "summit_webkit",
+    "from": "1.10.1~git20261207.1632-1",
+    "to": "1.10.1~git20261208.0750-1"
+   },
+   {
+    "name": "summit_webkitlegacy",
+    "from": "1.10.1~git20261207.1632-1",
+    "to": "1.10.1~git20261208.0750-1"
+   }
+  ],
+  "apps": []
+ },
+ "image_manifest": {
+  "office": {
+   "applications": {
+    "clipper": {
+     "repository": "https://github.com/airos-works/clipper.git",
+     "commit": "56f3b9d57f0ce9c3f64bb70c1e55a259af0a392e",
+     "binary": "Clipper"
+    },
+    "msga": {
+     "repository": "https://github.com/airos-works/msga.git",
+     "commit": "aa26df3dafadcf2b6001af6e8c9dee3edd0f087f",
+     "branch": "airos",
+     "binary": "MSGA"
+    },
+    "wordcraft": {
+     "repository": "https://github.com/airos-works/wordcraft.git",
+     "commit": "e056914e0fb2e9577f0fc4943b4f90216b9aa36a",
+     "binary": "WordCraft"
+    },
+    "gridcraft": {
+     "repository": "https://github.com/airos-works/gridcraft.git",
+     "commit": "3f3c9a19e18b71a460a2c50b1b3094a55f7c3a2a",
+     "binary": "GridCraft"
+    },
+    "deckcraft": {
+     "repository": "https://github.com/airos-works/deckcraft.git",
+     "commit": "9cdbe27a18d3d2401eba2efda16f496b242216ce",
+     "binary": "DeckCraft"
+    },
+    "pdfcraft": {
+     "repository": "https://github.com/airos-works/pdfcraft.git",
+     "commit": "962749bb571fa4331c16f4db54cd2cec830f5212",
+     "binary": "PdfCraft"
+    }
+   },
+   "sdk": "b020e8a0a7ea84afbbccf6f640b1f27c56548399",
+   "recipe_sha256": "cb1019c4ea97797ebb6dc7e825c0a81c3190bd53d90c19da115843b29e63f5c9",
+   "rust": "nightly-2026-09-15"
+  },
+  "media": {
+   "applications": {
+    "photocraft": {
+     "repository": "https://github.com/airos-works/photocraft.git",
+     "commit": "861308f19f32639aa194dcfff92452827fa31eb8",
+     "binary": "PhotoCraft"
+    },
+    "lightcraft": {
+     "repository": "https://github.com/airos-works/lightcraft.git",
+     "commit": "dc9a90c65c0d53c7b1a2998761512da45843d7ba",
+     "binary": "LightCraft"
+    },
+    "vectorcraft": {
+     "repository": "https://github.com/airos-works/vectorcraft.git",
+     "commit": "43a15a397d13781e3abaaf3d46fc78bff70fd386",
+     "binary": "VectorCraft"
+    },
+    "effectcraft": {
+     "repository": "https://github.com/airos-works/effectcraft.git",
+     "commit": "a289517d4d07931dfaa95befe5562f2af91358a3",
+     "binary": "EffectCraft"
+    },
+    "filmcraft": {
+     "repository": "https://github.com/airos-works/filmcraft.git",
+     "commit": "5a5de55c070c18348fdb514958e3b7d5a90f0d87",
+     "binary": "FilmCraft"
+    },
+    "craft-fonts": {
+     "repository": "https://github.com/storytold/craft-fonts.git",
+     "commit": "b076417b5880bd4154bd22f00695b1d28c6bea83"
+    }
+   },
+   "sdk": "b020e8a0a7ea84afbbccf6f640b1f27c56548399",
+   "recipe_sha256": "9a89ea72733bab2cda2f078ecedfd2a38d1119e471d83a105e522cd3ec16cd8a",
+   "rust": "nightly-2026-09-15"
+  },
+  "developer": {
+   "applications": {
+    "figcraft": {
+     "repository": "https://github.com/airos-works/figcraft.git",
+     "commit": "4b81bed0289c5d7863938751941856e221db4323",
+     "branch": "airos",
+     "binary": "FigCraft"
+    },
+    "craft-fonts": {
+     "repository": "https://github.com/storytold/craft-fonts.git",
+     "commit": "37827adc41fd165f9a9234ac40f94dbad353aa69"
+    }
+   },
+   "sdk": "b020e8a0a7ea84afbbccf6f640b1f27c56548399",
+   "recipe_sha256": "c19eea103a18228670d51706421c50e86effac10434484daf26ac2cb3d4d61fc",
+   "rust": "nightly-2026-09-15"
+  },
+  "bridge": {
+   "applications": {
+    "proton_bridge": {
+     "repository": "https://github.com/airos-works/proton-bridge.git",
+     "branch": "master",
+     "commit": "a53bc5e9cb761ea4913e6101d25e8d7d3248e44a",
+     "source_directory": "proton-bridge",
+     "binary": "ProtonMailBridge/launcher",
+     "menu_folder": "Applications",
+     "menu_name": "Proton Mail Bridge"
+    }
+   },
+   "sdk": "b020e8a0a7ea84afbbccf6f640b1f27c56548399",
+   "recipe_sha256": "83530f041b71addc30eb9533a0b39836ef92374a7ec383d28a96c02de6ce92ad",
+   "rust": "nightly-2026-09-15"
+  },
+  "mail": {
+   "applications": {
+    "airos_mail": {
+     "repository": "https://github.com/airos-works/mail.git",
+     "branch": "main",
+     "commit": "305a55afa396d06f9a90341275acd9b429d42fc1",
+     "source_directory": "mail",
+     "binary": "Mail",
+     "menu_folder": "Applications",
+     "menu_name": "Mail"
+    },
+    "proton-bridge": {
+     "repository": "https://github.com/airos-works/proton-bridge.git",
+     "branch": "master",
+     "commit": "a908e1d1b42f1742d0ba42c0de09f17513ae6f3a",
+     "source_directory": "proton-bridge"
+    }
+   },
+   "sdk": "b020e8a0a7ea84afbbccf6f640b1f27c56548399",
+   "recipe_sha256": "0754e83dc2cf6c18435005843b46b9986c4f65afa22b193925d560f62745a344",
+   "rust": "nightly-2026-09-15"
+  },
+  "recipe": {
+   "repository": "https://github.com/airos-works/airos-ci",
+   "commit": "ed85fa4e821ea6bb1543cd544304d54e0c05ea71",
+   "modified": false,
+   "forks_lock_sha256": "3013514e15fa763b01f06efd3c23853b7448d7f7f508b5e2da2e63df789cd10d"
+  },
+  "inputs": {
+   "amdgpu": {
+    "haiku": "hrev60207-3540-gb020e8a0a7",
+    "linux-drm": "84948404d31aef6a39af499802d3506a0818ce39",
+    "airos-firmware": "a71e0bc112cfbea49e5636a234228f45f4ce7659",
+    "linux-firmware": "amdnpu 20261109",
+    "libdrm": "9f0c5d5f31e45fe6e41f219dee4e6b399b8877f6",
+    "libva": "3aeda1a437561e07341db560b9de27b5e59958b0",
+    "libglvnd": "1f94edd524688c29daf17dafea5eb6699f680812",
+    "mesa": "552695b46c0f983b387ef8f588a41c04b7107955",
+    "intel-vaapi-driver": "417ef6e56f61856480068b31e1106e0e8d564ab1",
+    "gmmlib": "a97ad92b1bd1027283c09b867909768092740dc5",
+    "media-driver": "02d2ba8ca5f54b06b95f5c4781ef8af7be02f6df",
+    "ffmpeg": "28eb846d5b41a4397e22a07d2e0f73941b1c6a20",
+    "wayland-server": "9fbfb8c09b25956cf35ad89b3fd0788c7c8b2f42",
+    "llvm": "21.1.8",
+    "rust": "rustc 1.100.0-nightly (574ff7d98 2026-09-14)"
+   },
+   "nvidia": {
+    "haiku": "hrev60207-3540-gb020e8a0a7",
+    "open-gpu-kernel-modules": "2badeb8166550238ff2f3f57de61adb89a14642c",
+    "mesa-nvk": "7a66ce63f65329c99cb4822f60794282b6f1c4d8",
+    "nvidia": "NVIDIA-Linux-x86_64-570.86.16"
+   },
+   "nvk": {
+    "mesa-nvk": "7a66ce63f65329c99cb4822f60794282b6f1c4d8",
+    "open-gpu-kernel-modules": "2badeb8166550238ff2f3f57de61adb89a14642c",
+    "haiku": "hrev60207-3540-gb020e8a0a7",
+    "rust": "rustc 1.100.0-nightly (574ff7d98 2026-09-14)"
+   },
+   "zink": {
+    "mesa-hgl": "2e046a91f8fccc8cf18f43d43171451febc5b395",
+    "haiku": "hrev60207-3540-gb020e8a0a7"
+   }
+  }
+ }
+}
