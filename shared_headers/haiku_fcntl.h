@@ -53,6 +53,7 @@
                                             /* possible */
 #define HAIKU_O_NOCACHE       O_DIRECT
 #define HAIKU_O_DIRECTORY     0x00200000    /* fail if not a directory */
+#define HAIKU_O_CLOFORK       0x00400000    /* close on fork (Linux has none: ignored) */
 
 /* flags for the *at() functions */
 #define HAIKU_AT_FDCWD        (-1)          /* CWD FD for the *at() functions */

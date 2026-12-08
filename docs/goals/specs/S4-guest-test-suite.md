@@ -21,6 +21,15 @@ a guest, run in CI on every push.
 - The guest CI job runs it after the `bash` test; with the Rust server (R2g)
   it runs against both servers.
 
+## Struct layout check
+
+S1's arity check only sees argument counts. The G1 crash was a struct
+whose fields the system reordered (`thread_creation_attributes`). Add a
+check that compiles HyClone's `shared_headers` structs and the system
+tree's (`headers/private/system`, `headers/os`) side by side and compares
+`sizeof` and every field's `offsetof`, for every struct both define; run it
+in the guest build like `syscall_arity`.
+
 ## Tests
 
 The suite is the test. First cases: the `getresuid` family, `dup3`

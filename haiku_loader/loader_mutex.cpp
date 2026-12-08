@@ -76,8 +76,10 @@ int loader_mutex_unblock(int32_t *mutex, uint32 flags)
     return B_OK;
 }
 
-int loader_mutex_switch_lock(int32_t *fromMutex, int32_t *toMutex,
-    const char *name, uint32_t flags, int64_t timeout)
+// The system's argument order: the first mutex is unblocked with its own
+// flags, the second locked with its own.
+int loader_mutex_switch_lock(int32_t *fromMutex, uint32_t fromFlags, int32_t *toMutex,
+    const char *name, uint32_t toFlags, int64_t timeout)
 {
     if (fromMutex == NULL || ((intptr_t)fromMutex) % 4 != 0)
     {
@@ -94,9 +96,9 @@ int loader_mutex_switch_lock(int32_t *fromMutex, int32_t *toMutex,
     // unlock the first mutex and lock the second one
     {
         auto lock = std::unique_lock<std::mutex>(sMutexTableLock);
-        loader_mutex_unblock_locked(fromMutex, flags);
+        loader_mutex_unblock_locked(fromMutex, fromFlags);
 
-        error = loader_mutex_lock_locked(toMutex, name, flags, timeout, lock);
+        error = loader_mutex_lock_locked(toMutex, name, toFlags, timeout, lock);
     }
 
     return error;

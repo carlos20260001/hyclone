@@ -710,9 +710,17 @@ int _moni_normalize_path(const char* userPath, bool traverseLink, char* buffer)
     return B_OK;
 }
 
-int _moni_create_pipe(int *fds)
+// pipe() and pipe2(): flags may hold O_NONBLOCK, O_CLOEXEC and O_CLOFORK.
+int _moni_create_pipe(int *fds, int flags)
 {
-    long result = LINUX_SYSCALL2(__NR_pipe2, fds, 0);
+    if ((flags & ~(HAIKU_O_NONBLOCK | HAIKU_O_CLOEXEC | HAIKU_O_CLOFORK)) != 0)
+    {
+        return B_BAD_VALUE;
+    }
+
+    int linuxFlags = ((flags & HAIKU_O_NONBLOCK) ? O_NONBLOCK : 0)
+        | ((flags & HAIKU_O_CLOEXEC) ? O_CLOEXEC : 0);
+    long result = LINUX_SYSCALL2(__NR_pipe2, fds, linuxFlags);
 
     if (result < 0)
     {
@@ -917,14 +925,30 @@ int _moni_dup(int fd)
     return result;
 }
 
-int _moni_dup2(int ofd, int nfd)
+// dup2() and dup3(): the system passes (ofd, nfd, flags), where flags may hold
+// O_CLOEXEC and O_CLOFORK (docs/goals/specs/S2-abi-mismatches.md).
+int _moni_dup2(int ofd, int nfd, int flags)
 {
     if (GET_HOSTCALLS()->is_protected_fd(nfd))
     {
         return HAIKU_POSIX_EBADF;
     }
 
-    int result = LINUX_SYSCALL3(__NR_dup3, ofd, nfd, 0);
+    if ((flags & ~(HAIKU_O_CLOEXEC | HAIKU_O_CLOFORK)) != 0)
+    {
+        return B_BAD_VALUE;
+    }
+
+    if (ofd == nfd)
+    {
+        // Linux's dup3 refuses equal descriptors; dup2(fd, fd) returns fd if
+        // it is open.
+        long valid = LINUX_SYSCALL2(__NR_fcntl, ofd, F_GETFD);
+        return valid < 0 ? LinuxToB(-valid) : nfd;
+    }
+
+    int linuxFlags = (flags & HAIKU_O_CLOEXEC) ? O_CLOEXEC : 0;
+    int result = LINUX_SYSCALL3(__NR_dup3, ofd, nfd, linuxFlags);
 
     if (result < 0)
     {
@@ -1188,9 +1212,10 @@ status_t _moni_read_fs_info(haiku_dev_t device, struct haiku_fs_info *info)
     return GET_SERVERCALLS()->read_fs_info(device, info);
 }
 
-status_t _moni_fsync(int fd)
+// fsync() and fdatasync().
+status_t _moni_fsync(int fd, bool dataOnly)
 {
-    int status = LINUX_SYSCALL1(__NR_fsync, fd);
+    int status = LINUX_SYSCALL1(dataOnly ? __NR_fdatasync : __NR_fsync, fd);
     if (status < 0)
     {
         return LinuxToB(-status);

@@ -79,9 +79,16 @@ status_t _moni_wait_for_thread_etc(thread_id thread, uint32 flags, bigtime_t tim
     return 0;
 }
 
-void _moni_find_thread()
+// find_thread(NULL) is the calling thread (thread ids are Linux thread ids).
+// Looking a thread up by name needs the server, which has no such call yet
+// (docs/goals/specs/S3-new-syscalls.md).
+thread_id _moni_find_thread(const char* name)
 {
-    panic("_kern_find_thread not implemented");
+    if (name == NULL)
+    {
+        return LINUX_SYSCALL0(__NR_gettid);
+    }
+    return B_NAME_NOT_FOUND;
 }
 
 status_t _moni_get_thread_info(thread_id id, haiku_thread_info* info)
@@ -117,10 +124,13 @@ status_t _moni_mutex_unblock(int32* mutex, uint32 flags)
     return GET_HOSTCALLS()->mutex_unblock(mutex, flags);
 }
 
-status_t _moni_mutex_switch_lock(int32* fromMutex, int32* toMutex,
-    const char* name, uint32 flags, bigtime_t timeout)
+// The system passes (fromMutex, fromFlags, toMutex, name, toFlags, timeout).
+// This used to take five arguments and so read fromFlags as the toMutex
+// pointer (docs/goals/specs/S2-abi-mismatches.md).
+status_t _moni_mutex_switch_lock(int32* fromMutex, uint32 fromFlags,
+    int32* toMutex, const char* name, uint32 toFlags, bigtime_t timeout)
 {
-    return GET_HOSTCALLS()->mutex_switch_lock(fromMutex, toMutex, name, flags, timeout);
+    return GET_HOSTCALLS()->mutex_switch_lock(fromMutex, fromFlags, toMutex, name, toFlags, timeout);
 }
 
 sem_id _moni_create_sem(int count, const char *name)

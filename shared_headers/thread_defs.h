@@ -37,17 +37,22 @@ enum
 // create the thread with signals deferred, i.e. with
 // user_thread::defer_signals set to 1
 
+// The layout of the system this fork builds against (tools/airos-objects/
+// pins.env). Upstream moved priority below pthread in 29fcc40483
+// (2026-05-11, "Move thread_creation_attributes.priority lower to avoid
+// padding"); with the old order every spawned thread got a garbage stack and
+// crashed in pthread_create (docs/goals/specs/G1-system-servers.md).
 struct thread_creation_attributes
 {
     int32           (*entry)(void *, void *);
     const char      *name;
-    int32           priority;
     void            *args1;
     void            *args2;
     void            *stack_address;
     size_t          stack_size;
     size_t          guard_size;
     haiku_pthread_t pthread;
+    int32           priority;
     uint32          flags;
 };
 

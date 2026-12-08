@@ -1,6 +1,6 @@
 # S2: fix the argument mismatches
 
-- **Status:** not started.
+- **Status:** code done (2026-12-08); the behaviour tests wait for S4.
 - **Needs:** S1 (the arity check finds them).
 
 ## Goal
@@ -57,3 +57,26 @@ fix.
 ## Done when
 
 The arity exceptions list is empty and the S4 cases pass.
+
+## Result (2026-12-08)
+
+- All eight fixed; `arity-exceptions.txt` is empty and the check passes.
+- `mutex_switch_lock` takes the system's six arguments; the loader's
+  hostcall unblocks with `fromFlags` and locks with `toFlags`.
+- `dup2` takes `flags` (`O_CLOEXEC`; `O_CLOFORK` accepted, ignored: Linux
+  has no close-on-fork), and `dup2(fd, fd)` returns `fd` again: before, it
+  called Linux `dup3`, which refuses equal descriptors.
+- `accept` uses `accept4` with the guest's `SOCK_NONBLOCK`/`SOCK_CLOEXEC`
+  (`0x40000`/`0x80000`); `create_pipe` uses `pipe2` with `O_NONBLOCK`/
+  `O_CLOEXEC`; unknown flags are `B_BAD_VALUE`, as the system's kernel does.
+- `fsync(fd, dataOnly)` calls `fdatasync` when asked.
+- `get_team_info`/`get_next_team_info` accept any size up to the full
+  struct and copy only that much, as the system's kernel does.
+- `find_thread(NULL)` returns the caller's thread; a name gives
+  `B_NAME_NOT_FOUND` until the server can look threads up by name (S3).
+- Checked: the guest build, every ctest suite, `bash` with pipes. **Not
+  checked:** the flag behaviours themselves (`dup3` then `exec`, `accept4`
+  non-blocking, `pipe2` flags, `fdatasync`): they need S4's guest programs.
+- The `mutex_switch_lock` fix did not by itself let the system servers
+  start: their crash was a different drift (G1).
+

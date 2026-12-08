@@ -142,9 +142,18 @@ status_t _moni_listen(int socket, int backlog)
     return B_OK;
 }
 
+// accept() and accept4(): flags may hold SOCK_NONBLOCK, SOCK_CLOEXEC and
+// SOCK_CLOFORK.
 int _moni_accept(int socket, struct haiku_sockaddr *address,
-    haiku_socklen_t *_addressLength)
+    haiku_socklen_t *_addressLength, int flags)
 {
+    if ((flags & ~(HAIKU_SOCK_NONBLOCK | HAIKU_SOCK_CLOEXEC | HAIKU_SOCK_CLOFORK)) != 0)
+    {
+        return B_BAD_VALUE;
+    }
+    int linuxFlags = ((flags & HAIKU_SOCK_NONBLOCK) ? SOCK_NONBLOCK : 0)
+        | ((flags & HAIKU_SOCK_CLOEXEC) ? SOCK_CLOEXEC : 0);
+
     struct sockaddr_storage linuxAddressStorage;
     memset(&linuxAddressStorage, 0, sizeof(linuxAddressStorage));
     socklen_t linuxAddressLengthStorage = 0;
@@ -158,7 +167,7 @@ int _moni_accept(int socket, struct haiku_sockaddr *address,
         linuxAddressLength = &linuxAddressLengthStorage;
     }
 
-    long fd = LINUX_SYSCALL3(__NR_accept, socket, linuxAddress, linuxAddressLength);
+    long fd = LINUX_SYSCALL4(__NR_accept4, socket, linuxAddress, linuxAddressLength, linuxFlags);
 
     if (fd < 0)
     {

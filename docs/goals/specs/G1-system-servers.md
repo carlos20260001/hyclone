@@ -1,6 +1,6 @@
 # G1: system servers start
 
-- **Status:** not started.
+- **Status:** in progress: the servers no longer crash; launch_daemon does not launch them yet.
 - **Needs:** S1 (a missing syscall no longer kills the server).
 
 ## Goal
@@ -13,12 +13,29 @@ All three segfault at start, on the base prefix with the `12ad0480dc` guest
 objects. Small libbe programs (`mimeset`, `listarea`, `catattr`) work.
 `launch_daemon` started by the server leaves a zombie `haiku_loader`.
 
-## Lead (2026-12-08)
+## Found and fixed (2026-12-08)
 
-S1's arity check found `mutex_switch_lock` with shifted arguments (S2): monika
-uses an integer flag as a mutex pointer. The system's condition variables
-and mutex switching go through it, which multi-threaded servers use and
-`bash` does not. Fix it (S2) and retry before debugging further.
+- The crash: every new thread died in glibc's `pthread_create`
+  (`allocate_stack`, writing its thread descriptor), called from the loader's
+  `loader_spawn_thread`. Cause: `thread_creation_attributes` drifted. The
+  system moved `priority` below `pthread` in 29fcc40483 (2026-05-11, "Move
+  thread_creation_attributes.priority lower to avoid padding"); HyClone's
+  copy in `shared_headers/thread_defs.h` had the old order, so the loader
+  read the stack *size* as the stack *address*. Fixed by matching the
+  system's layout. `bash` never spawns a thread, which is why it ran.
+- S2's `mutex_switch_lock` fix was checked first and did not change the
+  crash.
+- After the fix: `registrar` runs; `launch_daemon` (started by the server)
+  runs instead of leaving a zombie; `app_server` starts and stops with
+  "be_roster is not valid. Is the registrar running?" when `registrar` is
+  started by hand, because applications find the registrar through
+  launch_daemon, which only knows the services it started.
+
+## Next
+
+Find out why launch_daemon starts none of its jobs (`registrar` first):
+its configuration in `boot/system/data/launch`, its log, and what it waits
+for. Then `app_server`.
 
 ## Design
 

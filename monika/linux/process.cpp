@@ -199,14 +199,37 @@ status_t _moni_get_team_usage_info(team_id team, int32 who, team_usage_info *inf
     return GET_HOSTCALLS()->get_process_usage(team, who, info);
 }
 
-status_t _moni_get_team_info(team_id id, haiku_team_info* info)
+// The caller passes the size of its team_info, which may be an older, smaller
+// one: as the system's kernel, accept any size up to ours and copy only that
+// much (docs/goals/specs/S2-abi-mismatches.md).
+status_t _moni_get_team_info(team_id id, haiku_team_info* info, size_t size)
 {
-    return GET_SERVERCALLS()->get_team_info(id, info);
+    if (info == NULL || size > sizeof(haiku_team_info))
+    {
+        return B_BAD_VALUE;
+    }
+    haiku_team_info full;
+    status_t status = GET_SERVERCALLS()->get_team_info(id, &full);
+    if (status == B_OK)
+    {
+        memcpy(info, &full, size);
+    }
+    return status;
 }
 
-status_t _moni_get_next_team_info(int32 *cookie, haiku_team_info* info)
+status_t _moni_get_next_team_info(int32 *cookie, haiku_team_info* info, size_t size)
 {
-    return GET_SERVERCALLS()->get_next_team_info(cookie, info);
+    if (info == NULL || size > sizeof(haiku_team_info))
+    {
+        return B_BAD_VALUE;
+    }
+    haiku_team_info full;
+    status_t status = GET_SERVERCALLS()->get_next_team_info(cookie, &full);
+    if (status == B_OK)
+    {
+        memcpy(info, &full, size);
+    }
+    return status;
 }
 
 status_t _moni_get_extended_team_info(team_id teamID, uint32 flags,

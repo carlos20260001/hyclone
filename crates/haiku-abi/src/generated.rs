@@ -40,6 +40,7 @@ pub const HAIKU_O_DSYNC: i32 = 262144;
 pub const HAIKU_O_NOFOLLOW: i32 = 524288;
 pub const HAIKU_O_DIRECT: i32 = 1048576;
 pub const HAIKU_O_DIRECTORY: i32 = 2097152;
+pub const HAIKU_O_CLOFORK: i32 = 4194304;
 pub const HAIKU_POSIX_FADV_NORMAL: i32 = 0;
 pub const HAIKU_POSIX_FADV_SEQUENTIAL: i32 = 1;
 pub const HAIKU_POSIX_FADV_RANDOM: i32 = 2;
@@ -418,9 +419,10 @@ pub struct hostcalls {
     pub mutex_switch_lock: ::core::option::Option<
         unsafe extern "C" fn(
             fromMutex: *mut i32,
+            fromFlags: u32,
             toMutex: *mut i32,
             name: *const core::ffi::c_char,
-            flags: u32,
+            toFlags: u32,
             timeout: i64,
         ) -> core::ffi::c_int,
     >,
