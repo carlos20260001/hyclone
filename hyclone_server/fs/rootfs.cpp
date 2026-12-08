@@ -1,5 +1,7 @@
 #include <cassert>
 #include <cstring>
+#include <iostream>
+#include <system_error>
 
 #include "rootfs.h"
 #include "server_filesystem.h"
@@ -19,20 +21,46 @@ RootfsDevice::RootfsDevice(const std::filesystem::path& hostRoot, uint32 mountFl
     _info.volume_name[0] = '\0';
     strncpy(_info.fsh_name, "rootfs", sizeof(_info.fsh_name));
 
-    auto binPath = hostRoot / "bin";
-    auto libPath = hostRoot / "lib";
-    auto etcPath = hostRoot / "etc";
-    auto packagesPath = hostRoot / "packages";
+    // The links the system's kernel creates in its root file system at boot
+    // (sPredefinedLinks in vfs_boot.cpp), plus "lib". Programs use these
+    // paths directly: launch_daemon launches its jobs as
+    // "/system/servers/...". "etc" stays HyClone's own boot/system/etc.
+    static const struct
+    {
+        const char* name;
+        const char* target;
+    } kLinks[] = {
+        { "system", "boot/system" },
+        { "bin", "boot/system/bin" },
+        { "lib", "boot/system/lib" },
+        { "etc", "boot/system/etc" },
+        { "tmp", "boot/system/cache/tmp" },
+        { "var", "boot/system/var" },
+        { "packages", "boot/system/package-links" },
+    };
 
-    // Generate some essential symlinks.
-    std::filesystem::remove(binPath);
-    std::filesystem::create_directory_symlink("boot/system/bin", binPath);
-    std::filesystem::remove(libPath);
-    std::filesystem::create_directory_symlink("boot/system/lib", libPath);
-    std::filesystem::remove(etcPath);
-    std::filesystem::create_directory_symlink("boot/system/etc", etcPath);
-    std::filesystem::remove(packagesPath);
-    std::filesystem::create_directory_symlink("boot/system/package-links", packagesPath);
+    for (const auto& link : kLinks)
+    {
+        auto path = hostRoot / link.name;
+        std::error_code error;
+        auto status = std::filesystem::symlink_status(path, error);
+        if (!error && std::filesystem::exists(status))
+        {
+            if (!std::filesystem::is_symlink(status))
+            {
+                // Never delete a real file or directory: an older HyClone
+                // could have let a program create one here.
+                std::cerr << "rootfs: keeping " << path << ", which is not a symlink" << std::endl;
+                continue;
+            }
+            std::filesystem::remove(path, error);
+        }
+        std::filesystem::create_directory_symlink(link.target, path, error);
+        if (error)
+        {
+            std::cerr << "rootfs: cannot link " << path << ": " << error.message() << std::endl;
+        }
+    }
 }
 
 bool RootfsDevice::_IsBlacklisted(const std::filesystem::path& hostPath) const

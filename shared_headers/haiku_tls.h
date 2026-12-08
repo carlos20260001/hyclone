@@ -20,6 +20,11 @@ enum
     TLS_ON_EXIT_THREAD_SLOT,
     TLS_USER_THREAD_SLOT,
     TLS_DYNAMIC_THREAD_VECTOR,
+    // The system added these two (headers/private/system/tls.h); without
+    // them tls_allocate() handed the slots to applications, which then
+    // overwrote malloc's and the locale's per-thread data.
+    TLS_MALLOC_SLOT,
+    TLS_LOCALE_SLOT,
 
     // Note: these entries can safely be changed between
     // releases; 3rd party code always calls tls_allocate()
