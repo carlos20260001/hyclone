@@ -52,6 +52,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyclone-server"
+version = "0.1.0"
+dependencies = [
+ "hyclone-server-core",
+]
+
+[[package]]
+name = "hyclone-server-core"
+version = "0.1.0"
+dependencies = [
+ "haiku-abi",
+ "hyclone-auth",
+ "hyclone-kernel",
+ "hyclone-proto",
+ "libc",
+ "thiserror",
+]
+
+[[package]]
 name = "hyclone-server-ffi"
 version = "0.1.0"
 dependencies = [

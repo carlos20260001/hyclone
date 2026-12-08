@@ -58,6 +58,17 @@ pub const COMMPAGE_ENTRY_X86_THREAD_EXIT: i32 = 4;
 pub const HYCLONE_SERVERCALL_MAX_ARGS: i32 = 6;
 pub const EXTENDED_COMMPAGE_SIZE: i32 = 4096;
 pub const EXTENDED_COMMPAGE_HOSTCALLS_OFFSET: i32 = 32768;
+pub const B_IDLE_PRIORITY: i32 = 0;
+pub const B_LOWEST_ACTIVE_PRIORITY: i32 = 1;
+pub const B_LOW_PRIORITY: i32 = 5;
+pub const B_NORMAL_PRIORITY: i32 = 10;
+pub const B_DISPLAY_PRIORITY: i32 = 15;
+pub const B_URGENT_DISPLAY_PRIORITY: i32 = 20;
+pub const B_REAL_TIME_DISPLAY_PRIORITY: i32 = 100;
+pub const B_URGENT_PRIORITY: i32 = 110;
+pub const B_REAL_TIME_PRIORITY: i32 = 120;
+pub const B_SYSTEM_TIMEBASE: i32 = 0;
+pub const B_FIRST_REAL_TIME_PRIORITY: i32 = 100;
 pub type int32 = core::ffi::c_int;
 pub type uint32 = core::ffi::c_uint;
 pub type uint64 = u64;
@@ -744,3 +755,49 @@ pub const B_DO_NOT_RESCHEDULE: _bindgen_ty_2 = 2;
 pub const B_RELEASE_ALL: _bindgen_ty_2 = 8;
 pub const B_RELEASE_IF_WAITING_ONLY: _bindgen_ty_2 = 16;
 pub type _bindgen_ty_2 = core::ffi::c_uint;
+pub const haiku_thread_state_B_THREAD_RUNNING: haiku_thread_state = 1;
+pub const haiku_thread_state_B_THREAD_READY: haiku_thread_state = 2;
+pub const haiku_thread_state_B_THREAD_RECEIVING: haiku_thread_state = 3;
+pub const haiku_thread_state_B_THREAD_ASLEEP: haiku_thread_state = 4;
+pub const haiku_thread_state_B_THREAD_SUSPENDED: haiku_thread_state = 5;
+pub const haiku_thread_state_B_THREAD_WAITING: haiku_thread_state = 6;
+pub type haiku_thread_state = core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_thread_info {
+    pub thread: thread_id,
+    pub team: team_id,
+    pub name: [core::ffi::c_char; 32usize],
+    pub state: haiku_thread_state,
+    pub priority: int32,
+    pub sem: sem_id,
+    pub user_time: bigtime_t,
+    pub kernel_time: bigtime_t,
+    pub stack_base: *mut core::ffi::c_void,
+    pub stack_end: *mut core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_thread_info"][::core::mem::size_of::<haiku_thread_info>() - 88usize];
+    ["Alignment of haiku_thread_info"][::core::mem::align_of::<haiku_thread_info>() - 8usize];
+    ["Offset of field: haiku_thread_info::thread"]
+        [::core::mem::offset_of!(haiku_thread_info, thread) - 0usize];
+    ["Offset of field: haiku_thread_info::team"]
+        [::core::mem::offset_of!(haiku_thread_info, team) - 4usize];
+    ["Offset of field: haiku_thread_info::name"]
+        [::core::mem::offset_of!(haiku_thread_info, name) - 8usize];
+    ["Offset of field: haiku_thread_info::state"]
+        [::core::mem::offset_of!(haiku_thread_info, state) - 40usize];
+    ["Offset of field: haiku_thread_info::priority"]
+        [::core::mem::offset_of!(haiku_thread_info, priority) - 44usize];
+    ["Offset of field: haiku_thread_info::sem"]
+        [::core::mem::offset_of!(haiku_thread_info, sem) - 48usize];
+    ["Offset of field: haiku_thread_info::user_time"]
+        [::core::mem::offset_of!(haiku_thread_info, user_time) - 56usize];
+    ["Offset of field: haiku_thread_info::kernel_time"]
+        [::core::mem::offset_of!(haiku_thread_info, kernel_time) - 64usize];
+    ["Offset of field: haiku_thread_info::stack_base"]
+        [::core::mem::offset_of!(haiku_thread_info, stack_base) - 72usize];
+    ["Offset of field: haiku_thread_info::stack_end"]
+        [::core::mem::offset_of!(haiku_thread_info, stack_end) - 80usize];
+};

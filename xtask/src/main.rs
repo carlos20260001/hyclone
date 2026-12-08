@@ -111,6 +111,9 @@ fn bindgen(check: bool) -> Result<(), String> {
         .allowlist_type("haiku_port_info")
         .allowlist_type("haiku_port_message_info")
         .allowlist_type("haiku_sem_info")
+        .allowlist_type("haiku_thread_info")
+        .allowlist_var("B_THREAD_.*")
+        .allowlist_var("B_.*_PRIORITY")
         .formatter(bindgen::Formatter::Rustfmt)
         .generate()
         .map_err(|e| format!("bindgen: {e}"))?;

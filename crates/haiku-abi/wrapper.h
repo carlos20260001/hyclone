@@ -6,3 +6,4 @@
 #include "extended_commpage.h"
 #include "haiku_port.h"
 #include "haiku_sem.h"
+#include "haiku_thread.h"

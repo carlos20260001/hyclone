@@ -286,3 +286,30 @@ fn ids_start_at_one_and_are_not_reused_at_once() {
     assert_eq!(table.next_after(3), None);
     assert_eq!(table.len(), 2);
 }
+
+#[test]
+fn teams_and_threads() {
+    use hyclone_kernel::{GuestIds, Teams};
+    let mut teams = Teams::new();
+    let ids = GuestIds {
+        uid: 0,
+        gid: 0,
+        euid: 0,
+        egid: 0,
+    };
+    assert!(!teams.add_thread(10, 11), "no thread without its team");
+    assert!(teams.add_team(10, ids));
+    assert!(!teams.add_team(10, ids));
+    assert!(teams.add_thread(10, 10));
+    assert!(teams.add_thread(10, 11));
+    assert_eq!(teams.thread(11).unwrap().team, 10);
+    assert_eq!(
+        teams.thread(11).unwrap().priority,
+        haiku_abi::B_NORMAL_PRIORITY
+    );
+    assert_eq!(teams.remove_thread(11), Some(1));
+    assert_eq!(teams.remove_thread(11), None);
+    assert_eq!(teams.remove_thread(10), Some(0));
+    assert!(teams.remove_team(10).is_some());
+    assert_eq!(teams.team_count(), 0);
+}

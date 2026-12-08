@@ -13,6 +13,8 @@ members = [
   "crates/hyclone-convert",
   "crates/hyclone-kernel",
   "crates/hyclone-proto",
+  "crates/hyclone-server",
+  "crates/hyclone-server-core",
   "crates/hyclone-server-ffi",
 ]
 exclude = ["xtask", "vendor"]
@@ -26,6 +28,9 @@ rust-version = "1.99"
 [workspace.dependencies]
 haiku-abi = { path = "crates/haiku-abi" }
 hpkg = { path = "crates/hpkg" }
+hyclone-auth = { path = "crates/hyclone-auth" }
+hyclone-kernel = { path = "crates/hyclone-kernel" }
+hyclone-server-core = { path = "crates/hyclone-server-core" }
 hyclone-convert = { path = "crates/hyclone-convert" }
 hyclone-proto = { path = "crates/hyclone-proto" }
 # The host's C library: syscalls hyclone-auth needs, and the values the

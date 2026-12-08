@@ -1,11 +1,13 @@
 # Rust port of the HyClone fork: architecture
 
 - **Status:** R0 done (§12); R1 done except `hpkgvfs`, which moved to R2
-  (§13); R2 under way: `hyclone-auth` and the first `hyclone-kernel` objects
-  (§14, §15). Crates that exist: `haiku-abi`, `hyclone-proto`,
+  (§13); R2 under way (§14–16): `hyclone-auth`, the first `hyclone-kernel`
+  objects, and a first Rust `hyclone_server` that passes the phase 1
+  security suite. Crates that exist: `haiku-abi`, `hyclone-proto`,
   `hyclone-convert`, `hpkg`, `hyclone-auth`, `hyclone-kernel`,
-  `hyclone-server-ffi`, and the `xtask` and `fuzz` workspaces. Every other
-  crate named here is still a proposal.
+  `hyclone-server-core`, `hyclone-server`, `hyclone-server-ffi`, and the
+  `xtask` and `fuzz` workspaces. Every other crate named here is still a
+  proposal.
 - **Branch:** `koan` of `carlos20260001/hyclone`, at `29f5351` (2026-11-28).
 - **Date:** 2026-12-06.
 - **Scope:** the host-side programs (`hyclone_server`, `haiku_loader`), the
@@ -270,8 +272,10 @@ and is deleted with the last C++ file.
 - `#![forbid(unsafe_code)]` in `hpkg`, `hpkgvfs`, `hyclone-convert`,
   `hyclone-proto`, `hyclone-kernel`, `hyclone-vfs` and `hyclone-rootfs`.
 - `unsafe` is allowed only in `haiku-abi` (layout assertions), `hyclone-sys`,
-  `hyclone-auth`, `hyclone-loader-core`, `monika-core`, `monika` and the
-  `-ffi` crates.
+  `hyclone-auth`, `hyclone-loader-core`, `monika-core`, `monika`, the
+  `-ffi` crates, and the `sys` module of `hyclone-server-core` (the
+  `*at()` file calls, `umask`, adopting a socket-activation descriptor, and
+  the `Plain` marker for `ThreadInfo`).
 
 ### 5.2 Errors
 
@@ -790,8 +794,53 @@ guests come from. Guests cannot rely on particular id values, so this is
 not expected to be visible; it needs checking against the guest test suite
 when the Rust server first runs.
 
-Next in R2: teams, threads, images and areas in `hyclone-kernel`;
-`hyclone-vfs` with `hpkgvfs`; `hyclone-server-core` (the dispatcher over
-`hyclone-proto`, the accept loop, the runtime directory); and a Rust
-`hyclone_server` that the C++ loader and monika can talk to unchanged.
+## 16. Phase R2, third step: a first Rust server
+
+On 2026-12-08 the unchanged phase 1 security suite
+(`tests/security/run_security_tests.sh` with its C++ attacker,
+`peer_auth_test`) passed all 23 checks against the Rust `hyclone_server`.
+That covers the runtime directory's refusals, no capabilities, an
+owner-only socket, refused fake PIDs and TIDs, an untouched victim, `fork`
+naming a non-child, and surviving hostile clients. ctest runs it as
+`security_rust` when the Rust workspace is built, and the `rust` CI job
+runs it on every push.
+
+- `hyclone-kernel` gained `Teams`: teams (guest processes, by Linux pid) and
+  their threads (by Linux tid).
+- `hyclone-server-core` holds the runtime directory (the C++ server's checks:
+  owner, mode 0700, no symlinks, `shm/` emptied without following links, a
+  stale socket replaced, anything else refused, socket activation), the
+  accept loop (every peer authenticated by `hyclone-auth`; one thread per
+  connection, each call under a `Workers` slot), and the dispatcher over
+  `hyclone-proto`.
+- Calls ported: `connect` (claims checked against the kernel, ids from the
+  kernel, stale entries dropped), `disconnect` (also when a client just goes
+  away), `request_ack` (the claim check; no request can be pending yet),
+  `get_server_pid`, `fork` (only a real child of the caller), and
+  `get_thread_info` (from `/proc/<tid>/stat`, written through `RemotePtr`).
+  Every other call returns `ENOSYS`, as the C++ dispatcher does for unknown
+  ids.
+- `hyclone-server` is the binary. Only `--foreground` is supported, which
+  is how the systemd unit and the tests run it. Detaching and starting
+  `launch_daemon` are not ported.
+- `haiku-abi` now binds `haiku_thread_info`; the server writes it as a
+  `#[repr(C)]` mirror whose size and every field offset are asserted equal
+  at compile time.
+
+**Differences from the C++ server:**
+
+- `get_thread_info` reports real CPU times. The C++ code computes
+  `utime * (uint64_t)(clockTicks / 1e6)`, which truncates the ratio to 0, so
+  it always reports 0. Kept for parity: the priority comes from Linux's
+  `rt_priority`, so a normal thread reports 0, not 10.
+- The user map is minimal: the server's own user and group are the guest's 0,
+  other ids pass through. The C++ server builds a full map from
+  `/etc/passwd` and `/etc/group` (`server_usermap.cpp`); not ported yet.
+
+**Not done:** a guest program cannot run on the Rust server yet. Ports,
+semaphores, areas, images, the VFS, requests and the other ~110 calls still
+return `ENOSYS`, and `launch_daemon` is not started. Next: the port and
+semaphore servercalls over the `hyclone-kernel` objects, then areas,
+images and the VFS (with `hpkgvfs`), until the guest `bash` test passes on
+the Rust server.
 

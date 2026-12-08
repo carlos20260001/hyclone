@@ -171,5 +171,15 @@ if(HYCLONE_BUILD_RUST)
             COMMAND ${CMAKE_COMMAND} -E env ${HYCLONE_CARGO_ENV}
                 ${HYCLONE_CARGO} test --workspace --locked --offline
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # The phase 1 security suite, unchanged, against the Rust server.
+        if(HYCLONE_CARGO_PROFILE STREQUAL "dev")
+            set(_rust_server_dir debug)
+        else()
+            set(_rust_server_dir release)
+        endif()
+        add_test(NAME security_rust
+            COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/security/run_security_tests.sh
+                ${CMAKE_CURRENT_BINARY_DIR}/cargo-target/${_rust_server_dir}/hyclone_server
+                $<TARGET_FILE:peer_auth_test>)
     endif()
 endif()

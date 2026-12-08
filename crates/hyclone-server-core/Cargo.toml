@@ -1,0 +1,22 @@
+[package]
+name = "hyclone-server-core"
+description = "The HyClone server: runtime directory, connections, and the servercall dispatcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+haiku-abi.workspace = true
+hyclone-auth.workspace = true
+hyclone-kernel.workspace = true
+hyclone-proto.workspace = true
+libc.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

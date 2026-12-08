@@ -1,0 +1,18 @@
+[package]
+name = "hyclone-server"
+description = "The HyClone server, in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "hyclone_server"
+path = "src/main.rs"
+
+[dependencies]
+hyclone-server-core.workspace = true
+
+[lints]
+workspace = true

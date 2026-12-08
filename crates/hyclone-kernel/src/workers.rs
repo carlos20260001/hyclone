@@ -50,6 +50,15 @@ impl Workers {
         })
     }
 
+    /// Runs `call` on the current thread once a slot is free, for a call
+    /// that already has its own thread (one per connection).
+    pub fn run<R>(&self, call: impl FnOnce() -> R) -> R {
+        self.take();
+        let result = call();
+        self.give();
+        result
+    }
+
     /// Runs `wait`, a blocking wait, with this call's slot given back
     /// (`server_worker_run_wait`). Must only be called from a call started by
     /// [`Workers::spawn`], or with a slot otherwise taken.

@@ -6,22 +6,25 @@
 //! - [`Workers`]: the limit on concurrently running servercalls, which a call
 //!   gives back while it blocks (`server_workers.h`).
 //! - [`IdTable`]: the id allocation the server's registries use.
+//! - [`Teams`]: teams (guest processes) and their threads.
 //!
 //! Behaviour follows the C++ server, including the quirks listed in
 //! ARCHITECTURE.md §15, so a Rust server can replace it without changing what
-//! guest programs see. Teams, threads, images and areas follow.
+//! guest programs see. Images and areas follow.
 
 #![forbid(unsafe_code)]
 
 mod ids;
 mod port;
 mod semaphore;
+mod team;
 mod timeout;
 mod workers;
 
 pub use ids::IdTable;
 pub use port::{Message, MessageInfo, Port, PortInfo};
 pub use semaphore::{Semaphore, SemaphoreInfo};
+pub use team::{GuestIds, Team, Teams, Thread};
 pub use timeout::Timeout;
 pub use workers::Workers;
 
