@@ -28,9 +28,9 @@ add_custom_target(monika_implemented.txt ALL
 
 add_custom_target(monika_dispatcher.cpp ALL
     DEPENDS monika_implemented.txt
-    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/monika_dispatcher.cpp
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/monika_dispatcher.cpp ${CMAKE_CURRENT_BINARY_DIR}/syscall_table.txt
     COMMENT "Generating monika_dispatcher.cpp"
-    COMMAND $<TARGET_FILE:gensyscalls> ${CMAKE_CURRENT_BINARY_DIR}/monika_implemented.txt ${CMAKE_CURRENT_BINARY_DIR}/monika_dispatcher.cpp)
+    COMMAND $<TARGET_FILE:gensyscalls> ${CMAKE_CURRENT_BINARY_DIR}/monika_implemented.txt ${CMAKE_CURRENT_BINARY_DIR}/monika_dispatcher.cpp ${CMAKE_CURRENT_BINARY_DIR}/syscall_table.txt)
 
 add_library(monika_dispatcher OBJECT ${CMAKE_CURRENT_BINARY_DIR}/monika_dispatcher.cpp)
 add_dependencies(monika_dispatcher monika_dispatcher.cpp)

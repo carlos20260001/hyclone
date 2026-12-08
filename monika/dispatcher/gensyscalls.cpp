@@ -31,12 +31,43 @@ std::string GetParameterType(int size)
     }
 }
 
+// Syscalls that must not return when missing: the caller cannot continue.
+static bool IsFatalWhenMissing(const char* name)
+{
+    static const char* const kFatal[] = {
+        // Returning instead of restoring the interrupted context would resume
+        // the program on the signal handler's stack.
+        "_kern_restore_signal_frame",
+    };
+    for (const char* fatal : kFatal)
+    {
+        if (strcmp(name, fatal) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 int main(int argc, char** argv)
 {
-    if (argc != 3)
+    if (argc != 3 && argc != 4)
     {
-        std::cout << "Usage: " << argv[0] << " <path to monika_implemented.txt> <path to output file>" << std::endl;
+        std::cout << "Usage: " << argv[0] << " <path to monika_implemented.txt> <path to output file>"
+                  << " [<path to syscall table output>]" << std::endl;
         return 1;
+    }
+
+    // Every syscall of the system's table with its argument count, for the
+    // argument-count check (tests/guest/check_arity.py).
+    if (argc == 4)
+    {
+        std::ofstream table(argv[3]);
+        for (int i = 0; i < kSyscallCount; i++)
+        {
+            table << std::string(kExtendedSyscallInfos[i].name).substr(STRINGSIZE(KENREL_SYSCALL_PREFIX))
+                  << " " << kExtendedSyscallInfos[i].parameter_count << "\n";
+        }
     }
 
     std::ifstream monika_implemented(argv[1]);
@@ -87,12 +118,38 @@ int main(int argc, char** argv)
         {
             output << ";\n";
         }
-        else
+        else if (IsFatalWhenMissing(kExtendedSyscallInfos[i].name))
         {
+            // Continuing after these would leave the program in a broken
+            // state, so a missing one still ends it.
             output << "\n{\n";
             output << "    GET_HOSTCALLS()->printf(\"fatal stub: " << kExtendedSyscallInfos[i].name << "\\n\");\n";
             output << "    GET_SERVERCALLS()->debug_output(\"fatal stub: " << kExtendedSyscallInfos[i].name << "\", " << STRINGSIZE("fatal stub: ") + strlen(kExtendedSyscallInfos[i].name) << ");\n";
             output << "    while (true) { GET_HOSTCALLS()->at_exit(1); }\n";
+            output << "}\n";
+        }
+        else
+        {
+            // Any other missing syscall fails with ENOSYS, which programs can
+            // handle, and says so once (docs/goals/specs/S1-enosys-and-arity.md).
+            const std::string message = std::string("hyclone: unimplemented syscall ") + kExtendedSyscallInfos[i].name;
+            const std::string returnType = GetParameterType(kExtendedSyscallInfos[i].return_type.size);
+            output << "\n{\n";
+            output << "    static volatile int reported = 0;\n";
+            output << "    if (!reported)\n";
+            output << "    {\n";
+            output << "        reported = 1;\n";
+            output << "        GET_HOSTCALLS()->printf(\"" << message << "\\n\");\n";
+            output << "        GET_SERVERCALLS()->debug_output(\"" << message << "\", " << message.size() << ");\n";
+            output << "    }\n";
+            if (returnType == "void")
+            {
+                output << "    return;\n";
+            }
+            else
+            {
+                output << "    return (" << returnType << ")(int64_t)HAIKU_POSIX_ENOSYS;\n";
+            }
             output << "}\n";
         }
     }

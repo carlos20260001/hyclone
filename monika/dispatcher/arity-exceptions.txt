@@ -1,0 +1,13 @@
+# Syscalls monika implements with a different number of arguments than the
+# system's syscall table. tests/guest/check_arity.py accepts exactly these;
+# docs/goals/specs/S2-abi-mismatches.md fixes them and empties this file.
+#
+# <name> <system's count> <monika's count>  # what is lost
+accept 4 3  # flags dropped: accept4's SOCK_NONBLOCK and SOCK_CLOEXEC are lost
+create_pipe 2 1  # flags dropped: pipe2's O_CLOEXEC and O_NONBLOCK are lost
+dup2 3 2  # flags dropped: dup3's O_CLOEXEC is lost
+find_thread 1 0  # not implemented: monika panics whatever the arguments
+fsync 2 1  # dataOnly dropped: fdatasync becomes fsync
+get_next_team_info 3 2  # the caller's struct size is dropped
+get_team_info 3 2  # the caller's struct size is dropped
+mutex_switch_lock 6 5  # ARGUMENTS SHIFTED, not just one dropped: monika reads fromFlags as toMutex

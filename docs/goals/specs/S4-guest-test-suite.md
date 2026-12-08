@@ -1,0 +1,39 @@
+# S4: guest syscall test suite
+
+- **Status:** not started.
+- **Needs:** S1.
+
+## Goal
+
+A suite of small guest programs that checks HyClone's syscalls from inside
+a guest, run in CI on every push.
+
+## Design
+
+- `tests/guest/`: C programs compiled with the guest toolchain from the
+  guest-object build (`generated.x86_64/cross-tools-x86_64`) against the
+  base set's development headers (`haiku_devel`).
+- One program per area (files, descriptors, sockets, processes, signals,
+  user ids, ports, semaphores, areas, threads), each printing `PASS`/`FAIL`
+  lines and exiting non-zero on failure.
+- A runner script starts a server, runs each program under `haiku_loader`,
+  and collects S1's unimplemented-syscall log lines as a report.
+- The guest CI job runs it after the `bash` test; with the Rust server (R2g)
+  it runs against both servers.
+
+## Tests
+
+The suite is the test. First cases: the `getresuid` family, `dup3`
+`O_CLOEXEC`, `accept4` flags, `close_range`, and a call to a known stub
+returning `ENOSYS`.
+
+## Done when
+
+The suite runs in CI, its first cases pass or are marked as expected
+failures that name their step (S2, S3).
+
+## Risks
+
+`haiku_devel` comes from the release manifest, whose system commit is newer
+than the guest objects (V2); headers and libraries may disagree. If so,
+build the suite against the headers of the base system tree instead.

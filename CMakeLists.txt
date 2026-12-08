@@ -139,6 +139,15 @@ if(HYCLONE_HOST_LINUX)
     endif()
     add_test(NAME objects_manifest
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/objects/test_verify_objects.sh)
+    if(HYCLONE_BUILD_GUEST AND Python3_FOUND)
+        # Every syscall monika implements takes the arguments the system
+        # passes (docs/goals/specs/S1-enosys-and-arity.md).
+        add_test(NAME syscall_arity
+            COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/guest/check_arity.py
+                ${CMAKE_CURRENT_BINARY_DIR}/monika/dispatcher/syscall_table.txt
+                ${CMAKE_CURRENT_SOURCE_DIR}/monika/dispatcher/arity-exceptions.txt
+                ${CMAKE_CURRENT_SOURCE_DIR}/monika/linux)
+    endif()
 endif()
 
 # The Rust workspace (docs/rust/ARCHITECTURE.md). Phase R0 has no program that
