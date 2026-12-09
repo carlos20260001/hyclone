@@ -68,12 +68,15 @@ impl<R: Read + Seek> HeapReader<R> {
             return Err(Error::Invalid("heap is larger than the file"));
         }
 
-        let mut chunks = Vec::with_capacity(count_usize);
+        let mut chunks = Vec::new();
         if count > 0 {
             let table_length = 2 * (count - 1);
             let table_start = stored_size
                 .checked_sub(table_length)
                 .ok_or(Error::Invalid("chunk size table does not fit the heap"))?;
+            // Only now is the count known to be backed by data in the file
+            // (two bytes per chunk), so it may size an allocation.
+            chunks.reserve_exact(count_usize);
             reader.seek(SeekFrom::Start(
                 heap_start
                     .checked_add(table_start)

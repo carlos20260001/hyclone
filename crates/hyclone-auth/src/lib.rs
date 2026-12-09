@@ -35,6 +35,7 @@ pub use remote::{Plain, ProcessHandle, RemotePtr};
 
 /// Why an authentication or a remote access failed.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum AuthError {
     /// A system call failed.
     #[error("{call}: {source}")]

@@ -2,6 +2,7 @@ use thiserror::Error;
 
 /// Why a package could not be read.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// Reading the file failed.
     #[error("cannot read the package: {0}")]

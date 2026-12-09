@@ -123,3 +123,15 @@ fn fuzz_regressions() {
     }
     assert!(checked > 0);
 }
+
+#[test]
+fn a_huge_chunk_count_is_refused_before_allocating() {
+    // 1-byte chunks over a 2 GiB heap: about 2^31 chunks. The chunk table
+    // that would describe them does not fit the few bytes really there, so
+    // this must fail cleanly, before any allocation sized by the count
+    // (which would be about 100 GB and abort the process).
+    let mut file = package(&directory_entry(b"bin"));
+    file[20..24].copy_from_slice(&1u32.to_be_bytes()); // chunk size
+    file[32..40].copy_from_slice(&(i32::MAX as u64).to_be_bytes()); // uncompressed heap
+    assert!(Package::from_reader(Cursor::new(file)).is_err());
+}

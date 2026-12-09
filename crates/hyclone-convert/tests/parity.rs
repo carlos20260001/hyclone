@@ -21,8 +21,9 @@ fn same_results_as_the_cpp_functions() {
             "errno_linux_to_b" => errno_linux_to_guest(input),
             "oflags_b_to_linux" => open_flags_guest_to_linux(input),
             "oflags_linux_to_b" => open_flags_linux_to_guest(input),
-            "seek_b_to_linux" => seek_guest_to_linux(input),
-            "seek_linux_to_b" => seek_linux_to_guest(input),
+            // The C++ functions return -1 for an unknown value.
+            "seek_b_to_linux" => seek_guest_to_linux(input).unwrap_or(-1),
+            "seek_linux_to_b" => seek_linux_to_guest(input).unwrap_or(-1),
             other => panic!("unknown table {other}"),
         };
         assert_eq!(actual, expected, "{table}({input})");

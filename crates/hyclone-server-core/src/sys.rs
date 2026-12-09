@@ -112,10 +112,22 @@ pub(crate) fn is_socket_at(dir: BorrowedFd<'_>, name: &[u8]) -> io::Result<Optio
     Ok(Some(st.st_mode & libc::S_IFMT == libc::S_IFSOCK))
 }
 
+/// What [`unlink_at`] removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unlink {
+    /// A file, socket or link.
+    File,
+    /// An empty directory (`AT_REMOVEDIR`).
+    Directory,
+}
+
 /// `unlinkat(dir, name, flags)`.
-pub(crate) fn unlink_at(dir: BorrowedFd<'_>, name: &[u8], directory: bool) -> io::Result<()> {
+pub(crate) fn unlink_at(dir: BorrowedFd<'_>, name: &[u8], what: Unlink) -> io::Result<()> {
     let name = cstring(name)?;
-    let flags = if directory { libc::AT_REMOVEDIR } else { 0 };
+    let flags = match what {
+        Unlink::File => 0,
+        Unlink::Directory => libc::AT_REMOVEDIR,
+    };
     // SAFETY: `name` is NUL-terminated and outlives the call.
     check(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) }).map(drop)
 }

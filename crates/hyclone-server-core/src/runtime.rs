@@ -10,7 +10,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{ServerError, sys};
+use crate::{
+    ServerError,
+    sys::{self, Unlink},
+};
 
 /// The socket's name in the runtime directory.
 pub const SOCKET: &str = "server.sock";
@@ -122,7 +125,7 @@ impl RuntimeDir {
         match sys::is_socket_at(self.dir.as_fd(), SOCKET.as_bytes()) {
             Ok(None) => {}
             Ok(Some(true)) => {
-                sys::unlink_at(self.dir.as_fd(), SOCKET.as_bytes(), false)
+                sys::unlink_at(self.dir.as_fd(), SOCKET.as_bytes(), Unlink::File)
                     .map_err(|e| ServerError::Runtime(format!("{}: {e}", path.display())))?;
             }
             Ok(Some(false)) => {
@@ -154,12 +157,12 @@ fn clear(dir: &OwnedFd) {
         return;
     };
     for name in names {
-        if sys::unlink_at(dir.as_fd(), &name, false).is_ok() {
+        if sys::unlink_at(dir.as_fd(), &name, Unlink::File).is_ok() {
             continue;
         }
         if let Ok(child) = sys::open_dir(Some(dir.as_fd()), &name, true) {
             clear(&child);
-            let _ = sys::unlink_at(dir.as_fd(), &name, true);
+            let _ = sys::unlink_at(dir.as_fd(), &name, Unlink::Directory);
         }
     }
 }

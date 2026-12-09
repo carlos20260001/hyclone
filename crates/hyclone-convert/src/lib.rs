@@ -181,18 +181,16 @@ const SEEK: &[(i32, i32)] = &[
     (2, linux::SEEK_END),
 ];
 
-/// A guest `whence` to Linux (`SeekTypeBToLinux`), or -1 if unknown.
+/// A guest `whence` to Linux (`SeekTypeBToLinux`), or `None` if unknown
+/// (the C++ function returns -1).
 #[must_use]
-pub fn seek_guest_to_linux(whence: i32) -> i32 {
-    SEEK.iter()
-        .find(|(g, _)| *g == whence)
-        .map_or(-1, |(_, l)| *l)
+pub fn seek_guest_to_linux(whence: i32) -> Option<i32> {
+    SEEK.iter().find(|(g, _)| *g == whence).map(|(_, l)| *l)
 }
 
-/// A Linux `whence` to the guest's (`SeekTypeLinuxToB`), or -1 if unknown.
+/// A Linux `whence` to the guest's (`SeekTypeLinuxToB`), or `None` if
+/// unknown (the C++ function returns -1).
 #[must_use]
-pub fn seek_linux_to_guest(whence: i32) -> i32 {
-    SEEK.iter()
-        .find(|(_, l)| *l == whence)
-        .map_or(-1, |(g, _)| *g)
+pub fn seek_linux_to_guest(whence: i32) -> Option<i32> {
+    SEEK.iter().find(|(_, l)| *l == whence).map(|(g, _)| *g)
 }

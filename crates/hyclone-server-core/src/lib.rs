@@ -20,6 +20,7 @@ pub use thread_info::ThreadInfo;
 
 /// Why the server could not start.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServerError {
     /// The runtime directory or something in it could not be used.
     #[error("{0}")]
