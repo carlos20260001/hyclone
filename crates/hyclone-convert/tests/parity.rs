@@ -12,6 +12,8 @@ const FIXTURE: &str = include_str!("fixtures/convert.txt");
 #[test]
 fn same_results_as_the_cpp_functions() {
     let mut checked = 0;
+    // Every mismatch, so one run shows them all rather than the first.
+    let mut mismatches = Vec::new();
     for line in FIXTURE.lines() {
         let mut fields = line.split(' ');
         let table = fields.next().unwrap();
@@ -28,8 +30,16 @@ fn same_results_as_the_cpp_functions() {
             "seek_linux_to_b" => seek_linux_to_guest(LinuxWhence(input)).map_or(-1, |w| w.0),
             other => panic!("unknown table {other}"),
         };
-        assert_eq!(actual, expected, "{table}({input})");
+        if actual != expected {
+            mismatches.push(format!("{table}({input}): Rust {actual}, C++ {expected}"));
+        }
         checked += 1;
     }
     assert!(checked > 400, "the fixture has only {checked} cases");
+    assert!(
+        mismatches.is_empty(),
+        "{} of {checked} cases differ from the C++ functions:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
 }

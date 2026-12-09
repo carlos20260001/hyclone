@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 6.**
+Goal: at least 100 passes. **Passes done: 7.**
 
 ## Open findings
 
@@ -193,6 +193,20 @@ errors in the server.
   bound caps them; kernel waits use the guest's own timeout. `let _ =`:
   best-effort cleanup of the shared-memory directory and test teardown.
 
+### Pass 7 — 2026-12-09
+
+New categories: tests that stop at the first failure; the remaining
+panicking standard calls (UTF-8 conversion, `parse`).
+
+- **fixed** (new): the C++ parity test (`hyclone-convert/tests/parity.rs`,
+  over 400 cases) stopped at the first mismatch, hiding the rest; it now
+  collects every mismatch and fails once, listing them all with both
+  results.
+- **fine**: every `parse` is `.ok()`-chained or defaulted; names are shown
+  with `from_utf8_lossy`; FFI paths are bytes (pass 1). The other test
+  loops (truncations, byte flips) assert a property of each input, where
+  stopping at the first failure is enough.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -205,6 +219,14 @@ errors in the server.
   with Nix and needs proofs and specifications written in Lean. Revisit
   when it supports pointers and dependencies; the first candidate would be
   `hyclone-auth`'s `Plain`/`RemotePtr` code, the main `unsafe` surface.
+
+- **googletest-rust** (`google/googletest-rust`, Apache-2.0, pre-1.0,
+  checked 2026-12-09): a test assertion library (matchers, non-fatal
+  `expect_that!`), not a checker. Its main gain here, reporting every
+  failure in one run, was done in pass 7 with plain Rust; adopting it
+  would vendor its proc-macro crate, `regex` (with `regex-syntax`,
+  `regex-automata`, `aho-corasick`, `memchr`), `num-traits` and
+  `rustversion` for tests alone. Not adopted.
 
 ## Next categories
 
@@ -229,3 +251,5 @@ Try at least one of these each pass; move it to the log when done.
   moot with SipHash; check nothing uses a weaker hasher).
 - `&mut` access handed out by other containers (`IdTable`, the server's
   connection map): can a caller break what the container keeps?
+- Golden comparisons that print two whole dumps on failure
+  (`hpkg/tests/reader.rs`): report the first differing line instead.
