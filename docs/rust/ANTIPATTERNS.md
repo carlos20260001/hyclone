@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 13.**
+Goal: at least 100 passes. **Passes done: 14.**
 
 ## Open findings
 
@@ -308,6 +308,27 @@ input a process controls.
   is nothing to fuzz. `thread_info` already separates parsing
   (`fill_from_stat`, tested) from reading.
 
+### Pass 14 — 2026-12-09
+
+New categories: error loops that spin (an error handled by `continue`
+with nothing to make the next try different); handles adopted from the
+environment without checking what they are.
+
+- **fixed** (new): `Server::serve` met every `accept` error with
+  `continue`. Out of descriptors (`EMFILE`), accept fails at once, so the
+  server spun at full CPU until one was freed; with an unusable listener
+  it spun forever. Errors are classified now (`sys::accept_failure`):
+  interrupted or aborted connections retry, exhaustion waits 50 ms, and an
+  unusable socket ends `serve` with a message.
+- **fixed** (new): socket activation took fd 3 as a listener on the word
+  of two environment variables. It now checks that fd 3 is a listening
+  Unix stream socket (`SO_DOMAIN`, `SO_TYPE`, `SO_ACCEPTCONN`, as
+  `sd_is_socket_unix` does) and otherwise makes its own socket; the
+  variable check is a pure function (`activation_wanted`). Tests for all
+  three, and the security suite passes.
+- **fine**: the runtime directory's owner/mode decision is one comparison
+  the security suite covers end to end.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -356,6 +377,7 @@ Try at least one of these each pass; move it to the log when done.
 - A seed corpus in the repository for the fuzz target (the hostile-test
   packages and the pass-2 crash input), so every run starts from known
   edge cases.
-- Other I/O-fused logic: `RuntimeDir` checks (owner/mode decisions) and
-  the systemd activation parsing (`LISTEN_PID`/`LISTEN_FDS`) as pure
-  functions with tests.
+- Other loops over fallible calls: the connection read loop, the
+  registry and port wait loops; can any of them spin or never end?
+- An end-to-end test of socket activation (a listener passed as fd 3 with
+  `LISTEN_PID`/`LISTEN_FDS`, as systemd does).

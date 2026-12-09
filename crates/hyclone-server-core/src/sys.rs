@@ -155,14 +155,63 @@ pub(crate) fn listen_private(path: &Path) -> io::Result<UnixListener> {
     result
 }
 
+/// Whether systemd's socket-activation variables name this process with at
+/// least one descriptor (`sd_listen_fds`): `LISTEN_PID` is our pid and
+/// `LISTEN_FDS` at least 1.
+fn activation_wanted(listen_pid: Option<&str>, listen_fds: Option<&str>, me: u32) -> bool {
+    let pid = listen_pid.and_then(|p| p.parse::<u32>().ok());
+    let count = listen_fds.and_then(|c| c.parse::<u32>().ok());
+    pid == Some(me) && count.is_some_and(|c| c >= 1)
+}
+
+/// `getsockopt(fd, SOL_SOCKET, option)` as an int, if it succeeds.
+fn socket_option(fd: RawFd, option: libc::c_int) -> Option<libc::c_int> {
+    let mut value: libc::c_int = 0;
+    let mut length = INT_LENGTH;
+    // SAFETY: getsockopt writes at most `length` bytes into `value`, an int
+    // of exactly that size; a bad descriptor only makes it fail.
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            option,
+            (&raw mut value).cast(),
+            &raw mut length,
+        )
+    };
+    (result == 0 && length == INT_LENGTH).then_some(value)
+}
+
+/// `size_of::<c_int>()` as a `socklen_t`, checked at compile time.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the assert above the cast proves it fits"
+)]
+const INT_LENGTH: libc::socklen_t = {
+    assert!(size_of::<libc::c_int>() <= libc::socklen_t::MAX as usize);
+    size_of::<libc::c_int>() as libc::socklen_t
+};
+
+/// Whether `fd` is a listening Unix stream socket, as the activation
+/// protocol promises (`sd_is_socket_unix`).
+fn is_listening_unix_stream(fd: RawFd) -> bool {
+    socket_option(fd, libc::SO_DOMAIN) == Some(libc::AF_UNIX)
+        && socket_option(fd, libc::SO_TYPE) == Some(libc::SOCK_STREAM)
+        && socket_option(fd, libc::SO_ACCEPTCONN) == Some(1)
+}
+
 /// The listening socket systemd passed (`sd_listen_fds`: fd 3, announced by
-/// `LISTEN_PID` and `LISTEN_FDS`), if any. The variables are removed so
-/// children do not inherit them.
+/// `LISTEN_PID` and `LISTEN_FDS`), if any and if it really is a listening
+/// Unix stream socket; otherwise the server makes its own. The variables
+/// are removed so children do not inherit them.
 pub(crate) fn activation_socket() -> Option<UnixListener> {
     const FIRST: RawFd = 3;
-    let pid: u32 = std::env::var("LISTEN_PID").ok()?.parse().ok()?;
-    let count: u32 = std::env::var("LISTEN_FDS").ok()?.parse().ok()?;
-    if pid != std::process::id() || count < 1 {
+    let wanted = activation_wanted(
+        std::env::var("LISTEN_PID").ok().as_deref(),
+        std::env::var("LISTEN_FDS").ok().as_deref(),
+        std::process::id(),
+    );
+    if !wanted {
         return None;
     }
     // SAFETY: removing variables during single-threaded start-up, before any
@@ -172,12 +221,39 @@ pub(crate) fn activation_socket() -> Option<UnixListener> {
         std::env::remove_var("LISTEN_FDS");
         std::env::remove_var("LISTEN_FDNAMES");
     }
+    if !is_listening_unix_stream(FIRST) {
+        eprintln!("Socket activation: fd {FIRST} is not a listening Unix socket; not using it");
+        return None;
+    }
     // SAFETY: by the sd_listen_fds protocol, fd 3 is a listening socket
-    // handed to this process, which now owns it.
+    // handed to this process, which now owns it; checked just above.
     let listener = unsafe { UnixListener::from_raw_fd(FIRST) };
     // SAFETY: a valid descriptor and flag.
     unsafe { libc::fcntl(FIRST, libc::F_SETFD, libc::FD_CLOEXEC) };
     Some(listener)
+}
+
+/// What [`serve`](crate::Server::serve) does after a failed `accept`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AcceptFailure {
+    /// Interrupted or a connection gone before it was accepted: try again.
+    Retry,
+    /// Out of descriptors or memory: wait a little, then try again, rather
+    /// than spin.
+    Backoff,
+    /// The listening socket itself is unusable: stop serving.
+    Fatal,
+}
+
+/// Classifies an `accept` error.
+pub(crate) fn accept_failure(error: &io::Error) -> AcceptFailure {
+    match error.raw_os_error() {
+        Some(libc::EBADF | libc::ENOTSOCK | libc::EINVAL | libc::EOPNOTSUPP) => {
+            AcceptFailure::Fatal
+        }
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => AcceptFailure::Backoff,
+        _ => AcceptFailure::Retry,
+    }
 }
 
 /// The user and group the server runs as.
@@ -191,4 +267,51 @@ pub(crate) fn clock_ticks() -> u64 {
     // SAFETY: sysconf has no preconditions.
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     u64::try_from(ticks).ok().filter(|&t| t > 0).unwrap_or(100)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io, os::fd::AsRawFd, os::unix::net::UnixListener};
+
+    use super::{AcceptFailure, accept_failure, activation_wanted, is_listening_unix_stream};
+
+    #[test]
+    fn activation_needs_our_pid_and_a_descriptor() {
+        assert!(activation_wanted(Some("42"), Some("1"), 42));
+        assert!(activation_wanted(Some("42"), Some("3"), 42));
+        assert!(!activation_wanted(Some("41"), Some("1"), 42));
+        assert!(!activation_wanted(Some("42"), Some("0"), 42));
+        assert!(!activation_wanted(Some("42"), None, 42));
+        assert!(!activation_wanted(None, Some("1"), 42));
+        assert!(!activation_wanted(Some("x"), Some("1"), 42));
+        assert!(!activation_wanted(Some("42"), Some("-1"), 42));
+    }
+
+    #[test]
+    fn only_a_listening_unix_stream_socket_is_taken() {
+        let dir = std::env::temp_dir().join(format!("hcact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        assert!(is_listening_unix_stream(listener.as_raw_fd()));
+        // A connected socket is not listening; a file is not a socket.
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(!is_listening_unix_stream(a.as_raw_fd()));
+        let file = std::fs::File::open("/proc/self/stat").unwrap();
+        assert!(!is_listening_unix_stream(file.as_raw_fd()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accept_errors_are_classified() {
+        let os = io::Error::from_raw_os_error;
+        assert_eq!(accept_failure(&os(libc::EMFILE)), AcceptFailure::Backoff);
+        assert_eq!(accept_failure(&os(libc::ENOTSOCK)), AcceptFailure::Fatal);
+        assert_eq!(accept_failure(&os(libc::EINTR)), AcceptFailure::Retry);
+        assert_eq!(
+            accept_failure(&os(libc::ECONNABORTED)),
+            AcceptFailure::Retry
+        );
+    }
 }

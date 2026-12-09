@@ -18,7 +18,10 @@ use hyclone_auth::{Peer, Registry};
 use hyclone_kernel::{Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 
-use crate::dispatch;
+use crate::{
+    dispatch,
+    sys::{self, AcceptFailure},
+};
 
 /// The most connections served at once. A connection is one guest thread,
 /// and each has a server thread; the C++ server has no bound. Beyond it a
@@ -28,6 +31,10 @@ pub const MAX_CONNECTIONS: usize = 16_384;
 /// The stack of a connection thread. A call is shallow; the default 2 MiB
 /// per guest thread is mostly unused address space.
 const CONNECTION_STACK: usize = 512 * 1024;
+
+/// How long `serve` waits after `accept` fails for lack of descriptors or
+/// memory, so it does not spin.
+const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// A place among [`MAX_CONNECTIONS`], held while a connection is served.
 struct ConnectionPlace(Arc<Server>);
@@ -100,7 +107,22 @@ impl Server {
     /// server goes on serving the others.
     pub fn serve(self: &Arc<Self>, listener: &UnixListener) {
         for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(e) => match sys::accept_failure(&e) {
+                    AcceptFailure::Retry => continue,
+                    // Without the pause, a server out of descriptors would
+                    // spin on accept until one is freed.
+                    AcceptFailure::Backoff => {
+                        std::thread::sleep(ACCEPT_BACKOFF);
+                        continue;
+                    }
+                    AcceptFailure::Fatal => {
+                        eprintln!("The listening socket is unusable: {e}");
+                        return;
+                    }
+                },
+            };
             let peer = match Peer::of(&stream) {
                 Ok(peer) => peer,
                 Err(e) => {
