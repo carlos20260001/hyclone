@@ -83,41 +83,34 @@ impl Semaphore {
         }
 
         let deadline = timeout.deadline();
-        state.waiting += 1;
-        let mut state = workers.blocking(|| {
-            while state.count < count && !state.deleted {
-                match deadline {
-                    None => {
-                        state = self
-                            .released
-                            .wait(state)
-                            .unwrap_or_else(PoisonError::into_inner)
-                    }
-                    Some(deadline) => {
-                        let left = deadline.saturating_duration_since(Instant::now());
-                        if left.is_zero() {
-                            break;
-                        }
-                        state = self
-                            .released
-                            .wait_timeout(state, left)
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .0;
-                    }
-                }
+        loop {
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Err(Status::TIMED_OUT);
             }
-            state
-        });
-        state.waiting -= 1;
+            // One wait with the worker slot given back, and the lock released
+            // before the slot is taken again (see `Port::wait`); then the
+            // state is locked anew and checked again.
+            state.waiting += 1;
+            let released = &self.released;
+            workers.blocking(move || {
+                // The guard is dropped either way, poisoned or not.
+                match left {
+                    None => drop(released.wait(state)),
+                    Some(left) => drop(released.wait_timeout(state, left)),
+                }
+            });
+            state = self.lock();
+            state.waiting -= 1;
 
-        if state.deleted {
-            return Err(Status::BAD_SEM_ID);
+            if state.deleted {
+                return Err(Status::BAD_SEM_ID);
+            }
+            if state.count >= count {
+                state.count -= count;
+                return Ok(());
+            }
         }
-        if state.count < count {
-            return Err(Status::TIMED_OUT);
-        }
-        state.count -= count;
-        Ok(())
     }
 
     /// Gives back `count` units (`release_sem_etc`) and wakes every waiter;

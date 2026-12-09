@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 14.**
+Goal: at least 100 passes. **Passes done: 15.**
 
 ## Open findings
 
@@ -329,6 +329,27 @@ environment without checking what they are.
 - **fine**: the runtime directory's owner/mode decision is one comparison
   the security suite covers end to end.
 
+### Pass 15 — 2026-12-09
+
+New category: lock and resource ordering across two kinds of resource (a
+mutex and a worker slot), not just two mutexes.
+
+- **fixed** (new, a deadlock): `Workers::blocking` gives the call's slot
+  back, runs the wait, then takes a slot again; the port and semaphore
+  waits returned their state lock still held, so a woken waiter waited for
+  a slot *holding the lock*, while a call holding the slot could be
+  waiting for that lock. With one slot: A waits on a semaphore, B (with
+  the slot) releases it and then reads its count: neither goes on.
+  `Port::wait` and `Semaphore::acquire` now release the lock inside the
+  wait, take the slot back first, then lock anew and check again in a
+  loop. Test `a_waiter_does_not_hold_the_lock_while_it_waits_for_a_slot`
+  deadlocked (5 s timeout) before the fix and passes after.
+- The C++ server has the same shape (`server_worker_run_wait`, which this
+  was ported from); recorded in `docs/goals/specs/C3-parity-quirks.md`
+  for the C++ side.
+- **fine**: the connection read loop ends on every error; the wait loops
+  handle spurious wake-ups and recompute the time left each round.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -377,7 +398,7 @@ Try at least one of these each pass; move it to the log when done.
 - A seed corpus in the repository for the fuzz target (the hostile-test
   packages and the pass-2 crash input), so every run starts from known
   edge cases.
-- Other loops over fallible calls: the connection read loop, the
-  registry and port wait loops; can any of them spin or never end?
 - An end-to-end test of socket activation (a listener passed as fd 3 with
   `LISTEN_PID`/`LISTEN_FDS`, as systemd does).
+- Every place a guard is passed into or returned from a closure: is a
+  lock held across a call that can block on something else?

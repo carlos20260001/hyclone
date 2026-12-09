@@ -316,3 +316,45 @@ fn teams_and_threads() {
     assert!(teams.remove_team(10).is_some());
     assert_eq!(teams.team_count(), 0);
 }
+
+#[test]
+fn a_waiter_does_not_hold_the_lock_while_it_waits_for_a_slot() {
+    // One slot. A waits on the semaphore with its slot given back; B, with
+    // the slot, releases it and then needs the semaphore's lock again. If A
+    // waited for B's slot while holding that lock, neither could go on.
+    let workers = Workers::new(1);
+    let sem = Arc::new(Semaphore::new(1, 0, "deadlock").unwrap());
+    let (done, finished) = mpsc::channel();
+
+    let waiter = {
+        let (sem, w, done) = (Arc::clone(&sem), workers.clone(), done.clone());
+        workers
+            .spawn(move || {
+                done.send(("acquire", sem.acquire(1, Timeout::Never, &w)))
+                    .unwrap();
+            })
+            .unwrap()
+    };
+    thread::sleep(SHORT);
+    let releaser = {
+        let (sem, w) = (Arc::clone(&sem), workers.clone());
+        thread::spawn(move || {
+            w.run(|| {
+                sem.release(1).unwrap();
+                // Long enough for the waiter to wake and want a slot back.
+                thread::sleep(SHORT);
+                let _ = sem.count();
+            });
+            done.send(("release", Ok(()))).unwrap();
+        })
+    };
+    for _ in 0..2 {
+        let (who, result) = finished
+            .recv_timeout(Duration::from_secs(5))
+            .expect("deadlock: a waiter held the lock while waiting for a slot");
+        assert_eq!(result, Ok(()), "{who}");
+    }
+    waiter.join().unwrap();
+    releaser.join().unwrap();
+    assert_eq!(sem.count(), 0);
+}

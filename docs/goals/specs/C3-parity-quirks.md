@@ -18,6 +18,7 @@ parity (ARCHITECTURE.md §12, §15, §16).
 | Guest bit `0x4000` maps to `O_DIRECT` and back | `hyclone-convert` | Drop the alias |
 | `O_DSYNC` alone sets guest `O_SYNC`/`O_RSYNC` | `hyclone-convert` | Map each flag exactly |
 | Thread priority from `rt_priority` (normal = 0) | `ThreadInfo::of` | Report the priority the thread set |
+| A woken waiter takes its worker slot back while holding the port or semaphore lock: deadlock with a call that holds a slot and wants the lock (found 2026-12-09, antipattern pass 15) | C++ `server_worker_run_wait` callers (`port.cpp`, `hsemaphore.cpp`); fixed in the Rust kernel | Release the lock before retaking the slot, then lock and check again, as `hyclone-kernel` does |
 
 ## Design
 

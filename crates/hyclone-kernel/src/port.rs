@@ -111,28 +111,28 @@ impl Port {
         ready: impl Fn(&State) -> bool,
     ) -> MutexGuard<'a, State> {
         let deadline = timeout.deadline();
-        workers.blocking(move || {
-            while !ready(&state) && !state.deleted {
-                match deadline {
-                    None => {
-                        state = condition
-                            .wait(state)
-                            .unwrap_or_else(PoisonError::into_inner);
-                    }
-                    Some(deadline) => {
-                        let left = deadline.saturating_duration_since(Instant::now());
-                        if left.is_zero() {
-                            break;
-                        }
-                        state = condition
-                            .wait_timeout(state, left)
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .0;
-                    }
-                }
+        loop {
+            if ready(&state) || state.deleted {
+                return state;
             }
-            state
-        })
+            let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return state;
+            }
+            // One wait with the worker slot given back. The lock is released
+            // before the slot is taken again: a waiter that held it while
+            // waiting for a slot would deadlock with a call that holds a slot
+            // and wants the lock. So the state is locked anew and checked
+            // again afterwards.
+            workers.blocking(move || {
+                // The guard is dropped either way, poisoned or not.
+                match left {
+                    None => drop(condition.wait(state)),
+                    Some(left) => drop(condition.wait_timeout(state, left)),
+                }
+            });
+            state = self.lock();
+        }
     }
 
     /// Queues `message` (`write_port_etc`). A full queue waits for room up to
