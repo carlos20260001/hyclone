@@ -113,6 +113,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         egid: guest_id(ids.egid, owner_gid),
     };
 
+    forget_dead(server);
     let mut teams = server.teams();
     teams.add_team(pid, ids);
     teams.add_thread(pid, tid);
@@ -126,6 +127,18 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         },
     );
     Ok(())
+}
+
+/// Drops the teams of processes that died without disconnecting (see
+/// `Registry::sweep`), after each new process is held.
+fn forget_dead(server: &Server) {
+    let dead = server.registry.sweep();
+    if !dead.is_empty() {
+        let mut teams = server.teams();
+        for pid in dead {
+            teams.remove_team(pid);
+        }
+    }
 }
 
 /// Forgets a connection. When it was its team's last thread, the team goes
@@ -153,6 +166,7 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
         .registry
         .attach_child(child, context.pid)
         .map_err(|_| Status::NOT_ALLOWED)?;
+    forget_dead(server);
     let mut teams = server.teams();
     let ids = teams
         .team(context.pid)

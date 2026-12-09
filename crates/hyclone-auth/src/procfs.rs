@@ -20,8 +20,8 @@ pub struct Ids {
 pub(crate) fn ids(pid: i32) -> Option<Ids> {
     let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let pair = |key: &str| -> Option<(u32, u32)> {
-        let line = status.lines().find(|l| l.starts_with(key))?;
-        let mut fields = line[key.len()..].split_whitespace();
+        let rest = status.lines().find_map(|l| l.strip_prefix(key))?;
+        let mut fields = rest.split_whitespace();
         Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
     };
     let (uid, euid) = pair("Uid:")?;

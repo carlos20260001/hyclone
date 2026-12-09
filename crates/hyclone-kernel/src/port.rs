@@ -304,9 +304,5 @@ impl Port {
 /// character boundary.
 pub(crate) fn truncate_name(name: &str) -> String {
     let limit = haiku_abi::B_OS_NAME_LENGTH as usize - 1;
-    let mut end = name.len().min(limit);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    name[..end].to_owned()
+    name[..name.floor_char_boundary(limit)].to_owned()
 }

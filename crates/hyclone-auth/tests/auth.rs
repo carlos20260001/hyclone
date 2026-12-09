@@ -204,3 +204,29 @@ fn unreadable_addresses_are_errors() {
     let handle = registry.handle(me).unwrap();
     assert!(handle.read(RemotePtr::<u64>::new(8)).is_err());
 }
+
+#[test]
+fn a_sweep_forgets_the_dead_and_keeps_the_living() {
+    let registry = Registry::new();
+    let me = this_process(&registry).pid();
+    // Children held as a fork would hold them, then gone without detaching.
+    let mut dead: Vec<i32> = (0..64)
+        .map(|_| {
+            let child = Child::fork();
+            let pid = child.pid;
+            registry.attach_child(pid, me).unwrap();
+            child.finish();
+            pid
+        })
+        .collect();
+    assert_eq!(registry.len(), 65);
+
+    let mut swept = registry.sweep();
+    swept.sort_unstable();
+    dead.sort_unstable();
+    assert_eq!(swept, dead);
+    assert_eq!(registry.len(), 1);
+    assert!(registry.handle(me).is_ok());
+    // Below the next sweep's size, nothing is looked at.
+    assert!(registry.sweep().is_empty());
+}

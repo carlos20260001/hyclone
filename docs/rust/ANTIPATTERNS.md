@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 3.**
+Goal: at least 100 passes. **Passes done: 4.**
 
 ## Open findings
 
@@ -131,6 +131,29 @@ atomics, `Clone` on types that stand for a unique resource.
   `Clone`, so no descriptor has two owners.
 - Security suite on the Rust server: 25 checks pass.
 
+### Pass 4 — 2026-12-09
+
+New categories: indexing and slicing that can panic on untrusted input;
+standard-library functions re-implemented by hand; begin/end pairs that
+can be left half done.
+
+- **fixed** (new): `Registry` held a pidfd for every forked child, and
+  `Teams` a team, until a `disconnect`; a child that died before its first
+  servercall (`fork` then `_exit`) leaked both until its PID was reused.
+  `Registry::sweep` now forgets the dead and returns their PIDs, and the
+  server drops their teams, after each `connect` and `fork`. Amortized: it
+  looks only when the table has doubled since the last sweep. Test:
+  `a_sweep_forgets_the_dead_and_keeps_the_living` (64 forked children).
+- **fixed** (new): hand-rolled `str` functions: `starts_with` and then a
+  slice at the key's length (`hyclone-auth/src/procfs.rs`) is
+  `strip_prefix`; a loop walking back to a character boundary
+  (`hyclone-kernel/src/port.rs` `truncate_name`) is
+  `str::floor_char_boundary`.
+- **fine**: every other index or slice is bounded by a check just before
+  it (FFI section index, `thread_info` name copy, heap chunk copy). The
+  connection lifecycle pairs are structural: `handle` always ends with
+  `disconnect`.
+
 ## Next categories
 
 Try at least one of these each pass; move it to the log when done.
@@ -139,7 +162,6 @@ Try at least one of these each pass; move it to the log when done.
   `i32` (related to O1/O2).
 - Arithmetic on untrusted input from the *guest* (servercall arguments,
   remote memory); `hpkg` was done in pass 2.
-- Slicing and indexing on untrusted input (`[a..b]` panics).
 - Allocation sized by a guest's arguments (servercalls), now that `hpkg`
   is done.
 - Blocking without a timeout (socket reads, condition variables).
@@ -150,5 +172,7 @@ Try at least one of these each pass; move it to the log when done.
 - `Drop` impls that do fallible work and swallow errors.
 - Panicking standard calls beyond `thread::spawn`: `Vec` growth that can
   abort, `RefCell`-style borrows, `Duration` arithmetic, `Instant` math.
-- Guards and RAII elsewhere: every other manual pair (lock/unlock,
-  open/close, register/unregister).
+- Resources whose lifetime is tied to a process the server does not own
+  (ports and semaphores of a dead team, once R2a ports them).
+- `HashMap` with default hashing keyed by guest-chosen values (HashDoS is
+  moot with SipHash; check nothing uses a weaker hasher).

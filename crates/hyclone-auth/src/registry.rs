@@ -21,7 +21,12 @@ pub enum AttachResult {
 #[derive(Debug, Default)]
 pub struct Registry {
     processes: Mutex<HashMap<i32, Arc<PidFd>>>,
+    /// The table size at which [`Registry::sweep`] next looks for the dead.
+    next_sweep: Mutex<usize>,
 }
+
+/// The smallest table [`Registry::sweep`] bothers with.
+const MIN_SWEEP: usize = 64;
 
 impl Registry {
     /// An empty registry.
@@ -79,6 +84,53 @@ impl Registry {
             return Err(AuthError::Refused("not a child of the caller"));
         }
         Ok(self.insert(pid, Arc::new(pidfd)))
+    }
+
+    /// Forgets the processes that died without being detached (a forked
+    /// child that never connected, a client killed mid-call) and returns
+    /// their pids, so callers can drop what they keep for them. Their
+    /// pidfds are closed.
+    ///
+    /// Amortized: it only looks once the table has doubled since the last
+    /// sweep (and holds at least 64), so calling it after every attach costs
+    /// O(1) liveness checks per attach.
+    pub fn sweep(&self) -> Vec<i32> {
+        let mut processes = self
+            .processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut next = self
+            .next_sweep
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if processes.len() < (*next).max(MIN_SWEEP) {
+            return Vec::new();
+        }
+        let dead: Vec<i32> = processes
+            .iter()
+            .filter(|(_, pidfd)| !pidfd.is_alive())
+            .map(|(&pid, _)| pid)
+            .collect();
+        for pid in &dead {
+            processes.remove(pid);
+        }
+        *next = processes.len().saturating_mul(2);
+        dead
+    }
+
+    /// The number of processes held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.processes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Whether no process is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Stops holding `pid`.
