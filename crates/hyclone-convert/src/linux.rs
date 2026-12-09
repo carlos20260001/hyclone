@@ -1,7 +1,7 @@
 //! The Linux values the conversions use (x86_64 and the generic Linux ABI).
 //! `tests/linux_values.rs` checks each against `libc` on the build machine.
 
-#![allow(
+#![expect(
     missing_docs,
     reason = "the names are the Linux constants' own; tests/linux_values.rs checks each"
 )]

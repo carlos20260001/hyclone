@@ -10,7 +10,7 @@ use crate::{AuthError, PidFd, procfs};
 
 /// The option lengths `getsockopt` takes, checked at compile time to fit a
 /// `socklen_t`.
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "the assert above the cast proves it fits"
 )]
@@ -18,7 +18,7 @@ const UCRED_LENGTH: libc::socklen_t = {
     assert!(size_of::<libc::ucred>() <= libc::socklen_t::MAX as usize);
     size_of::<libc::ucred>() as libc::socklen_t
 };
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     reason = "the assert above the cast proves it fits"
 )]

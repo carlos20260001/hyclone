@@ -35,5 +35,5 @@ pub use errors::*;
 pub use generated::*;
 
 /// A guest status code: `B_OK` (0) or a negative error such as `B_BAD_VALUE`.
-#[allow(non_camel_case_types, reason = "the C type's name")]
+#[expect(non_camel_case_types, reason = "the C type's name")]
 pub type status_t = i32;

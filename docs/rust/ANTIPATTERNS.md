@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 11.**
+Goal: at least 100 passes. **Passes done: 12.**
 
 ## Open findings
 
@@ -269,6 +269,27 @@ New category: exemptions without a stated reason.
 - **fixed** (new): CI ran clippy without `--keep-going`, so a failing crate
   hid the warnings of the crates after it; it keeps going now.
 
+### Pass 12 — 2026-12-09
+
+New categories: the side workspaces (`xtask`, `fuzz`) under the gate;
+`#[allow]` versus `#[expect]`; a test harness that does less than it says.
+
+- **fixed** (new): the fuzz target read raw data only from the TOC's top
+  level and its direct children, though its README says it feeds every
+  attribute: data nested deeper (files inside directories, their extended
+  attributes, most of a real package) never reached `read_raw` under
+  fuzzing. It walks every attribute at every depth now, and also runs
+  `validate_toc`, which the C++ front end relies on. Checked: built with
+  nightly and `cargo-fuzz`, 201 465 runs in 3 minutes from the test
+  package, no crash (coverage 1005, 414 MB RSS).
+- **fixed** (new): exemptions whose lint is sure to fire are `#[expect]`
+  now (the two `socklen_t` constants, `status_t`, the Linux constants'
+  docs), so they fail the gate once they are no longer needed. The
+  generated-bindings wrappers stay `allow`: what bindgen emits varies.
+- **fine**: `xtask` passes clippy with `-D warnings` and the workspace's
+  cast, `unsafe` and reason lints (it has none of those constructs). The
+  fuzz target has no casts, `unsafe` or exemptions.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -314,7 +335,8 @@ Try at least one of these each pass; move it to the log when done.
   connection map): can a caller break what the container keeps?
 - `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
   `arithmetic_side_effects` on the `hpkg` and server code only).
-- `#[allow]` versus `#[expect]`: an `expect` fails when its lint no
-  longer fires, so stale exemptions cannot linger.
-- The separate `xtask` and `fuzz` workspaces: they do not share the
-  workspace lints; scan them with the same gate.
+- A seed corpus in the repository for the fuzz target (the hostile-test
+  packages and the pass-2 crash input), so every run starts from known
+  edge cases.
+- Fuzz the other parsers: `hyclone-proto` request decoding and the `/proc`
+  readers in `hyclone-auth` and `thread_info`.
