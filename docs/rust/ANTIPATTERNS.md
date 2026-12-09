@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 5.**
+Goal: at least 100 passes. **Passes done: 6.**
 
 ## Open findings
 
@@ -172,6 +172,39 @@ invariant, iterator chains collected only to be iterated again.
   fields elsewhere are reports (`Header`, `PortInfo`, `MessageInfo`,
   `ThreadInfo`, `Entry`) or read-only through `&`. The `/proc` stat fields
   are collected because they are read by position.
+
+### Pass 6 — 2026-12-09
+
+New categories: `&mut` access from containers, integer division by an
+outside value, blocking without a timeout, discarded `Result`s, string
+errors in the server.
+
+- **fixed** (new): `ServerError::Runtime(String)` flattened every start-up
+  failure into text: the `io::Error` behind a failure was lost as a
+  source, and a security refusal (wrong owner or mode, a symlink, a
+  non-socket in the way) could not be told from an I/O error. Now
+  `ServerError::Io { action, path, source }` and
+  `ServerError::Refused { path, reason: Refusal }`. The security suite's
+  refusals still pass (it checks exit status, not text).
+- **fine**: `IdTable` hands out no `&mut`; its id search is bounded by the
+  objects held. Divisions: by the header's chunk size (checked non-zero)
+  or `.max(1)`. Blocking: a connection thread waits on its socket without
+  a timeout, which is how a guest idles between calls, and the connection
+  bound caps them; kernel waits use the guest's own timeout. `let _ =`:
+  best-effort cleanup of the shared-memory directory and test teardown.
+
+## Tools considered
+
+- **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
+  2026-12-09): a formal verifier for Rust in Lean 4, aimed at `unsafe`
+  code. Not usable on this workspace yet: its Profile v1 verifies only a
+  pointer-free scalar subset without returning calls, whole crates only
+  with no dependencies, and it refuses a workspace with
+  `rust-toolchain.toml` or a `.cargo/config.toml` that redirects sources
+  (both here: the pinned toolchain and the vendored crates). It is built
+  with Nix and needs proofs and specifications written in Lean. Revisit
+  when it supports pointers and dependencies; the first candidate would be
+  `hyclone-auth`'s `Plain`/`RemotePtr` code, the main `unsafe` surface.
 
 ## Next categories
 

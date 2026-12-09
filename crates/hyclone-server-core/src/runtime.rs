@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    ServerError,
+    Refusal, ServerError,
     sys::{self, Unlink},
 };
 
@@ -52,26 +52,19 @@ impl RuntimeDir {
 
         let name = path
             .file_name()
-            .ok_or_else(|| ServerError::Runtime(format!("{}: no name", path.display())))?;
+            .ok_or_else(|| ServerError::refused(path, Refusal::NoName))?;
         let parent = path.parent().unwrap_or(Path::new("/"));
         let parent_fd = sys::open_dir(None, parent.as_os_str().as_bytes(), false)
-            .map_err(|e| ServerError::Runtime(format!("cannot open {}: {e}", parent.display())))?;
+            .map_err(ServerError::io("open", parent))?;
         sys::make_dir(parent_fd.as_fd(), name.as_bytes(), 0o700)
-            .map_err(|e| ServerError::Runtime(format!("cannot create {}: {e}", path.display())))?;
-        let dir = sys::open_dir(Some(parent_fd.as_fd()), name.as_bytes(), true).map_err(|_| {
-            ServerError::Runtime(format!(
-                "refusing to use {}: not a directory (symlinks are not followed)",
-                path.display()
-            ))
-        })?;
-        let (owner, mode) = sys::owner_and_mode(dir.as_fd())
-            .map_err(|e| ServerError::Runtime(format!("{}: {e}", path.display())))?;
-        if owner != sys::user().0 || mode & 0o077 != 0 {
-            return Err(ServerError::Runtime(format!(
-                "refusing to use {}: it must be owned by uid {} with mode 0700",
-                path.display(),
-                sys::user().0
-            )));
+            .map_err(ServerError::io("create", path))?;
+        let dir = sys::open_dir(Some(parent_fd.as_fd()), name.as_bytes(), true)
+            .map_err(|_| ServerError::refused(path, Refusal::NotADirectory))?;
+        let (owner, mode) =
+            sys::owner_and_mode(dir.as_fd()).map_err(ServerError::io("check", path))?;
+        let uid = sys::user().0;
+        if owner != uid || mode & 0o077 != 0 {
+            return Err(ServerError::refused(path, Refusal::OwnerOrMode { uid }));
         }
         Ok(Self {
             path: path.to_path_buf(),
@@ -92,17 +85,13 @@ impl RuntimeDir {
     ///
     /// `shm` cannot be created, or is not a directory owned by this user.
     pub fn prepare_shm(&self) -> Result<OwnedFd, ServerError> {
-        let refuse = || {
-            ServerError::Runtime(format!(
-                "refusing to use {}/{SHM}: not a directory owned by this user",
-                self.path.display()
-            ))
-        };
+        let uid = sys::user().0;
+        let refuse = || ServerError::refused(self.path.join(SHM), Refusal::OwnerOrMode { uid });
         sys::make_dir(self.dir.as_fd(), SHM.as_bytes(), 0o700).map_err(|_| refuse())?;
         let shm =
             sys::open_dir(Some(self.dir.as_fd()), SHM.as_bytes(), true).map_err(|_| refuse())?;
         let (owner, _) = sys::owner_and_mode(shm.as_fd()).map_err(|_| refuse())?;
-        if owner != sys::user().0 {
+        if owner != uid {
             return Err(refuse());
         }
         sys::set_mode(shm.as_fd(), 0o700).map_err(|_| refuse())?;
@@ -126,18 +115,14 @@ impl RuntimeDir {
             Ok(None) => {}
             Ok(Some(true)) => {
                 sys::unlink_at(self.dir.as_fd(), SOCKET.as_bytes(), Unlink::File)
-                    .map_err(|e| ServerError::Runtime(format!("{}: {e}", path.display())))?;
+                    .map_err(ServerError::io("remove", &path))?;
             }
             Ok(Some(false)) => {
-                return Err(ServerError::Runtime(format!(
-                    "{} exists and is not a socket",
-                    path.display()
-                )));
+                return Err(ServerError::refused(path, Refusal::NotASocket));
             }
-            Err(e) => return Err(ServerError::Runtime(format!("{}: {e}", path.display()))),
+            Err(e) => return Err(ServerError::io("check", &path)(e)),
         }
-        sys::listen_private(&path)
-            .map_err(|e| ServerError::Runtime(format!("bind {}: {e}", path.display())))
+        sys::listen_private(&path).map_err(ServerError::io("bind", &path))
     }
 
     /// Opens `server.log` for writing (not following a symlink).
@@ -147,7 +132,7 @@ impl RuntimeDir {
     /// The log cannot be created.
     pub fn open_log(&self) -> Result<std::fs::File, ServerError> {
         sys::create_file(self.dir.as_fd(), LOG.as_bytes(), 0o600)
-            .map_err(|e| ServerError::Runtime(format!("{}/{LOG}: {e}", self.path.display())))
+            .map_err(ServerError::io("create", self.path.join(LOG)))
     }
 }
 
