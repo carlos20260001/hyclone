@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 7.**
+Goal: at least 100 passes. **Passes done: 8.**
 
 ## Open findings
 
@@ -207,6 +207,20 @@ panicking standard calls (UTF-8 conversion, `parse`).
   loops (truncations, byte flips) assert a property of each input, where
   stopping at the first failure is enough.
 
+### Pass 8 — 2026-12-09
+
+New categories: golden comparisons that print two whole texts on failure;
+large enum variants.
+
+- **fixed** (new): the reader's golden test compared its 202-line dump
+  with the C++ reader's through `assert_eq!`, which on failure prints both
+  texts in full. `assert_same_lines` (in `hpkg/tests/reader.rs`) now names
+  the first differing line, shows both versions of it, and both line
+  counts; two `should_panic` tests check the report.
+- **fine**: large enum variants are `clippy::large_enum_variant`, which the
+  `-D warnings` gate already enforces; nothing outside the generated
+  bindings allows it.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -240,7 +254,6 @@ Try at least one of these each pass; move it to the log when done.
   is done.
 - Blocking without a timeout (socket reads, condition variables).
 - Logging: `eprintln!` instead of a structured log (operability parity).
-- Large enum variants (`Raw::Inline(Vec)` is fine; check the others).
 - `Drop` impls that do fallible work and swallow errors.
 - Panicking standard calls beyond `thread::spawn` and time arithmetic:
   `Vec` growth that can abort, `String::from_utf8` unwraps, integer
@@ -251,5 +264,6 @@ Try at least one of these each pass; move it to the log when done.
   moot with SipHash; check nothing uses a weaker hasher).
 - `&mut` access handed out by other containers (`IdTable`, the server's
   connection map): can a caller break what the container keeps?
-- Golden comparisons that print two whole dumps on failure
-  (`hpkg/tests/reader.rs`): report the first differing line instead.
+- Lints the gate does not run: `clippy::pedantic` groups worth adopting
+  one by one (`cast_possible_truncation`, `needless_pass_by_value`,
+  `missing_errors_doc`), as a scan.

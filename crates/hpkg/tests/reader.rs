@@ -22,7 +22,11 @@ fn open(bytes: &[u8]) -> Result<Package<Cursor<&[u8]>>, Error> {
 #[test]
 fn same_dump_as_the_cpp_reader() {
     let mut package = open(PACKAGE).unwrap();
-    assert_eq!(common::dump(&mut package).unwrap(), CPP_DUMP);
+    assert_same_lines(
+        &common::dump(&mut package).unwrap(),
+        CPP_DUMP,
+        "the dump (against the C++ reader's)",
+    );
 }
 
 #[test]
@@ -91,4 +95,38 @@ fn not_a_package() {
             ..
         })
     ));
+}
+
+#[test]
+#[should_panic(expected = "differs at line 2")]
+fn a_dump_difference_names_its_line() {
+    assert_same_lines("a\nb\nc", "a\nx\nc", "a dump");
+}
+
+#[test]
+#[should_panic(expected = "got:      <end>")]
+fn a_shorter_dump_is_a_difference() {
+    assert_same_lines("a", "a\nb", "a dump");
+}
+
+/// Asserts that `actual` and `expected` have the same lines, reporting the
+/// first line that differs (with its number) instead of two whole texts.
+#[track_caller]
+pub fn assert_same_lines(actual: &str, expected: &str, what: &str) {
+    let (mut a, mut e) = (actual.lines(), expected.lines());
+    let mut number = 1;
+    loop {
+        match (a.next(), e.next()) {
+            (None, None) => return,
+            (x, y) if x == y => number += 1,
+            (x, y) => panic!(
+                "{what} differs at line {number}:\n  got:      {}\n  expected: {}\n\
+                 ({} lines against {})",
+                x.unwrap_or("<end>"),
+                y.unwrap_or("<end>"),
+                actual.lines().count(),
+                expected.lines().count()
+            ),
+        }
+    }
 }
