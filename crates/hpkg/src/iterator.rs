@@ -9,7 +9,7 @@
 use std::io::{Read, Seek};
 
 use crate::{
-    Attribute, AttributeId, AttributeType, Error, HeapCoordinates, IntValue, Raw, Value,
+    Attribute, AttributeId, AttributeType, Error, HeapCoordinates, IntValue, Limit, Raw, Value,
     heap::HeapReader, limits,
 };
 
@@ -52,7 +52,7 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
 
     fn read_list(&mut self, depth: usize) -> Result<Vec<Attribute>, Error> {
         if depth > limits::MAX_DEPTH {
-            return Err(Error::Invalid("attributes are nested too deeply"));
+            return Err(Error::LimitExceeded(Limit::Depth));
         }
         let mut list = Vec::new();
         loop {
@@ -65,8 +65,8 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
     }
 
     fn read_attribute(&mut self, tag: u64, depth: usize) -> Result<Attribute, Error> {
-        let id =
-            AttributeId::from_number(tag & 0x7f).ok_or(Error::Invalid("unknown attribute id"))?;
+        let id = AttributeId::from_number(tag & 0x7f)
+            .ok_or(Error::attributes("unknown attribute id"))?;
         let kind = (tag >> 7) & 0x7;
         let has_children = (tag >> 10) & 0x1 != 0;
         let encoding = (tag >> 11) & 0x3;
@@ -86,14 +86,14 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
                 ENCODING_STRING_INLINE => Value::String(self.read_c_string()?),
                 ENCODING_STRING_TABLE => {
                     let index = usize::try_from(self.leb128()?)
-                        .map_err(|_| Error::Invalid("string index"))?;
+                        .map_err(|_| Error::attributes("string index"))?;
                     let string = self
                         .strings
                         .get(index)
-                        .ok_or(Error::Invalid("string index outside the table"))?;
+                        .ok_or(Error::attributes("string index outside the table"))?;
                     Value::String(string.clone())
                 }
-                _ => return Err(Error::Invalid("unknown string encoding")),
+                _ => return Err(Error::attributes("unknown string encoding")),
             },
             TYPE_RAW => match encoding {
                 ENCODING_RAW_INLINE => {
@@ -105,9 +105,9 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
                     let offset = self.leb128()?;
                     Value::Raw(Raw::Heap(HeapCoordinates::new(offset, length)))
                 }
-                _ => return Err(Error::Invalid("unknown raw encoding")),
+                _ => return Err(Error::attributes("unknown raw encoding")),
             },
-            _ => return Err(Error::Invalid("unknown attribute type")),
+            _ => return Err(Error::attributes("unknown attribute type")),
         };
 
         let expected = id.value_type();
@@ -117,7 +117,7 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
             Value::Raw(_) => AttributeType::Raw,
         };
         if expected != actual {
-            return Err(Error::Invalid("attribute has the wrong type for its id"));
+            return Err(Error::attributes("attribute has the wrong type for its id"));
         }
 
         let children = if has_children {
@@ -134,7 +134,7 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
 
     fn next_byte(&mut self) -> Result<u8, Error> {
         if self.offset >= self.end {
-            return Err(Error::Invalid("attribute data runs past its section"));
+            return Err(Error::attributes("attribute data runs past its section"));
         }
         let byte = self.heap.byte(self.offset)?;
         self.offset += 1;
@@ -144,7 +144,7 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
     fn read_bytes(&mut self, length: u64) -> Result<Vec<u8>, Error> {
         let end = self.offset.checked_add(length).filter(|&e| e <= self.end);
         if end.is_none() {
-            return Err(Error::Invalid("attribute data runs past its section"));
+            return Err(Error::attributes("attribute data runs past its section"));
         }
         let bytes = self.heap.read(HeapCoordinates::new(self.offset, length))?;
         self.offset += length;
@@ -170,7 +170,7 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
             let byte = self.next_byte()?;
             let part = u64::from(byte & 0x7f);
             if shift >= 64 || (shift == 63 && part > 1) {
-                return Err(Error::Invalid("number does not fit 64 bits"));
+                return Err(Error::attributes("number does not fit 64 bits"));
             }
             result |= part << shift;
             if byte & 0x80 == 0 {

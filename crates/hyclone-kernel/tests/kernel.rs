@@ -7,8 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use haiku_abi::{B_BAD_PORT_ID, B_BAD_SEM_ID, B_BAD_VALUE, B_TIMED_OUT, B_WOULD_BLOCK};
-use hyclone_kernel::{IdTable, Message, Port, Semaphore, Timeout, Workers};
+use hyclone_kernel::{IdTable, Message, Port, Semaphore, Status, Timeout, Workers};
 
 const SHORT: Duration = Duration::from_millis(50);
 
@@ -36,8 +35,8 @@ fn timeouts_from_guest_values() {
 
 #[test]
 fn port_capacity_is_checked() {
-    assert_eq!(Port::new(1, 0, "p").err(), Some(B_BAD_VALUE));
-    assert_eq!(Port::new(1, 4097, "p").err(), Some(B_BAD_VALUE));
+    assert_eq!(Port::new(1, 0, "p").err(), Some(Status::BAD_VALUE));
+    assert_eq!(Port::new(1, 4097, "p").err(), Some(Status::BAD_VALUE));
     assert!(Port::new(1, 4096, "p").is_ok());
 }
 
@@ -64,7 +63,7 @@ fn port_messages_are_fifo_and_counted() {
     }
     assert_eq!(
         port.write(message(4, b""), Timeout::Immediate, &workers),
-        Err(B_WOULD_BLOCK)
+        Err(Status::WOULD_BLOCK)
     );
 
     let info = port.message_info(Timeout::Immediate, &workers).unwrap();
@@ -89,7 +88,7 @@ fn port_messages_are_fifo_and_counted() {
     );
     assert_eq!(
         port.read(Timeout::Immediate, &workers).err(),
-        Some(B_WOULD_BLOCK)
+        Some(Status::WOULD_BLOCK)
     );
 }
 
@@ -100,7 +99,7 @@ fn port_timeouts() {
     let start = Instant::now();
     assert_eq!(
         port.read(Timeout::After(SHORT), &workers).err(),
-        Some(B_TIMED_OUT)
+        Some(Status::TIMED_OUT)
     );
     assert!(start.elapsed() >= SHORT);
 
@@ -108,12 +107,12 @@ fn port_timeouts() {
         .unwrap();
     assert_eq!(
         port.write(message(2, b"b"), Timeout::After(SHORT), &workers),
-        Err(B_TIMED_OUT)
+        Err(Status::TIMED_OUT)
     );
     // A negative guest timeout waits for no time and reports a timeout.
     assert_eq!(
         port.write(message(2, b"b"), Timeout::relative_micros(-1), &workers),
-        Err(B_TIMED_OUT)
+        Err(Status::TIMED_OUT)
     );
 }
 
@@ -150,17 +149,17 @@ fn closed_port_keeps_its_messages() {
     port.write(message(1, b"x"), Timeout::Immediate, &workers)
         .unwrap();
     port.close().unwrap();
-    assert_eq!(port.close(), Err(B_BAD_PORT_ID));
+    assert_eq!(port.close(), Err(Status::BAD_PORT_ID));
     assert_eq!(
         port.write(message(2, b""), Timeout::Immediate, &workers),
-        Err(B_BAD_PORT_ID)
+        Err(Status::BAD_PORT_ID)
     );
     assert_eq!(port.read(Timeout::Immediate, &workers).unwrap().code, 1);
     // The C++ server's behaviour, kept for parity (ARCHITECTURE.md §15): a
     // closed, empty port times out instead of failing at once.
     assert_eq!(
         port.read(Timeout::After(SHORT), &workers).err(),
-        Some(B_TIMED_OUT)
+        Some(Status::TIMED_OUT)
     );
 }
 
@@ -174,7 +173,7 @@ fn deleting_a_port_wakes_its_waiters() {
     };
     thread::sleep(SHORT);
     port.delete();
-    assert_eq!(reader.join().unwrap().err(), Some(B_BAD_PORT_ID));
+    assert_eq!(reader.join().unwrap().err(), Some(Status::BAD_PORT_ID));
 }
 
 #[test]
@@ -187,16 +186,20 @@ fn a_blocked_call_gives_its_worker_slot_back() {
 
     let reader = {
         let (port, w, done) = (Arc::clone(&port), workers.clone(), done.clone());
-        workers.spawn(move || {
-            let result = port.read(Timeout::Never, &w);
-            done.send(result.map(|m| m.code)).unwrap();
-        })
+        workers
+            .spawn(move || {
+                let result = port.read(Timeout::Never, &w);
+                done.send(result.map(|m| m.code)).unwrap();
+            })
+            .unwrap()
     };
     thread::sleep(SHORT);
     assert_eq!(workers.free(), 1, "the blocked reader gave its slot back");
     let writer = {
         let (port, w) = (Arc::clone(&port), workers.clone());
-        workers.spawn(move || port.write(message(5, b""), Timeout::Never, &w).unwrap())
+        workers
+            .spawn(move || port.write(message(5, b""), Timeout::Never, &w).unwrap())
+            .unwrap()
     };
     assert_eq!(
         finished.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -210,21 +213,21 @@ fn a_blocked_call_gives_its_worker_slot_back() {
 #[test]
 fn semaphore_counts() {
     let workers = Workers::new(4);
-    assert_eq!(Semaphore::new(1, -1, "s").err(), Some(B_BAD_VALUE));
+    assert_eq!(Semaphore::new(1, -1, "s").err(), Some(Status::BAD_VALUE));
     let sem = Semaphore::new(3, 2, "s").unwrap();
     sem.acquire(2, Timeout::Immediate, &workers).unwrap();
     assert_eq!(sem.count(), 0);
     assert_eq!(
         sem.acquire(1, Timeout::Immediate, &workers),
-        Err(B_WOULD_BLOCK)
+        Err(Status::WOULD_BLOCK)
     );
     assert_eq!(
         sem.acquire(0, Timeout::Immediate, &workers),
-        Err(B_BAD_VALUE)
+        Err(Status::BAD_VALUE)
     );
     sem.release(3).unwrap();
     sem.acquire(3, Timeout::Immediate, &workers).unwrap();
-    assert_eq!(sem.release(0), Err(B_BAD_VALUE));
+    assert_eq!(sem.release(0), Err(Status::BAD_VALUE));
     assert_eq!(sem.info().team, 3);
 }
 
@@ -234,7 +237,7 @@ fn semaphore_waits_and_times_out() {
     let sem = Arc::new(Semaphore::new(1, 0, "w").unwrap());
     assert_eq!(
         sem.acquire(1, Timeout::After(SHORT), &workers),
-        Err(B_TIMED_OUT)
+        Err(Status::TIMED_OUT)
     );
 
     let waiter = {
@@ -267,8 +270,8 @@ fn deleting_a_semaphore_wakes_its_waiters() {
     };
     thread::sleep(SHORT);
     sem.delete();
-    assert_eq!(waiter.join().unwrap(), Err(B_BAD_SEM_ID));
-    assert_eq!(sem.release(1), Err(B_BAD_SEM_ID));
+    assert_eq!(waiter.join().unwrap(), Err(Status::BAD_SEM_ID));
+    assert_eq!(sem.release(1), Err(Status::BAD_SEM_ID));
 }
 
 #[test]

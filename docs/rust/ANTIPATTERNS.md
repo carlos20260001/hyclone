@@ -26,14 +26,13 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
+Goal: at least 100 passes. **Passes done: 3.**
+
 ## Open findings
 
 | Id | Finding | Where | Plan |
 |---|---|---|---|
-| O1 | `Status` is a type alias for `i32`, so `Err(B_OK)` compiles and any integer passes as an error | `hyclone-kernel/src/lib.rs:32`, every `Result<_, Status>` | A `#[repr(transparent)]` newtype over a non-zero `i32` (`NonZeroI32`: `B_OK` cannot be an error), constants for the codes, `From` for the wire word; one crate at a time |
-| O2 | Primitive obsession: guest and host values (errno, open flags, seek modes) are all `i32`, so a Linux value passed where a guest one is expected compiles | `hyclone-convert/src/lib.rs` | Newtypes `GuestErrno`/`LinuxErrno` and so on; the parity test converts at its edge. Do it when the first syscall handler uses these (R2e) |
-| O3 | Stringly error detail: `hpkg::Error::Invalid(&'static str)` carries about 30 different messages; callers cannot tell the cases apart | `hpkg/src/error.rs` and its users | Only if a caller needs to tell them apart; the messages are for people. Revisit when hpkgvfs (R2e) handles errors |
-| O4 | One OS thread per connection, without a bound (the C++ server's design, ported as is); `Workers` bounds the calls running, not the threads | `hyclone-server-core/src/server.rs` `serve` | The server is per user, so only the user can exhaust it. Bound connections, or move to an event loop, when R2 has more calls |
+None. (O1–O4 were fixed in pass 3.)
 
 ## Pass log
 
@@ -97,6 +96,41 @@ arithmetic and allocation sized by untrusted input.
   allocations sized by the file are bounded by data already read (string
   table, stored chunks) or by `MAX_CHUNK_SIZE` (decompression).
 
+### Pass 3 — 2026-12-09
+
+Resolved the open findings, then new categories: memory orderings on
+atomics, `Clone` on types that stand for a unique resource.
+
+- **fixed** O1: `Status` is a `#[repr(transparent)]` newtype over
+  `NonZeroI32` (`hyclone-kernel/src/status.rs`), with named codes;
+  `Err(B_OK)` no longer compiles, and `Option<Status>` costs no space.
+  `Port::delete` always returned `B_OK`, so it returns nothing now. The
+  server builds its reply word with `status_word`.
+- **fixed** O2: `hyclone-convert` takes and returns `LinuxErrno`/
+  `GuestErrno`, `GuestOpenFlags`/`LinuxOpenFlags`, `GuestWhence`/
+  `LinuxWhence`; a guest value can no longer be passed as a Linux one. The
+  parity test (over 400 C++ cases) unwraps at its edge.
+- **fixed** O3: `hpkg::Error::Invalid { part, problem }`: callers can tell
+  header, heap, string table, attributes and TOC apart (`Part`); limits are
+  a separate `LimitExceeded(Limit)`, since a too-large package is not a
+  broken one. Tests now check which part failed.
+- **fixed** O4: the server serves at most `MAX_CONNECTIONS` (16384) at
+  once, each place held by a guard; connection threads get a 512 KiB stack.
+  Test: `connections_beyond_the_limit_are_closed_and_places_come_back`.
+- **fixed** (new): `std::thread::spawn` panics when the system refuses a
+  thread, and with `panic = "abort"` that killed the server: the C++
+  server's G1 death, waiting in the Rust one. `serve` and `Workers::spawn`
+  use `thread::Builder` and drop that one connection or call instead.
+- **fixed** (new): `Workers` took and gave slots by hand (`take()` …
+  `give()`); a call that panicked in an unwinding build leaked its slot
+  for good. Slots are now guards (`Slot`, `GivenUp`) that give back or
+  take back on drop.
+- **fine**: atomics: one `Relaxed` (connection ids, which need uniqueness,
+  not order), the place counter uses acquire/release. `Clone`: `Peer` and
+  `ProcessHandle` share one pidfd through an `Arc`; `PidFd` itself is not
+  `Clone`, so no descriptor has two owners.
+- Security suite on the Rust server: 25 checks pass.
+
 ## Next categories
 
 Try at least one of these each pass; move it to the log when done.
@@ -108,11 +142,13 @@ Try at least one of these each pass; move it to the log when done.
 - Slicing and indexing on untrusted input (`[a..b]` panics).
 - Allocation sized by a guest's arguments (servercalls), now that `hpkg`
   is done.
-- Atomics: is every `Ordering::Relaxed` right?
 - Blocking without a timeout (socket reads, condition variables).
 - Logging: `eprintln!` instead of a structured log (operability parity).
-- `Clone` derived on handle-like types that should not be duplicated.
 - `pub` fields that let callers break an invariant.
 - Iterator chains collected into a `Vec` only to be iterated again.
 - Large enum variants (`Raw::Inline(Vec)` is fine; check the others).
 - `Drop` impls that do fallible work and swallow errors.
+- Panicking standard calls beyond `thread::spawn`: `Vec` growth that can
+  abort, `RefCell`-style borrows, `Duration` arithmetic, `Instant` math.
+- Guards and RAII elsewhere: every other manual pair (lock/unlock,
+  open/close, register/unregister).

@@ -53,7 +53,7 @@ impl<R: Read + Seek> HeapReader<R> {
         let size = header.heap_size_uncompressed;
         let chunk_size = header.chunk_size;
         let count = size.div_ceil(chunk_size);
-        let count_usize = usize::try_from(count).map_err(|_| Error::Invalid("chunk count"))?;
+        let count_usize = usize::try_from(count).map_err(|_| Error::heap("chunk count"))?;
         let stored_size = header.heap_size_compressed;
         let heap_start = u64::from(header.header_size);
 
@@ -63,9 +63,9 @@ impl<R: Read + Seek> HeapReader<R> {
         let file_length = reader.seek(SeekFrom::End(0))?;
         let heap_end = heap_start
             .checked_add(stored_size)
-            .ok_or(Error::Invalid("heap offset overflows"))?;
+            .ok_or(Error::heap("heap offset overflows"))?;
         if heap_end > file_length {
-            return Err(Error::Invalid("heap is larger than the file"));
+            return Err(Error::heap("heap is larger than the file"));
         }
 
         let mut chunks = Vec::new();
@@ -73,20 +73,17 @@ impl<R: Read + Seek> HeapReader<R> {
             let table_length = 2 * (count - 1);
             let table_start = stored_size
                 .checked_sub(table_length)
-                .ok_or(Error::Invalid("chunk size table does not fit the heap"))?;
+                .ok_or(Error::heap("chunk size table does not fit the heap"))?;
             // Only now is the count known to be backed by data in the file
             // (two bytes per chunk), so it may size an allocation.
             chunks.reserve_exact(count_usize);
             reader.seek(SeekFrom::Start(
                 heap_start
                     .checked_add(table_start)
-                    .ok_or(Error::Invalid("heap offset"))?,
+                    .ok_or(Error::heap("heap offset"))?,
             ))?;
-            let mut table = vec![
-                0u8;
-                usize::try_from(table_length)
-                    .map_err(|_| Error::Invalid("chunk table"))?
-            ];
+            let mut table =
+                vec![0u8; usize::try_from(table_length).map_err(|_| Error::heap("chunk table"))?];
             reader.read_exact(&mut table).map_err(truncated)?;
 
             let mut file_offset = heap_start;
@@ -95,7 +92,7 @@ impl<R: Read + Seek> HeapReader<R> {
             for (index, pair) in pairs.iter().enumerate() {
                 let stored_length = u64::from(u16::from_be_bytes(*pair)) + 1;
                 if stored_length > size {
-                    return Err(Error::Invalid("chunk is larger than the heap"));
+                    return Err(Error::heap("chunk is larger than the heap"));
                 }
                 chunks.push(Chunk {
                     file_offset,
@@ -108,9 +105,9 @@ impl<R: Read + Seek> HeapReader<R> {
             }
             let last_stored = table_start
                 .checked_sub(total_stored)
-                .ok_or(Error::Invalid("chunk sizes exceed the heap"))?;
+                .ok_or(Error::heap("chunk sizes exceed the heap"))?;
             if last_stored > size {
-                return Err(Error::Invalid("last chunk is larger than the heap"));
+                return Err(Error::heap("last chunk is larger than the heap"));
             }
             chunks.push(Chunk {
                 file_offset,
@@ -135,29 +132,29 @@ impl<R: Read + Seek> HeapReader<R> {
             .offset
             .checked_add(coordinates.length)
             .filter(|&end| end <= self.size)
-            .ok_or(Error::Invalid("range outside the heap"))?;
+            .ok_or(Error::heap("range outside the heap"))?;
         let length =
-            usize::try_from(coordinates.length).map_err(|_| Error::Invalid("range length"))?;
+            usize::try_from(coordinates.length).map_err(|_| Error::heap("range length"))?;
         // Grown as chunks are read: the length is the file's claim, and the
         // chunks may turn out not to hold that much.
         let mut out = Vec::with_capacity(length.min(1 << 20));
         let mut position = coordinates.offset;
         while position < end {
             let index =
-                usize::try_from(position / self.chunk_size).map_err(|_| Error::Invalid("chunk"))?;
+                usize::try_from(position / self.chunk_size).map_err(|_| Error::heap("chunk"))?;
             let within =
-                usize::try_from(position % self.chunk_size).map_err(|_| Error::Invalid("chunk"))?;
+                usize::try_from(position % self.chunk_size).map_err(|_| Error::heap("chunk"))?;
             let data = self.chunk(index)?;
             let available = data
                 .get(within..)
-                .ok_or(Error::Invalid("offset outside its chunk"))?;
+                .ok_or(Error::heap("offset outside its chunk"))?;
             let wanted = usize::try_from(end - position)
                 .unwrap_or(usize::MAX)
                 .min(available.len());
             out.extend_from_slice(&available[..wanted]);
             position += wanted as u64;
             if wanted == 0 {
-                return Err(Error::Invalid("empty heap chunk"));
+                return Err(Error::heap("empty heap chunk"));
             }
         }
         Ok(out)
@@ -166,16 +163,14 @@ impl<R: Read + Seek> HeapReader<R> {
     /// One byte of the uncompressed heap.
     pub(crate) fn byte(&mut self, offset: u64) -> Result<u8, Error> {
         if offset >= self.size {
-            return Err(Error::Invalid("read past the end of the heap"));
+            return Err(Error::heap("read past the end of the heap"));
         }
-        let index =
-            usize::try_from(offset / self.chunk_size).map_err(|_| Error::Invalid("chunk"))?;
-        let within =
-            usize::try_from(offset % self.chunk_size).map_err(|_| Error::Invalid("chunk"))?;
+        let index = usize::try_from(offset / self.chunk_size).map_err(|_| Error::heap("chunk"))?;
+        let within = usize::try_from(offset % self.chunk_size).map_err(|_| Error::heap("chunk"))?;
         self.chunk(index)?
             .get(within)
             .copied()
-            .ok_or(Error::Invalid("offset outside its chunk"))
+            .ok_or(Error::heap("offset outside its chunk"))
     }
 
     /// The decompressed bytes of chunk `index`, read on first use.
@@ -184,12 +179,11 @@ impl<R: Read + Seek> HeapReader<R> {
         let chunk = self
             .chunks
             .get_mut(index)
-            .ok_or(Error::Invalid("chunk index"))?;
+            .ok_or(Error::heap("chunk index"))?;
         if chunk.data.is_none() {
             let stored_length =
-                usize::try_from(chunk.stored_length).map_err(|_| Error::Invalid("chunk length"))?;
-            let length =
-                usize::try_from(chunk.length).map_err(|_| Error::Invalid("chunk length"))?;
+                usize::try_from(chunk.stored_length).map_err(|_| Error::heap("chunk length"))?;
+            let length = usize::try_from(chunk.length).map_err(|_| Error::heap("chunk length"))?;
             self.reader.seek(SeekFrom::Start(chunk.file_offset))?;
             let mut stored = vec![0u8; stored_length];
             self.reader.read_exact(&mut stored).map_err(truncated)?;
@@ -201,7 +195,7 @@ impl<R: Read + Seek> HeapReader<R> {
             } else if stored_length == length {
                 stored
             } else {
-                return Err(Error::Invalid("chunk is stored larger than it is"));
+                return Err(Error::heap("chunk is stored larger than it is"));
             };
             if data.len() != length {
                 return Err(Error::Decompression {
@@ -226,7 +220,7 @@ fn chunk_length(index: u64, count: u64, chunk_size: u64, size: u64) -> u64 {
 
 fn truncated(error: std::io::Error) -> Error {
     match error.kind() {
-        std::io::ErrorKind::UnexpectedEof => Error::Invalid("heap is truncated"),
+        std::io::ErrorKind::UnexpectedEof => Error::heap("heap is truncated"),
         _ => Error::Io(error),
     }
 }
@@ -243,7 +237,7 @@ fn decompress(
         reason,
     };
     match compression {
-        Compression::None => Err(Error::Invalid("compressed chunk in an uncompressed heap")),
+        Compression::None => Err(Error::heap("compressed chunk in an uncompressed heap")),
         Compression::Zlib => {
             miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(stored, length)
                 .map_err(|e| failed(format!("{:?}", e.status)))

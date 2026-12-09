@@ -15,7 +15,7 @@ mod sys;
 mod thread_info;
 
 pub use runtime::{LOG, RuntimeDir, SHM, SOCKET, default_path};
-pub use server::Server;
+pub use server::{MAX_CONNECTIONS, Server};
 pub use thread_info::ThreadInfo;
 
 /// Why the server could not start.

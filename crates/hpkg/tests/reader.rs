@@ -10,7 +10,7 @@ mod common;
 
 use std::io::Cursor;
 
-use hpkg::{Compression, EntryKind, Error, Package};
+use hpkg::{Compression, EntryKind, Error, Package, Part};
 
 const PACKAGE: &[u8] = include_bytes!("fixtures/tipster-1.1.1-1-x86_64.hpkg");
 const CPP_DUMP: &str = include_str!("fixtures/tipster.dump");
@@ -84,5 +84,11 @@ fn byte_flips_are_errors_not_panics() {
 #[test]
 fn not_a_package() {
     assert!(matches!(open(b"not a package"), Err(Error::NotHpkg)));
-    assert!(matches!(open(b""), Err(Error::Invalid(_))));
+    assert!(matches!(
+        open(b""),
+        Err(Error::Invalid {
+            part: Part::Header,
+            ..
+        })
+    ));
 }

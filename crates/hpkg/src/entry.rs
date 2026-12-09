@@ -74,34 +74,34 @@ fn kind_of(attribute: &Attribute) -> Result<EntryKind, Error> {
         0 => Ok(EntryKind::File),
         1 => Ok(EntryKind::Directory),
         2 => Ok(EntryKind::Symlink),
-        _ => Err(Error::Invalid("unknown file type")),
+        _ => Err(Error::toc("unknown file type")),
     }
 }
 
 /// `file:permissions`, or an error if it does not fit a mode.
 fn permissions_of(attribute: &Attribute) -> Result<Option<u32>, Error> {
     int_child(attribute, AttributeId::FilePermissions)
-        .map(|p| u32::try_from(p).map_err(|_| Error::Invalid("permissions out of range")))
+        .map(|p| u32::try_from(p).map_err(|_| Error::toc("permissions out of range")))
         .transpose()
 }
 
 /// An extended attribute's `file:attribute:type`, or an error if out of range.
 fn attribute_type_of(xattr: &Attribute) -> Result<u32, Error> {
     let kind = int_child(xattr, AttributeId::FileAttributeType).unwrap_or(0);
-    u32::try_from(kind).map_err(|_| Error::Invalid("attribute type out of range"))
+    u32::try_from(kind).map_err(|_| Error::toc("attribute type out of range"))
 }
 
 /// Every check [`Entry`] makes on a `dir:entry` attribute and its subtree,
 /// without copying anything.
 fn check(attribute: &Attribute) -> Result<(), Error> {
     if attribute.id != AttributeId::DirectoryEntry {
-        return Err(Error::Invalid(
+        return Err(Error::toc(
             "TOC holds something other than a directory entry",
         ));
     }
     let name = attribute
         .as_bytes()
-        .ok_or(Error::Invalid("directory entry without a name"))?;
+        .ok_or(Error::toc("directory entry without a name"))?;
     validate_entry_name(name)?;
     let kind = kind_of(attribute)?;
     permissions_of(attribute)?;
@@ -114,7 +114,7 @@ fn check(attribute: &Attribute) -> Result<(), Error> {
     let has_children = children.peek().is_some();
     children.try_for_each(check)?;
     if kind != EntryKind::Directory && has_children {
-        return Err(Error::Invalid("a non-directory entry has children"));
+        return Err(Error::toc("a non-directory entry has children"));
     }
     Ok(())
 }

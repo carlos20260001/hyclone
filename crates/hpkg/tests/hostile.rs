@@ -2,7 +2,7 @@
 
 use std::io::Cursor;
 
-use hpkg::{Error, Package};
+use hpkg::{Error, Limit, Package, Part};
 
 /// A minimal package: a header and an uncompressed heap holding `toc`
 /// (preceded by an empty string table) and an empty attributes section.
@@ -79,7 +79,16 @@ fn string_index_outside_the_table_is_refused() {
     let mut toc = vec![(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8, 5, 0];
     toc.push(0);
     let result = entries(&toc);
-    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(Error::Invalid {
+                part: Part::Attributes,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -92,7 +101,10 @@ fn deep_nesting_is_refused() {
     }
     toc.extend(std::iter::repeat_n(0u8, 1001));
     let result = entries(&toc);
-    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::LimitExceeded(Limit::Depth))),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -102,7 +114,16 @@ fn oversized_numbers_are_refused() {
     toc.push(0x01);
     toc.push(0);
     let result = entries(&toc);
-    assert!(matches!(result, Err(Error::Invalid(_))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(Error::Invalid {
+                part: Part::Attributes,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

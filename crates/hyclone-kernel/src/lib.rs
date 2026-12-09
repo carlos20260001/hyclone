@@ -17,6 +17,7 @@
 mod ids;
 mod port;
 mod semaphore;
+mod status;
 mod team;
 mod timeout;
 mod workers;
@@ -24,9 +25,7 @@ mod workers;
 pub use ids::IdTable;
 pub use port::{Message, MessageInfo, Port, PortInfo};
 pub use semaphore::{Semaphore, SemaphoreInfo};
+pub use status::{Status, status_word};
 pub use team::{GuestIds, Team, Teams, Thread};
 pub use timeout::Timeout;
 pub use workers::Workers;
-
-/// A guest status code (`haiku_abi::status_t`).
-pub type Status = haiku_abi::status_t;

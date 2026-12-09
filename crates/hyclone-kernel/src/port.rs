@@ -4,8 +4,6 @@ use std::{
     time::Instant,
 };
 
-use haiku_abi::{B_BAD_PORT_ID, B_BAD_VALUE, B_OK, B_TIMED_OUT, B_WOULD_BLOCK};
-
 use crate::{Status, Timeout, Workers};
 
 /// The longest queue a port may have (`HAIKU_PORT_MAX_QUEUE_LENGTH`).
@@ -79,7 +77,7 @@ impl Port {
     /// The status for a bad capacity.
     pub fn new(team: i32, capacity: i32, name: &str) -> Result<Self, Status> {
         if !(1..=MAX_QUEUE_LENGTH).contains(&capacity) {
-            return Err(B_BAD_VALUE);
+            return Err(Status::BAD_VALUE);
         }
         Ok(Self {
             state: Mutex::new(State {
@@ -153,17 +151,17 @@ impl Port {
         let full = |s: &State| s.messages.len() >= s.capacity as usize;
         if full(&state) {
             if timeout == Timeout::Immediate {
-                return Err(B_WOULD_BLOCK);
+                return Err(Status::WOULD_BLOCK);
             }
             state = self.wait(state, &self.writable, timeout, workers, |s| {
                 s.closed || !full(s)
             });
         }
         if state.deleted || state.closed {
-            return Err(B_BAD_PORT_ID);
+            return Err(Status::BAD_PORT_ID);
         }
         if full(&state) {
-            return Err(B_TIMED_OUT);
+            return Err(Status::TIMED_OUT);
         }
         state.messages.push_back(message);
         self.readable.notify_one();
@@ -184,7 +182,7 @@ impl Port {
     pub fn read(&self, timeout: Timeout, workers: &Workers) -> Result<Message, Status> {
         let state = self.wait_for_message(timeout, workers)?;
         let mut state = state;
-        let message = state.messages.pop_front().ok_or(B_TIMED_OUT)?;
+        let message = state.messages.pop_front().ok_or(Status::TIMED_OUT)?;
         state.total_count = state.total_count.wrapping_add(1);
         self.writable.notify_one();
         Ok(message)
@@ -198,7 +196,11 @@ impl Port {
     /// As for [`Port::read`].
     pub fn message_info(&self, timeout: Timeout, workers: &Workers) -> Result<MessageInfo, Status> {
         let state = self.wait_for_message(timeout, workers)?;
-        let info = state.messages.front().map(|m| m.info).ok_or(B_TIMED_OUT)?;
+        let info = state
+            .messages
+            .front()
+            .map(|m| m.info)
+            .ok_or(Status::TIMED_OUT)?;
         // Nothing was taken: let another reader look too.
         self.readable.notify_one();
         Ok(info)
@@ -221,17 +223,17 @@ impl Port {
         let mut state = self.lock();
         if state.messages.is_empty() {
             if timeout == Timeout::Immediate {
-                return Err(B_WOULD_BLOCK);
+                return Err(Status::WOULD_BLOCK);
             }
             state = self.wait(state, &self.readable, timeout, workers, |s| {
                 !s.messages.is_empty()
             });
         }
         if state.deleted {
-            return Err(B_BAD_PORT_ID);
+            return Err(Status::BAD_PORT_ID);
         }
         if state.messages.is_empty() {
-            return Err(B_TIMED_OUT);
+            return Err(Status::TIMED_OUT);
         }
         Ok(state)
     }
@@ -244,7 +246,7 @@ impl Port {
     pub fn close(&self) -> Result<(), Status> {
         let mut state = self.lock();
         if state.closed || state.deleted {
-            return Err(B_BAD_PORT_ID);
+            return Err(Status::BAD_PORT_ID);
         }
         state.closed = true;
         self.writable.notify_all();
@@ -252,14 +254,13 @@ impl Port {
     }
 
     /// Marks the port deleted (`delete_port`) and wakes everyone waiting on
-    /// it; they fail with `B_BAD_PORT_ID`. Returns `B_OK`.
-    pub fn delete(&self) -> Status {
+    /// it; they fail with `B_BAD_PORT_ID`. Cannot fail.
+    pub fn delete(&self) {
         let mut state = self.lock();
         state.deleted = true;
         state.messages.clear();
         self.readable.notify_all();
         self.writable.notify_all();
-        B_OK
     }
 
     /// Whether the port has been closed.

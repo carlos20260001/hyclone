@@ -3,8 +3,8 @@
 //! from `monika/linux/errno_conversion.cpp` and `fcntl_conversion.cpp`).
 
 use hyclone_convert::{
-    errno_linux_to_guest, open_flags_guest_to_linux, open_flags_linux_to_guest,
-    seek_guest_to_linux, seek_linux_to_guest,
+    GuestOpenFlags, GuestWhence, LinuxErrno, LinuxOpenFlags, LinuxWhence, errno_linux_to_guest,
+    open_flags_guest_to_linux, open_flags_linux_to_guest, seek_guest_to_linux, seek_linux_to_guest,
 };
 
 const FIXTURE: &str = include_str!("fixtures/convert.txt");
@@ -17,13 +17,15 @@ fn same_results_as_the_cpp_functions() {
         let table = fields.next().unwrap();
         let input: i32 = fields.next().unwrap().parse().unwrap();
         let expected: i32 = fields.next().unwrap().parse().unwrap();
+        // The fixture holds the C++ functions' raw values; the typed
+        // functions are unwrapped here, at the test's edge.
         let actual = match table {
-            "errno_linux_to_b" => errno_linux_to_guest(input),
-            "oflags_b_to_linux" => open_flags_guest_to_linux(input),
-            "oflags_linux_to_b" => open_flags_linux_to_guest(input),
+            "errno_linux_to_b" => errno_linux_to_guest(LinuxErrno(input)).0,
+            "oflags_b_to_linux" => open_flags_guest_to_linux(GuestOpenFlags(input)).0,
+            "oflags_linux_to_b" => open_flags_linux_to_guest(LinuxOpenFlags(input)).0,
             // The C++ functions return -1 for an unknown value.
-            "seek_b_to_linux" => seek_guest_to_linux(input).unwrap_or(-1),
-            "seek_linux_to_b" => seek_linux_to_guest(input).unwrap_or(-1),
+            "seek_b_to_linux" => seek_guest_to_linux(GuestWhence(input)).map_or(-1, |w| w.0),
+            "seek_linux_to_b" => seek_linux_to_guest(LinuxWhence(input)).map_or(-1, |w| w.0),
             other => panic!("unknown table {other}"),
         };
         assert_eq!(actual, expected, "{table}({input})");

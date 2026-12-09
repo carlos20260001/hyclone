@@ -9,8 +9,9 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
+    thread::Builder,
 };
 
 use hyclone_auth::{Peer, Registry};
@@ -18,6 +19,24 @@ use hyclone_kernel::{Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 
 use crate::dispatch;
+
+/// The most connections served at once. A connection is one guest thread,
+/// and each has a server thread; the C++ server has no bound. Beyond it a
+/// new connection is closed at once (the client sees the server gone).
+pub const MAX_CONNECTIONS: usize = 16_384;
+
+/// The stack of a connection thread. A call is shallow; the default 2 MiB
+/// per guest thread is mostly unused address space.
+const CONNECTION_STACK: usize = 512 * 1024;
+
+/// A place among [`MAX_CONNECTIONS`], held while a connection is served.
+struct ConnectionPlace(Arc<Server>);
+
+impl Drop for ConnectionPlace {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// What a connection is to the server once its `connect` succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +56,8 @@ pub struct Server {
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     next_connection: AtomicU64,
+    active: AtomicUsize,
+    max_connections: usize,
 }
 
 impl Server {
@@ -50,7 +71,17 @@ impl Server {
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             next_connection: AtomicU64::new(1),
+            active: AtomicUsize::new(0),
+            max_connections: MAX_CONNECTIONS,
         }
+    }
+
+    /// The same server, serving at most `limit` connections at once
+    /// (default [`MAX_CONNECTIONS`]).
+    #[must_use]
+    pub fn with_max_connections(mut self, limit: usize) -> Self {
+        self.max_connections = limit;
+        self
     }
 
     pub(crate) fn teams(&self) -> MutexGuard<'_, Teams> {
@@ -64,19 +95,55 @@ impl Server {
     }
 
     /// Accepts clients forever. A client that fails authentication (another
-    /// user, or no credentials) is dropped at once.
+    /// user, or no credentials) is dropped at once, and so is one beyond
+    /// [`MAX_CONNECTIONS`] or one the system refuses a thread for: the
+    /// server goes on serving the others.
     pub fn serve(self: &Arc<Self>, listener: &UnixListener) {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
-            match Peer::of(&stream) {
-                Ok(peer) => {
-                    let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
-                    let server = Arc::clone(self);
-                    std::thread::spawn(move || server.handle(id, stream, &peer));
+            let peer = match Peer::of(&stream) {
+                Ok(peer) => peer,
+                Err(e) => {
+                    eprintln!("Rejecting connection: {e}");
+                    continue;
                 }
-                Err(e) => eprintln!("Rejecting connection: {e}"),
+            };
+            let Some(place) = self.take_place() else {
+                eprintln!(
+                    "Rejecting connection: {} connections already",
+                    self.max_connections
+                );
+                continue;
+            };
+            let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
+            let spawned = Builder::new()
+                .name(format!("connection {id}"))
+                .stack_size(CONNECTION_STACK)
+                .spawn(move || {
+                    let place = place;
+                    place.0.handle(id, stream, &peer);
+                });
+            if let Err(e) = spawned {
+                // The closure, with the stream and the place, was dropped.
+                eprintln!("Rejecting connection: no thread for it: {e}");
             }
         }
+    }
+
+    /// A place for one more connection, if there is one.
+    fn take_place(self: &Arc<Self>) -> Option<ConnectionPlace> {
+        self.active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < self.max_connections).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| ConnectionPlace(Arc::clone(self)))
+    }
+
+    /// The connections being served now.
+    #[must_use]
+    pub fn active_connections(&self) -> usize {
+        self.active.load(Ordering::Acquire)
     }
 
     fn handle(&self, id: u64, mut stream: UnixStream, peer: &Peer) {
@@ -98,5 +165,61 @@ impl Server {
         }
         // The client is gone: as a disconnect, whether or not it sent one.
         dispatch::disconnect(self, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::Read,
+        os::unix::net::{UnixListener, UnixStream},
+        sync::Arc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use super::Server;
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting: {what}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn connections_beyond_the_limit_are_closed_and_places_come_back() {
+        let dir = std::env::temp_dir().join(format!("hcconn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = Arc::new(Server::new(1).with_max_connections(1));
+        {
+            let server = Arc::clone(&server);
+            thread::spawn(move || server.serve(&listener));
+        }
+
+        let first = UnixStream::connect(&path).unwrap();
+        wait_for("the first connection", || server.active_connections() == 1);
+
+        // Over the limit: closed at once, so a read sees the end.
+        let mut second = UnixStream::connect(&path).unwrap();
+        second
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(second.read(&mut [0u8; 1]).unwrap(), 0);
+        assert_eq!(server.active_connections(), 1);
+
+        // The first one's place comes back when it goes.
+        drop(first);
+        wait_for("the place to come back", || {
+            server.active_connections() == 0
+        });
+        let _third = UnixStream::connect(&path).unwrap();
+        wait_for("the third connection", || server.active_connections() == 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -17,6 +17,43 @@ pub mod linux;
 
 use haiku_abi as guest;
 
+/// Declares a value wrapper: any `i32` is valid, but a guest value and a
+/// Linux value are different types, so one cannot be passed for the other
+/// without a conversion below.
+macro_rules! value_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[repr(transparent)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub struct $name(pub i32);
+    };
+}
+
+value_type!(
+    /// An `errno` value as Linux defines it.
+    LinuxErrno
+);
+value_type!(
+    /// An error as the guest sees it (the system's `status_t`/POSIX errno).
+    GuestErrno
+);
+value_type!(
+    /// `open` flags as the guest passes them.
+    GuestOpenFlags
+);
+value_type!(
+    /// `open` flags as Linux takes them.
+    LinuxOpenFlags
+);
+value_type!(
+    /// An `lseek` `whence` as the guest passes it.
+    GuestWhence
+);
+value_type!(
+    /// An `lseek` `whence` as Linux takes it.
+    LinuxWhence
+);
+
 /// Linux errno values and the guest error each one becomes, in the order of the
 /// C++ `switch`.
 const ERRNO: &[(i32, i32)] = &[
@@ -94,14 +131,16 @@ const ERRNO: &[(i32, i32)] = &[
 /// The guest error for a Linux errno value (`LinuxToB`). 0 stays 0; an errno
 /// with no guest equivalent becomes `B_BAD_VALUE`.
 #[must_use]
-pub fn errno_linux_to_guest(errno: i32) -> i32 {
-    if errno == 0 {
-        return 0;
+pub fn errno_linux_to_guest(errno: LinuxErrno) -> GuestErrno {
+    if errno.0 == 0 {
+        return GuestErrno(0);
     }
-    ERRNO
-        .iter()
-        .find(|(linux, _)| *linux == errno)
-        .map_or(guest::B_BAD_VALUE, |(_, guest)| *guest)
+    GuestErrno(
+        ERRNO
+            .iter()
+            .find(|(linux, _)| *linux == errno.0)
+            .map_or(guest::B_BAD_VALUE, |(_, guest)| *guest),
+    )
 }
 
 /// The guest value for `O_NOCACHE` *as the C++ code compiles it*. `haiku_fcntl.h`
@@ -141,7 +180,8 @@ const ACCESS_MODES: &[(i32, i32)] = &[
 /// Guest open flags to Linux (`OFlagsBToLinux`). Unknown bits and an invalid
 /// access mode are dropped. `O_NOTRAVERSE` has no Linux equivalent.
 #[must_use]
-pub fn open_flags_guest_to_linux(flags: i32) -> i32 {
+pub fn open_flags_guest_to_linux(flags: GuestOpenFlags) -> LinuxOpenFlags {
+    let flags = flags.0;
     let mode = flags & guest::HAIKU_O_ACCMODE;
     let mut out = ACCESS_MODES
         .iter()
@@ -152,7 +192,7 @@ pub fn open_flags_guest_to_linux(flags: i32) -> i32 {
             out |= linux_flag;
         }
     }
-    out
+    LinuxOpenFlags(out)
 }
 
 /// Linux open flags to the guest's (`OFlagsLinuxToB`). As in the C++ code, a
@@ -160,7 +200,8 @@ pub fn open_flags_guest_to_linux(flags: i32) -> i32 {
 /// `O_DSYNC` bit, so `O_DSYNC` alone also sets the guest's `O_SYNC` and
 /// `O_RSYNC`.
 #[must_use]
-pub fn open_flags_linux_to_guest(flags: i32) -> i32 {
+pub fn open_flags_linux_to_guest(flags: LinuxOpenFlags) -> GuestOpenFlags {
+    let flags = flags.0;
     let mode = flags & linux::O_ACCMODE;
     let mut out = ACCESS_MODES
         .iter()
@@ -171,7 +212,7 @@ pub fn open_flags_linux_to_guest(flags: i32) -> i32 {
             out |= guest_flag;
         }
     }
-    out
+    GuestOpenFlags(out)
 }
 
 /// The `whence` values of `lseek`, as (guest, Linux).
@@ -184,13 +225,17 @@ const SEEK: &[(i32, i32)] = &[
 /// A guest `whence` to Linux (`SeekTypeBToLinux`), or `None` if unknown
 /// (the C++ function returns -1).
 #[must_use]
-pub fn seek_guest_to_linux(whence: i32) -> Option<i32> {
-    SEEK.iter().find(|(g, _)| *g == whence).map(|(_, l)| *l)
+pub fn seek_guest_to_linux(whence: GuestWhence) -> Option<LinuxWhence> {
+    SEEK.iter()
+        .find(|(g, _)| *g == whence.0)
+        .map(|(_, l)| LinuxWhence(*l))
 }
 
 /// A Linux `whence` to the guest's (`SeekTypeLinuxToB`), or `None` if
 /// unknown (the C++ function returns -1).
 #[must_use]
-pub fn seek_linux_to_guest(whence: i32) -> Option<i32> {
-    SEEK.iter().find(|(_, l)| *l == whence).map(|(g, _)| *g)
+pub fn seek_linux_to_guest(whence: LinuxWhence) -> Option<GuestWhence> {
+    SEEK.iter()
+        .find(|(_, l)| *l == whence.0)
+        .map(|(g, _)| GuestWhence(*g))
 }

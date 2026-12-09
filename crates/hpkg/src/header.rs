@@ -1,6 +1,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::{Error, limits};
+use crate::{Error, Limit, limits};
 
 /// How the heap's chunks are compressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ impl<R: Read> BigEndian<'_, R> {
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N], Error> {
         let mut buffer = [0u8; N];
         self.0.read_exact(&mut buffer).map_err(|e| match e.kind() {
-            std::io::ErrorKind::UnexpectedEof => Error::Invalid("header is truncated"),
+            std::io::ErrorKind::UnexpectedEof => Error::header("header is truncated"),
             _ => Error::Io(e),
         })?;
         Ok(buffer)
@@ -91,7 +91,7 @@ impl Header {
             0 => Compression::None,
             1 => Compression::Zlib,
             2 => Compression::Zstd,
-            _ => return Err(Error::Invalid("unknown heap compression")),
+            _ => return Err(Error::header("unknown heap compression")),
         };
         let chunk_size = input.u32()?;
         let heap_size_compressed = input.u64()?;
@@ -126,25 +126,25 @@ impl Header {
 
     fn check(&self) -> Result<(), Error> {
         if u64::from(self.header_size) < HEADER_FIELDS_SIZE {
-            return Err(Error::Invalid("header size is too small"));
+            return Err(Error::header("header size is too small"));
         }
         if self.chunk_size == 0 || self.chunk_size > limits::MAX_CHUNK_SIZE {
-            return Err(Error::Invalid("heap chunk size out of range"));
+            return Err(Error::header("heap chunk size out of range"));
         }
         if self.heap_size_uncompressed > limits::MAX_HEAP_SIZE {
-            return Err(Error::Invalid("heap is too large"));
+            return Err(Error::LimitExceeded(Limit::HeapSize));
         }
         if self.attributes_strings_length > self.attributes_length
             || self.toc_strings_length > self.toc_length
         {
-            return Err(Error::Invalid("string table is larger than its section"));
+            return Err(Error::header("string table is larger than its section"));
         }
         let sections = self
             .attributes_length
             .checked_add(self.toc_length)
-            .ok_or(Error::Invalid("section sizes overflow"))?;
+            .ok_or(Error::header("section sizes overflow"))?;
         if sections > self.heap_size_uncompressed {
-            return Err(Error::Invalid("sections are larger than the heap"));
+            return Err(Error::header("sections are larger than the heap"));
         }
         Ok(())
     }
@@ -154,13 +154,13 @@ impl Header {
     pub(crate) fn toc_offset(&self) -> Result<u64, Error> {
         self.attributes_offset()?
             .checked_sub(self.toc_length)
-            .ok_or(Error::Invalid("TOC section does not fit the heap"))
+            .ok_or(Error::header("TOC section does not fit the heap"))
     }
 
     /// Where the package attributes section starts: it ends the heap.
     pub(crate) fn attributes_offset(&self) -> Result<u64, Error> {
         self.heap_size_uncompressed
             .checked_sub(self.attributes_length)
-            .ok_or(Error::Invalid("attributes section does not fit the heap"))
+            .ok_or(Error::header("attributes section does not fit the heap"))
     }
 }

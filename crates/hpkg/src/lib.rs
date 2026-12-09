@@ -41,7 +41,7 @@ use std::{
 
 pub use attribute::{Attribute, AttributeId, AttributeType, IntValue, Raw, Value};
 pub use entry::{Entry, EntryKind, validate_entry_name, validate_toc};
-pub use error::Error;
+pub use error::{Error, Limit, Part};
 pub use header::{Compression, Header};
 pub use heap::HeapCoordinates;
 
@@ -170,7 +170,7 @@ impl<R: Read + Seek> Package<R> {
 
 /// `a + b`, or an error if it overflows.
 fn add(a: u64, b: u64) -> Result<u64, Error> {
-    a.checked_add(b).ok_or(Error::Invalid("offset overflow"))
+    a.checked_add(b).ok_or(Error::header("offset overflow"))
 }
 
 /// Reads `count` NUL-terminated strings from `length` heap bytes at `offset`.
@@ -186,7 +186,7 @@ fn read_string_table<R: Read + Seek>(
         return if count == 0 {
             Ok(Vec::new())
         } else {
-            Err(Error::Invalid(
+            Err(Error::strings(
                 "string table is empty but should hold strings",
             ))
         };
@@ -194,29 +194,29 @@ fn read_string_table<R: Read + Seek>(
     let data = heap.read(HeapCoordinates::new(offset, length))?;
     // Every string needs at least two bytes (a character and its NUL), so a
     // count larger than the data is invalid; this bounds the allocation.
-    let count = usize::try_from(count).map_err(|_| Error::Invalid("string count"))?;
+    let count = usize::try_from(count).map_err(|_| Error::strings("string count"))?;
     if count > data.len() {
-        return Err(Error::Invalid("more strings than the table can hold"));
+        return Err(Error::strings("more strings than the table can hold"));
     }
 
     let mut strings = Vec::with_capacity(count);
     let mut rest = data.as_slice();
     loop {
         let Some(end) = rest.iter().position(|&b| b == 0) else {
-            return Err(Error::Invalid("string table is not terminated"));
+            return Err(Error::strings("string table is not terminated"));
         };
         if end == 0 {
             // The empty string ends the table.
             return if strings.len() == count {
                 Ok(strings)
             } else {
-                Err(Error::Invalid(
+                Err(Error::strings(
                     "string table holds the wrong number of strings",
                 ))
             };
         }
         if strings.len() == count {
-            return Err(Error::Invalid(
+            return Err(Error::strings(
                 "string table holds more strings than declared",
             ));
         }

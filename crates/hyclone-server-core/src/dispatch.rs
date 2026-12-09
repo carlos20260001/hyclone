@@ -1,11 +1,9 @@
 //! The servercall dispatcher, over the table in `hyclone-proto`. Calls not
 //! ported yet return `ENOSYS`, as the C++ dispatcher does for unknown ids.
 
-use haiku_abi::{
-    B_BAD_ADDRESS, B_BAD_THREAD_ID, B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS,
-};
+use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS};
 use hyclone_auth::{Peer, RemotePtr};
-use hyclone_kernel::{GuestIds, Status};
+use hyclone_kernel::{GuestIds, Status, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
@@ -24,7 +22,7 @@ type CallResult = Result<(), Status>;
 
 /// The reply word for a handler's outcome: `B_OK` or the error's status.
 fn reply(result: CallResult) -> i64 {
-    i64::from(result.err().unwrap_or(B_OK))
+    i64::from(status_word(&result))
 }
 
 /// Runs one request and returns the reply word.
@@ -87,10 +85,10 @@ fn guest_id(host: u32, owner: u32) -> u32 {
 fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) -> CallResult {
     if !claim_is_peers(peer, pid, tid) {
         eprintln!("Connection {connection} claimed pid {pid} tid {tid}: refused");
-        return Err(B_NOT_ALLOWED);
+        return Err(Status::NOT_ALLOWED);
     }
     // The claim matched the peer's own thread, so it fits.
-    let tid = i32::try_from(tid).map_err(|_| B_NOT_ALLOWED)?;
+    let tid = i32::try_from(tid).map_err(|_| Status::NOT_ALLOWED)?;
     let pid = peer.pid();
 
     // An entry left by a process that died with this PID. The teams lock is
@@ -101,9 +99,12 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         server.teams().remove_team(pid);
         server.registry.detach(pid);
     }
-    server.registry.attach(peer).map_err(|_| B_NOT_ALLOWED)?;
+    server
+        .registry
+        .attach(peer)
+        .map_err(|_| Status::NOT_ALLOWED)?;
     // The ids the client sent are ignored: the kernel's are used.
-    let ids = server.registry.ids(pid).map_err(|_| B_NOT_ALLOWED)?;
+    let ids = server.registry.ids(pid).map_err(|_| Status::NOT_ALLOWED)?;
     let (owner_uid, owner_gid) = server.owner;
     let ids = GuestIds {
         uid: guest_id(ids.uid, owner_uid),
@@ -147,32 +148,35 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
 /// `fork`: the caller names its new child. The claim is checked: only a real
 /// child of the caller is registered.
 fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
-    let child = i32::try_from(child).map_err(|_| B_BAD_VALUE)?;
+    let child = i32::try_from(child).map_err(|_| Status::BAD_VALUE)?;
     server
         .registry
         .attach_child(child, context.pid)
-        .map_err(|_| B_NOT_ALLOWED)?;
+        .map_err(|_| Status::NOT_ALLOWED)?;
     let mut teams = server.teams();
-    let ids = teams.team(context.pid).map(|t| t.ids).ok_or(B_BAD_VALUE)?;
+    let ids = teams
+        .team(context.pid)
+        .map(|t| t.ids)
+        .ok_or(Status::BAD_VALUE)?;
     teams.add_team(child, ids);
     Ok(())
 }
 
 /// `get_thread_info`: writes the thread's information into the caller.
 fn get_thread_info(server: &Server, context: &Context, thread: i64, address: i64) -> CallResult {
-    let thread = i32::try_from(thread).map_err(|_| B_BAD_THREAD_ID)?;
+    let thread = i32::try_from(thread).map_err(|_| Status::BAD_THREAD_ID)?;
     let record = server
         .teams()
         .thread(thread)
         .cloned()
-        .ok_or(B_BAD_THREAD_ID)?;
+        .ok_or(Status::BAD_THREAD_ID)?;
     let info = ThreadInfo::of(&record);
     let handle = server
         .registry
         .handle(context.pid)
-        .map_err(|_| B_BAD_VALUE)?;
-    let address = usize::try_from(address).map_err(|_| B_BAD_ADDRESS)?;
+        .map_err(|_| Status::BAD_VALUE)?;
+    let address = usize::try_from(address).map_err(|_| Status::BAD_ADDRESS)?;
     handle
         .write(RemotePtr::<ThreadInfo>::new(address), &info)
-        .map_err(|_| B_BAD_ADDRESS)
+        .map_err(|_| Status::BAD_ADDRESS)
 }

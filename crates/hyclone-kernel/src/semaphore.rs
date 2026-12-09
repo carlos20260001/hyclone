@@ -3,8 +3,6 @@ use std::{
     time::Instant,
 };
 
-use haiku_abi::{B_BAD_SEM_ID, B_BAD_VALUE, B_TIMED_OUT, B_WOULD_BLOCK};
-
 use crate::{Status, Timeout, Workers, port::truncate_name};
 
 /// What `get_sem_info` reports.
@@ -42,7 +40,7 @@ impl Semaphore {
     /// `B_BAD_VALUE` for a negative count.
     pub fn new(team: i32, count: i32, name: &str) -> Result<Self, Status> {
         if count < 0 {
-            return Err(B_BAD_VALUE);
+            return Err(Status::BAD_VALUE);
         }
         Ok(Self {
             state: Mutex::new(State {
@@ -70,18 +68,18 @@ impl Semaphore {
     /// below 1.
     pub fn acquire(&self, count: i32, timeout: Timeout, workers: &Workers) -> Result<(), Status> {
         if count < 1 {
-            return Err(B_BAD_VALUE);
+            return Err(Status::BAD_VALUE);
         }
         let mut state = self.lock();
         if state.deleted {
-            return Err(B_BAD_SEM_ID);
+            return Err(Status::BAD_SEM_ID);
         }
         if state.count >= count {
             state.count -= count;
             return Ok(());
         }
         if timeout == Timeout::Immediate {
-            return Err(B_WOULD_BLOCK);
+            return Err(Status::WOULD_BLOCK);
         }
 
         let deadline = timeout.deadline();
@@ -113,10 +111,10 @@ impl Semaphore {
         state.waiting -= 1;
 
         if state.deleted {
-            return Err(B_BAD_SEM_ID);
+            return Err(Status::BAD_SEM_ID);
         }
         if state.count < count {
-            return Err(B_TIMED_OUT);
+            return Err(Status::TIMED_OUT);
         }
         state.count -= count;
         Ok(())
@@ -131,13 +129,13 @@ impl Semaphore {
     /// that would overflow.
     pub fn release(&self, count: i32) -> Result<(), Status> {
         if count < 1 {
-            return Err(B_BAD_VALUE);
+            return Err(Status::BAD_VALUE);
         }
         let mut state = self.lock();
         if state.deleted {
-            return Err(B_BAD_SEM_ID);
+            return Err(Status::BAD_SEM_ID);
         }
-        state.count = state.count.checked_add(count).ok_or(B_BAD_VALUE)?;
+        state.count = state.count.checked_add(count).ok_or(Status::BAD_VALUE)?;
         self.released.notify_all();
         Ok(())
     }
