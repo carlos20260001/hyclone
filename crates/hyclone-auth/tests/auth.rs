@@ -95,7 +95,7 @@ fn this_process(registry: &Registry) -> Peer {
 fn peer_credentials_come_from_the_kernel() {
     let (a, _b) = UnixStream::pair().unwrap();
     let peer = Peer::of(&a).unwrap();
-    assert_eq!(peer.pid(), std::process::id() as i32);
+    assert_eq!(peer.pid(), i32::try_from(std::process::id()).unwrap());
     // SAFETY: getuid has no preconditions.
     assert_eq!(peer.uid(), unsafe { libc::getuid() });
     assert!(peer.pidfd().is_alive());
@@ -111,7 +111,7 @@ fn peer_credentials_come_from_the_kernel() {
 #[test]
 fn only_attached_processes_get_handles() {
     let registry = Registry::new();
-    let pid = std::process::id() as i32;
+    let pid = i32::try_from(std::process::id()).unwrap();
     assert!(matches!(
         registry.handle(pid),
         Err(AuthError::NotAuthenticated(_))

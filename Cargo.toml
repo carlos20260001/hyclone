@@ -47,6 +47,11 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
+# Lossy integer casts: use try_from, cast_signed/cast_unsigned, or a checked
+# constant (docs/rust/ANTIPATTERNS.md, passes 9 and 10).
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
 # Explicit imports, as in yserver and smithay-koan.
 wildcard_imports = "warn"
 

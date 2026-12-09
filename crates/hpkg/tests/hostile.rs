@@ -19,17 +19,17 @@ fn package(toc: &[u8]) -> Vec<u8> {
     file.extend_from_slice(b"hpkg");
     file.extend_from_slice(&80u16.to_be_bytes()); // header size
     file.extend_from_slice(&2u16.to_be_bytes()); // version
-    file.extend_from_slice(&(80 + heap.len() as u64).to_be_bytes()); // total size
+    file.extend_from_slice(&(80 + u64::try_from(heap.len()).unwrap()).to_be_bytes()); // total size
     file.extend_from_slice(&0u16.to_be_bytes()); // minor version
     file.extend_from_slice(&0u16.to_be_bytes()); // compression: none
     file.extend_from_slice(&65536u32.to_be_bytes()); // chunk size
-    file.extend_from_slice(&(heap.len() as u64).to_be_bytes()); // stored heap
-    file.extend_from_slice(&(heap.len() as u64).to_be_bytes()); // uncompressed heap
-    file.extend_from_slice(&(attributes_section.len() as u32).to_be_bytes());
+    file.extend_from_slice(&(u64::try_from(heap.len()).unwrap()).to_be_bytes()); // stored heap
+    file.extend_from_slice(&(u64::try_from(heap.len()).unwrap()).to_be_bytes()); // uncompressed heap
+    file.extend_from_slice(&(u32::try_from(attributes_section.len()).unwrap()).to_be_bytes());
     file.extend_from_slice(&1u32.to_be_bytes()); // attributes string table length
     file.extend_from_slice(&0u32.to_be_bytes()); // attributes string count
     file.extend_from_slice(&0u32.to_be_bytes()); // reserved
-    file.extend_from_slice(&(toc_section.len() as u64).to_be_bytes());
+    file.extend_from_slice(&(u64::try_from(toc_section.len()).unwrap()).to_be_bytes());
     file.extend_from_slice(&1u64.to_be_bytes()); // TOC string table length
     file.extend_from_slice(&0u64.to_be_bytes()); // TOC string count
     assert_eq!(file.len(), 80);
@@ -37,11 +37,16 @@ fn package(toc: &[u8]) -> Vec<u8> {
     file
 }
 
+/// One byte of a hand-encoded tag; the tags here are small enough.
+fn tag_byte(value: u32) -> u8 {
+    u8::try_from(value).unwrap()
+}
+
 /// A `dir:entry` with an inline string name: tag = id 0, type string (3),
 /// inline encoding, plus one; then the name and its NUL; then the end tag.
 fn directory_entry(name: &[u8]) -> Vec<u8> {
     let tag = 1 + (3 << 7);
-    let mut toc = vec![(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8];
+    let mut toc = vec![tag_byte(tag & 0x7f) | 0x80, tag_byte(tag >> 7)];
     toc.extend_from_slice(name);
     toc.push(0);
     toc.push(0); // end of the TOC
@@ -76,7 +81,7 @@ fn string_index_outside_the_table_is_refused() {
     // dir:entry whose name is string-table index 5 of an empty table. The
     // C++ reader indexes its vector unchecked here.
     let tag = 1 + (3 << 7) + (1 << 11);
-    let mut toc = vec![(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8, 5, 0];
+    let mut toc = vec![tag_byte(tag & 0x7f) | 0x80, tag_byte(tag >> 7), 5, 0];
     toc.push(0);
     let result = entries(&toc);
     assert!(
@@ -97,7 +102,7 @@ fn deep_nesting_is_refused() {
     let tag = 1 + (3 << 7) + (1 << 10);
     let mut toc = Vec::new();
     for _ in 0..1000 {
-        toc.extend_from_slice(&[(tag & 0x7f) as u8 | 0x80, (tag >> 7) as u8, b'x', 0]);
+        toc.extend_from_slice(&[tag_byte(tag & 0x7f) | 0x80, tag_byte(tag >> 7), b'x', 0]);
     }
     toc.extend(std::iter::repeat_n(0u8, 1001));
     let result = entries(&toc);
@@ -153,6 +158,6 @@ fn a_huge_chunk_count_is_refused_before_allocating() {
     // (which would be about 100 GB and abort the process).
     let mut file = package(&directory_entry(b"bin"));
     file[20..24].copy_from_slice(&1u32.to_be_bytes()); // chunk size
-    file[32..40].copy_from_slice(&(i32::MAX as u64).to_be_bytes()); // uncompressed heap
+    file[32..40].copy_from_slice(&u64::try_from(i32::MAX).unwrap().to_be_bytes()); // uncompressed heap
     assert!(Package::from_reader(Cursor::new(file)).is_err());
 }

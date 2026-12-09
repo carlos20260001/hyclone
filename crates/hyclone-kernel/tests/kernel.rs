@@ -55,7 +55,7 @@ fn port_messages_are_fifo_and_counted() {
     let port = Port::new(7, 3, "fifo").unwrap();
     for code in 1..=3 {
         port.write(
-            message(code, &[code as u8; 4]),
+            message(code, &[u8::try_from(code).unwrap(); 4]),
             Timeout::Immediate,
             &workers,
         )
@@ -78,7 +78,7 @@ fn port_messages_are_fifo_and_counted() {
         let read = port.read(Timeout::Immediate, &workers).unwrap();
         assert_eq!(
             (read.code, read.data.as_slice()),
-            (code, &[code as u8; 4][..])
+            (code, &[u8::try_from(code).unwrap(); 4][..])
         );
     }
     let info = port.info();

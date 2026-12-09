@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 9.**
+Goal: at least 100 passes. **Passes done: 10.**
 
 ## Open findings
 
@@ -241,6 +241,21 @@ code: style. The lossy casts were read one by one.
   underscore says. Doc backticks, `format!` collection, similar names:
   style, left.
 
+### Pass 10 — 2026-12-09
+
+New category: making a scan a gate. Pass 9 left the lossy-cast lints clean
+outside tests; this pass makes them stay clean.
+
+- **fixed** (new): `clippy::cast_possible_truncation`, `cast_sign_loss` and
+  `cast_possible_wrap` are `deny` in `[workspace.lints.clippy]`, so the
+  `-D warnings` gate refuses a new lossy `as`. The tests had eleven such
+  casts (tag bytes built by hand, lengths, PIDs, codes); they use
+  `try_from(…).unwrap()` now, which fails loudly in a test, and
+  `hpkg/tests/hostile.rs` encodes tags through one `tag_byte` helper. The
+  two compile-time-checked `socklen_t` constants carry an
+  `#[allow(…, reason = …)]` naming the assert that proves them.
+- With `--keep-going`, every crate and target passes the gate.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -284,9 +299,9 @@ Try at least one of these each pass; move it to the log when done.
   moot with SipHash; check nothing uses a weaker hasher).
 - `&mut` access handed out by other containers (`IdTable`, the server's
   connection map): can a caller break what the container keeps?
-- Gate candidates from pass 9: `clippy::cast_possible_truncation`,
-  `cast_sign_loss` and `cast_possible_wrap` are now clean outside tests and
-  generated code; enable them in `[workspace.lints.clippy]` with an
-  `allow` for the generated bindings.
 - `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
   `arithmetic_side_effects` on the `hpkg` and server code only).
+- `clippy::allow_attributes_without_reason`: every `allow` should say why
+  (the generated bindings' `allow(clippy::all)` included).
+- Run the gate with `--keep-going` in CI too, so one failing crate does
+  not hide the others' warnings.

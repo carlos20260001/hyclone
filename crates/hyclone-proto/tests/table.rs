@@ -37,7 +37,10 @@ fn ids_round_trip() {
     }
     assert_eq!(ServercallId::COUNT, SERVERCALLS.len());
     assert_eq!(ServercallId::from_raw(-1), None);
-    assert_eq!(ServercallId::from_raw(SERVERCALLS.len() as i64), None);
+    assert_eq!(
+        ServercallId::from_raw(i64::try_from(SERVERCALLS.len()).unwrap()),
+        None
+    );
 }
 
 #[test]
