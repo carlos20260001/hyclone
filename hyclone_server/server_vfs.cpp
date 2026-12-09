@@ -103,7 +103,7 @@ void VfsService::RegisterBuiltinFilesystem(const std::string& name, mounter_t mo
 }
 
 haiku_dev_t VfsService::Mount(const std::filesystem::path& path, const std::filesystem::path& device,
-    const std::string& fsName, uint32 flags, const std::string& args)
+    const std::string& fsName, uint32 flags, const std::string& args, MountedOn& mountedOn)
 {
     std::shared_ptr<VfsDevice> volume;
 
@@ -150,13 +150,14 @@ haiku_dev_t VfsService::Mount(const std::filesystem::path& path, const std::file
 
     RegisterDevice(volume);
 
-    System::GetInstance().GetNodeMonitorService()
-        .NotifyMount(volume->GetInfo().dev, st.st_dev, st.st_ino);
+    mountedOn.device = volume->GetInfo().dev;
+    mountedOn.parentDevice = st.st_dev;
+    mountedOn.parentDirectory = st.st_ino;
 
     return volume->GetInfo().dev;
 }
 
-status_t VfsService::Unmount(const std::filesystem::path& path, uint32 flags)
+status_t VfsService::Unmount(const std::filesystem::path& path, uint32 flags, haiku_dev_t& unmounted)
 {
     auto realPath = path.lexically_normal();
     status_t status = RealPath(realPath);
@@ -199,8 +200,7 @@ status_t VfsService::Unmount(const std::filesystem::path& path, uint32 flags)
         }
         _deviceMounts.erase(it);
 
-        System::GetInstance().GetNodeMonitorService()
-            .NotifyUnmount(dev);
+        unmounted = dev;
 
         return B_OK;
     }

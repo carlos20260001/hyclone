@@ -25,6 +25,18 @@ Implement the missing syscalls that common command-line programs reach.
      programs; on top of `poll` and the server's ports and semaphores.
 3. Each new syscall gets an S4 test in the same change.
 
+## Done so far
+
+- Timers (2026-12-08, for G1): `create_timer`, `delete_timer`, `get_timer`
+  on Linux POSIX timers, `set_timer` reworked; team timers on the
+  monotonic, real-time and CPU clocks, with `SIGEV_NONE` and `SIGEV_SIGNAL`
+  (the signal value passes through). The timer table is per process and
+  reset in a forked child. Not implemented: timers bound to one thread
+  (`threadID >= 0`), another team's CPU clock, and `SIGEV_THREAD`, where the
+  kernel itself starts the notification thread; these return
+  `B_NOT_SUPPORTED`. Test: `tests/guest/programs/timers.c` (15 checks, all
+  pass); it joins S4's suite.
+
 ## Files
 
 `monika/linux/*.cpp`; server calls where a syscall needs the server

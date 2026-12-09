@@ -163,9 +163,20 @@ public:
     haiku_dev_t NextDeviceId(haiku_dev_t id) const { return _devices.NextId(id); }
 
     void RegisterBuiltinFilesystem(const std::string& name, mounter_t mounter);
+    // Mount and Unmount do not send the node monitor's B_DEVICE_MOUNTED or
+    // B_DEVICE_UNMOUNTED: their callers hold the VFS lock, and sending can
+    // wait on a guest (the messaging area's lock) that may itself be waiting
+    // for the VFS lock. The callers send it with NotifyMount/NotifyUnmount
+    // after releasing the lock, from what these return.
+    struct MountedOn
+    {
+        haiku_dev_t device;
+        haiku_dev_t parentDevice;
+        haiku_ino_t parentDirectory;
+    };
     haiku_dev_t Mount(const std::filesystem::path& path, const std::filesystem::path& device,
-        const std::string& fsName, uint32 flags, const std::string& args);
-    status_t Unmount(const std::filesystem::path& path, uint32 flags);
+        const std::string& fsName, uint32 flags, const std::string& args, MountedOn& mountedOn);
+    status_t Unmount(const std::filesystem::path& path, uint32 flags, haiku_dev_t& unmounted);
 
     // Gets the host path for the given VFS path.
     // The VFS path MUST be absolute.

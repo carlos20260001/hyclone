@@ -21,6 +21,13 @@ a guest, run in CI on every push.
 - The guest CI job runs it after the `bash` test; with the Rust server (R2g)
   it runs against both servers.
 
+## Programs already written
+
+`tests/guest/programs/timers.c` (timers, `alarm`, `setitimer`, fork). Built
+by hand so far with the guest cross compiler against the prefix's
+`libroot.so` and the objects' glue (`crti.o`, `start_dyn.o`,
+`init_term_dyn.o`, `crtn.o`); S4 adds the build rule.
+
 ## Struct layout check
 
 S1's arity check only sees argument counts. The G1 crash was a struct

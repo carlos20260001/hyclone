@@ -1,6 +1,6 @@
 # G1: system servers start
 
-- **Status:** in progress: launch_daemon starts its jobs, registrar runs, app_server stays up with `TARGET_SCREEN`; the CI test and the one-minute fresh-prefix run are not done.
+- **Status:** done (2026-12-09), with app_server on the remote screen only; see "Limits". The test passes for 60 s on fresh prefixes (twice in a row, locally).
 - **Needs:** S1 (a missing syscall no longer kills the server).
 
 ## Goal
@@ -49,12 +49,49 @@ objects. Small libbe programs (`mimeset`, `listarea`, `catattr`) work.
   is a use-after-free in the system's app_server (fix there: clear the
   pointer in `~Desktop`), not in HyClone.
 
-## Next
+## Found and fixed (2026-12-08, third part)
 
-- Implement `_kern_create_timer` and friends (logged as unimplemented).
-- The `/var/shared_memory` ramfs mount fails (No such device).
-- Add the CI test; run for a minute from a fresh prefix.
-- Report the `~Desktop` use-after-free to the system's maintainers.
+- `_kern_create_timer` and the other timer calls (S3, "Done so far").
+- `ramfs`: launch_daemon's init job mounts one on `/var/shared_memory`;
+  the server had no such file system ("No such device"). Each mount is now
+  a new directory in the server's runtime directory
+  (`hyclone_server/fs/ramfs.cpp`). With it, the "init" target succeeds.
+- A deadlock in the server, exposed by the first guest mount that
+  succeeds (ramfs): `VfsService::Mount` held the VFS lock and then took the
+  node monitor's lock (`NotifyMount`), while `start_watching` holds the node
+  monitor's lock and takes the VFS lock (`IoContext::AddMonitor`).
+  launch_daemon does both at start, from two threads, so about one fresh
+  start in five hung with every launch_daemon thread waiting on the server
+  (caught with gdb). `Mount` and `Unmount` now only report what to
+  announce; the syscall handlers announce it after releasing the VFS lock.
+- Zombies: launch_daemon reaps an ended job with `wait_for_thread(team)`,
+  but the loader's `wait_for_thread` only knew its own threads and returned
+  ESRCH, so every ended job stayed a Linux zombie. With jobs that crash and
+  are relaunched (below), about 700 piled up a minute, the container's pid
+  limit (2048) ran out, and the server aborted when it could not start a
+  thread. The loader now waits for and reaps a child team there
+  (`waitid`, with the timeout through a pidfd).
+- The test: `tests/guest/system_servers.sh` and the CI step "The system
+  servers start and keep running (G1)".
+
+## Limits
+
+- app_server only runs with a remote screen: the whole guest session needs
+  `TARGET_SCREEN=<port>`, and its listener has no authentication, so run it
+  only in a private network namespace (G2 decides how it is reached).
+- Without a target, a client that asks for a desktop makes app_server
+  crash: `Desktop::Init` fails for lack of a screen and `~Desktop` frees the
+  shared area without clearing the pointer `set_shared_font_generation()`
+  keeps; the next `font_metrics_changed()` writes to freed memory. A bug in
+  the system's app_server (fix: `set_shared_font_generation(NULL)` in
+  `~Desktop`, before `delete_area`), not reported yet.
+- net_server (no `AF_LINK` sockets), media_server ("Bad file descriptor")
+  and mcp_server crash at start, and launch_daemon relaunches them at once,
+  forever (it has no restart throttle: "TODO: take restart throttle into
+  account"); about 1200 process starts in 30 s, which costs CPU. Making
+  them run is S3 work; until then a prefix setting could disable them.
+- Every `ramfs` mount leaves its directory in the runtime directory until
+  logout; the server does not clean them up yet.
 
 ## Design
 
@@ -68,8 +105,13 @@ objects. Small libbe programs (`mimeset`, `listarea`, `catattr`) work.
 
 ## Tests
 
-A CI step starts `launch_daemon` and checks that `registrar` and
-`app_server` are running after it (their teams listed by `ps`).
+`tests/guest/system_servers.sh <install> <prefix>`: starts the server
+(and so launch_daemon), checks for `DURATION` seconds (default 60) that
+`roster` answers (registrar) and lists debug_server, package_daemon,
+syslog_daemon and mount_server, then that app_server with a remote screen
+stays up and listens. The app_server part runs only in a private network
+namespace (`unshare --net`, as the user or through `sudo -n`), and is
+skipped otherwise. CI runs it on a fresh prefix.
 
 ## Done when
 

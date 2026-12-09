@@ -45,6 +45,8 @@ void _moni_exit_team(status_t returnValue)
     LINUX_SYSCALL1(__NR_exit, returnValue);
 }
 
+void MonikaResetTimersAfterFork();
+
 thread_id _moni_fork()
 {
     CHECK_COMMPAGE();
@@ -53,6 +55,11 @@ thread_id _moni_fork()
     if (id < 0)
     {
         return LinuxToB(-id);
+    }
+
+    if (id == 0)
+    {
+        MonikaResetTimersAfterFork();
     }
 
     if (id > 0)

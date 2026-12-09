@@ -159,6 +159,14 @@ jobs:
           ! grep -q "fatal stub" server.log
           kill $! || true
 
+      - name: The system servers start and keep running (G1)
+        run: |
+          # A copy of the untouched prefix: launch_daemon already ran on
+          # hprefix above, and hprefix-rust must stay untouched for the
+          # comparison below.
+          cp -a hprefix-rust hprefix-g1
+          DURATION=60 sh tests/guest/system_servers.sh $PWD/install $PWD/hprefix-g1
+
       - name: The server with the Rust package reader extracts the same tree
         run: |
           cmake -S . -B build-rust -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \

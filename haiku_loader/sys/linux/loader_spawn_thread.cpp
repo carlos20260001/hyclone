@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
@@ -5,7 +6,12 @@
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <cerrno>
+#include <poll.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -134,6 +140,70 @@ void loader_exit_thread(int retVal)
     pthread_exit((void*)(intptr_t)retVal);
 }
 
+// wait_for_thread() on the main thread of a child team (its id is the team's
+// id, and on Linux the child process's pid): wait for the process and reap it.
+// launch_daemon does this for every job that ends; without reaping, each
+// ended job stays a Linux zombie and holds a pid.
+static int loader_wait_for_child_team(int teamId, uint32_t flags, int64_t timeout, int* retVal)
+{
+    bool absolute = flags & B_ABSOLUTE_TIMEOUT;
+    bool relative = flags & B_RELATIVE_TIMEOUT;
+
+    if (timeout != B_INFINITE_TIMEOUT && (absolute || relative))
+    {
+        int pidfd = syscall(SYS_pidfd_open, teamId, 0);
+        if (pidfd < 0)
+        {
+            return errno == ESRCH ? -ESRCH : -errno;
+        }
+
+        int64_t remaining = timeout;
+        if (absolute)
+        {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            remaining -= now.tv_sec * 1'000'000LL + now.tv_nsec / 1000;
+        }
+
+        struct pollfd pfd = { pidfd, POLLIN, 0 };
+        int milliseconds = remaining <= 0 ? 0
+            : (int)std::min<int64_t>((remaining + 999) / 1000, INT32_MAX);
+        int ready;
+        do
+        {
+            ready = poll(&pfd, 1, milliseconds);
+        } while (ready < 0 && errno == EINTR);
+        close(pidfd);
+
+        if (ready == 0)
+        {
+            return remaining <= 0 ? -EWOULDBLOCK : -ETIMEDOUT;
+        }
+    }
+
+    siginfo_t info;
+    memset(&info, 0, sizeof(info));
+    int result;
+    do
+    {
+        result = waitid(P_PID, teamId, &info, WEXITED);
+    } while (result < 0 && errno == EINTR);
+
+    if (result < 0)
+    {
+        // Not our child (or already reaped): as for an unknown thread.
+        return errno == ECHILD ? -ESRCH : -errno;
+    }
+
+    if (retVal != NULL)
+    {
+        // The main thread's return value is the exit status; a team killed by
+        // a signal has none.
+        *retVal = info.si_code == CLD_EXITED ? info.si_status : B_INTERRUPTED;
+    }
+    return 0;
+}
+
 int loader_wait_for_thread(int threadId, uint32_t flags, int64_t timeout, int* retVal)
 {
     ThreadInfo threadInfo;
@@ -142,6 +212,11 @@ int loader_wait_for_thread(int threadId, uint32_t flags, int64_t timeout, int* r
         auto it = sHostPthreadObjects.find(threadId);
         if (it == sHostPthreadObjects.end())
         {
+            if (threadId > 0 && threadId != getpid())
+            {
+                lock.unlock();
+                return loader_wait_for_child_team(threadId, flags, timeout, retVal);
+            }
             return -ESRCH;
         }
         threadInfo = it->second;

@@ -56,6 +56,7 @@ bool server_setup_filesystem()
     vfsService.RegisterBuiltinFilesystem("packagefs", PackagefsDevice::Mount);
     vfsService.RegisterBuiltinFilesystem("systemfs", SystemfsDevice::Mount);
     vfsService.RegisterBuiltinFilesystem("bindfs", BindfsDevice::Mount);
+    vfsService.RegisterBuiltinFilesystem("ramfs", RamfsDevice::Mount);
 
     if (!server_setup_prefix())
     {
@@ -206,12 +207,22 @@ intptr_t server_hserver_call_mount(hserver_context& context, void* userPathAndSi
         }
     }
 
+    VfsService::MountedOn mountedOn;
+    haiku_dev_t result;
     {
         auto& vfsService = System::GetInstance().GetVfsService();
         auto lock = vfsService.Lock();
 
-        return vfsService.Mount(path, device, fsName, flags, args);
+        result = vfsService.Mount(path, device, fsName, flags, args, mountedOn);
     }
+
+    if (result >= 0)
+    {
+        System::GetInstance().GetNodeMonitorService().NotifyMount(
+            mountedOn.device, mountedOn.parentDevice, mountedOn.parentDirectory);
+    }
+
+    return result;
 }
 
 intptr_t server_hserver_call_unmount(hserver_context& context, const char* userPath, size_t userPathSize, unsigned int flags)
@@ -228,12 +239,21 @@ intptr_t server_hserver_call_unmount(hserver_context& context, const char* userP
         }
     }
 
+    status_t status;
+    haiku_dev_t unmounted = -1;
     {
         auto& vfsService = System::GetInstance().GetVfsService();
         auto lock = vfsService.Lock();
 
-        return vfsService.Unmount(path, flags);
+        status = vfsService.Unmount(path, flags, unmounted);
     }
+
+    if (status == B_OK)
+    {
+        System::GetInstance().GetNodeMonitorService().NotifyUnmount(unmounted);
+    }
+
+    return status;
 }
 
 intptr_t server_hserver_call_read_stat(hserver_context& context, int fd, const char* userPath, size_t userPathSize,
