@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 12.**
+Goal: at least 100 passes. **Passes done: 13.**
 
 ## Open findings
 
@@ -290,6 +290,24 @@ New categories: the side workspaces (`xtask`, `fuzz`) under the gate;
   cast, `unsafe` and reason lints (it has none of those constructs). The
   fuzz target has no casts, `unsafe` or exemptions.
 
+### Pass 13 — 2026-12-09
+
+New categories: parsing fused with I/O (untestable parsers); parsers of
+input a process controls.
+
+- **fixed** (new): `hyclone-auth`'s `/proc` readers parsed inside the
+  function that reads the file, so the parse that decides whether a
+  process is the caller's child (`parent`, used by `attach_child`) had no
+  test: a process chooses its own name, `)` and spaces included. The
+  parsing is now `parent_from_stat` and `ids_from_status`, pure functions
+  with tests: a name shaped like `x) S 1 ) S 7` still yields the real
+  parent, and a `Uid:` inside the name line is not taken for the real
+  one. `rsplit_once(')')` replaces a slice at an index.
+- **fine**: `hyclone-proto` decodes fixed-size arrays; every bit pattern
+  is a request (the id is checked by `ServercallId::from_raw`), so there
+  is nothing to fuzz. `thread_info` already separates parsing
+  (`fill_from_stat`, tested) from reading.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -338,5 +356,6 @@ Try at least one of these each pass; move it to the log when done.
 - A seed corpus in the repository for the fuzz target (the hostile-test
   packages and the pass-2 crash input), so every run starts from known
   edge cases.
-- Fuzz the other parsers: `hyclone-proto` request decoding and the `/proc`
-  readers in `hyclone-auth` and `thread_info`.
+- Other I/O-fused logic: `RuntimeDir` checks (owner/mode decisions) and
+  the systemd activation parsing (`LISTEN_PID`/`LISTEN_FDS`) as pure
+  functions with tests.
