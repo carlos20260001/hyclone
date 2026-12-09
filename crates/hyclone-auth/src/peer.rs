@@ -8,6 +8,17 @@ use std::{
 
 use crate::{AuthError, PidFd, procfs};
 
+/// The option lengths `getsockopt` takes, checked at compile time to fit a
+/// `socklen_t`.
+const UCRED_LENGTH: libc::socklen_t = {
+    assert!(size_of::<libc::ucred>() <= libc::socklen_t::MAX as usize);
+    size_of::<libc::ucred>() as libc::socklen_t
+};
+const INT_LENGTH: libc::socklen_t = {
+    assert!(size_of::<libc::c_int>() <= libc::socklen_t::MAX as usize);
+    size_of::<libc::c_int>() as libc::socklen_t
+};
+
 /// `SO_PEERPIDFD` (Linux 6.5): a pidfd for the process that connected.
 const SO_PEERPIDFD: libc::c_int = 77;
 
@@ -37,7 +48,7 @@ impl Peer {
             uid: 0,
             gid: 0,
         };
-        let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+        let mut length = UCRED_LENGTH;
         // SAFETY: getsockopt writes at most `length` bytes into `cred`, a
         // ucred of exactly that size, and updates `length`.
         let result = unsafe {
@@ -49,7 +60,7 @@ impl Peer {
                 &raw mut length,
             )
         };
-        if result != 0 || length as usize != size_of::<libc::ucred>() {
+        if result != 0 || length != UCRED_LENGTH {
             return Err(AuthError::last_os("getsockopt(SO_PEERCRED)"));
         }
 
@@ -73,7 +84,7 @@ impl Peer {
 
     fn peer_pidfd(fd: i32, pid: i32) -> Result<PidFd, AuthError> {
         let mut raw: libc::c_int = -1;
-        let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+        let mut length = INT_LENGTH;
         // SAFETY: getsockopt writes at most `length` bytes into `raw`, an int
         // of exactly that size.
         let result = unsafe {

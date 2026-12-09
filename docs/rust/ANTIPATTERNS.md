@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 8.**
+Goal: at least 100 passes. **Passes done: 9.**
 
 ## Open findings
 
@@ -221,6 +221,26 @@ large enum variants.
   `-D warnings` gate already enforces; nothing outside the generated
   bindings allows it.
 
+### Pass 9 — 2026-12-09
+
+New category: `clippy::pedantic` as a scan (344 warnings; not adopted as a
+gate). 265 are long literals without separators, almost all in generated
+code: style. The lossy casts were read one by one.
+
+- **fixed** (new): a port's capacity, checked to 1..=4096 when made, was
+  kept as `i32` and cast to `usize` at each use; it is stored as `usize`
+  now, so the type carries the check, and converted back only for
+  `get_port_info`.
+- **fixed** (new): `hpkg`'s `IntValue::as_i64` reinterprets bits with
+  `as`; `cast_signed()` says the wrap is meant.
+- **fixed** (new): `getsockopt` lengths were `size_of::<T>() as
+  socklen_t` at each call; two constants with compile-time assertions
+  now, and the returned length is compared without a cast.
+- **fine**: `Port::wait` takes `self` only to tie the guard's lifetime;
+  `_storage` in the FFI is a field kept only to own bytes, as its
+  underscore says. Doc backticks, `format!` collection, similar names:
+  style, left.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -264,6 +284,9 @@ Try at least one of these each pass; move it to the log when done.
   moot with SipHash; check nothing uses a weaker hasher).
 - `&mut` access handed out by other containers (`IdTable`, the server's
   connection map): can a caller break what the container keeps?
-- Lints the gate does not run: `clippy::pedantic` groups worth adopting
-  one by one (`cast_possible_truncation`, `needless_pass_by_value`,
-  `missing_errors_doc`), as a scan.
+- Gate candidates from pass 9: `clippy::cast_possible_truncation`,
+  `cast_sign_loss` and `cast_possible_wrap` are now clean outside tests and
+  generated code; enable them in `[workspace.lints.clippy]` with an
+  `allow` for the generated bindings.
+- `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
+  `arithmetic_side_effects` on the `hpkg` and server code only).

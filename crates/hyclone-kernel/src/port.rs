@@ -52,7 +52,8 @@ pub struct PortInfo {
 struct State {
     team: i32,
     name: String,
-    capacity: i32,
+    /// Checked to 1..=`MAX_QUEUE_LENGTH` by `Port::new`.
+    capacity: usize,
     total_count: i32,
     messages: VecDeque<Message>,
     closed: bool,
@@ -76,9 +77,10 @@ impl Port {
     ///
     /// The status for a bad capacity.
     pub fn new(team: i32, capacity: i32, name: &str) -> Result<Self, Status> {
-        if !(1..=MAX_QUEUE_LENGTH).contains(&capacity) {
-            return Err(Status::BAD_VALUE);
-        }
+        let capacity = usize::try_from(capacity)
+            .ok()
+            .filter(|c| (1..=MAX_QUEUE_LENGTH as usize).contains(c))
+            .ok_or(Status::BAD_VALUE)?;
         Ok(Self {
             state: Mutex::new(State {
                 team,
@@ -148,7 +150,7 @@ impl Port {
     ) -> Result<(), Status> {
         message.info.size = message.data.len();
         let mut state = self.lock();
-        let full = |s: &State| s.messages.len() >= s.capacity as usize;
+        let full = |s: &State| s.messages.len() >= s.capacity;
         if full(&state) {
             if timeout == Timeout::Immediate {
                 return Err(Status::WOULD_BLOCK);
@@ -293,7 +295,8 @@ impl Port {
         PortInfo {
             team: state.team,
             name: state.name.clone(),
-            capacity: state.capacity,
+            // At most MAX_QUEUE_LENGTH, so it fits.
+            capacity: i32::try_from(state.capacity).unwrap_or(MAX_QUEUE_LENGTH),
             queue_count: i32::try_from(state.messages.len()).unwrap_or(i32::MAX),
             total_count: state.total_count,
         }

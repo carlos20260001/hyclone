@@ -134,10 +134,10 @@ impl IntValue {
     #[must_use]
     pub const fn as_i64(self) -> i64 {
         if !self.signed || self.width >= 8 {
-            return self.bits as i64;
+            return self.bits.cast_signed();
         }
         let shift = 64 - 8 * self.width as u32;
-        ((self.bits << shift) as i64) >> shift
+        (self.bits << shift).cast_signed() >> shift
     }
 }
 
