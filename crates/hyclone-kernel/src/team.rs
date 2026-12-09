@@ -26,18 +26,46 @@ pub struct Team {
 }
 
 /// A thread of a team. Its id is the Linux thread id.
+///
+/// The id and the team are fixed: [`Teams`] files the thread under both, so
+/// they are read through [`Thread::id`] and [`Thread::team`], and only the
+/// thread's attributes can be changed through [`Teams::thread_mut`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
-    /// The thread id (Linux tid).
-    pub id: i32,
-    /// The owning team.
-    pub team: i32,
+    id: i32,
+    team: i32,
     /// The thread's name.
     pub name: String,
     /// The priority last set by `set_thread_priority`.
     pub priority: i32,
     /// Whether the thread is suspended.
     pub suspended: bool,
+}
+
+impl Thread {
+    /// A thread `id` of `team`, with no name, the normal priority, running.
+    #[must_use]
+    pub fn new(id: i32, team: i32) -> Self {
+        Self {
+            id,
+            team,
+            name: String::new(),
+            priority: haiku_abi::B_NORMAL_PRIORITY,
+            suspended: false,
+        }
+    }
+
+    /// The thread id (Linux tid).
+    #[must_use]
+    pub fn id(&self) -> i32 {
+        self.id
+    }
+
+    /// The owning team.
+    #[must_use]
+    pub fn team(&self) -> i32 {
+        self.team
+    }
 }
 
 /// All teams and threads the server knows.
@@ -96,16 +124,7 @@ impl Teams {
         if self.threads.contains_key(&id) {
             return false;
         }
-        self.threads.insert(
-            id,
-            Thread {
-                id,
-                team,
-                name: String::new(),
-                priority: haiku_abi::B_NORMAL_PRIORITY,
-                suspended: false,
-            },
-        );
+        self.threads.insert(id, Thread::new(id, team));
         true
     }
 

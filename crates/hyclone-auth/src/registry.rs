@@ -106,14 +106,14 @@ impl Registry {
         if processes.len() < (*next).max(MIN_SWEEP) {
             return Vec::new();
         }
-        let dead: Vec<i32> = processes
-            .iter()
-            .filter(|(_, pidfd)| !pidfd.is_alive())
-            .map(|(&pid, _)| pid)
-            .collect();
-        for pid in &dead {
-            processes.remove(pid);
-        }
+        let mut dead = Vec::new();
+        processes.retain(|&pid, pidfd| {
+            let alive = pidfd.is_alive();
+            if !alive {
+                dead.push(pid);
+            }
+            alive
+        });
         *next = processes.len().saturating_mul(2);
         dead
     }

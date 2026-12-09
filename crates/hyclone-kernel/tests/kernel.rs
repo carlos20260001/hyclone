@@ -305,7 +305,7 @@ fn teams_and_threads() {
     assert!(!teams.add_team(10, ids));
     assert!(teams.add_thread(10, 10));
     assert!(teams.add_thread(10, 11));
-    assert_eq!(teams.thread(11).unwrap().team, 10);
+    assert_eq!(teams.thread(11).unwrap().team(), 10);
     assert_eq!(
         teams.thread(11).unwrap().priority,
         haiku_abi::B_NORMAL_PRIORITY

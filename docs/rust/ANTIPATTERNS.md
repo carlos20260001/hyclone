@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 4.**
+Goal: at least 100 passes. **Passes done: 5.**
 
 ## Open findings
 
@@ -154,6 +154,25 @@ can be left half done.
   connection lifecycle pairs are structural: `handle` always ends with
   `disconnect`.
 
+### Pass 5 — 2026-12-09
+
+New categories: panicking time arithmetic, `pub` fields that break an
+invariant, iterator chains collected only to be iterated again.
+
+- **fixed** (new): `Teams::thread_mut` handed out `&mut Thread` whose `id`
+  and `team` were public; changing either would file the thread under one
+  key and one team while it claimed another. They are private now, read
+  through `Thread::id()`/`team()`, built by `Thread::new`; the attributes
+  that do change (name, priority, suspended) stay public.
+- **fixed** (new): `Registry::sweep` collected the dead PIDs into a `Vec`
+  and then removed them in a second loop; `HashMap::retain` does both in
+  one pass.
+- **fine**: time: guest timeouts go through `checked_add` (overflow means
+  wait forever) and `saturating_duration_since`; nothing can panic. `pub`
+  fields elsewhere are reports (`Header`, `PortInfo`, `MessageInfo`,
+  `ThreadInfo`, `Entry`) or read-only through `&`. The `/proc` stat fields
+  are collected because they are read by position.
+
 ## Next categories
 
 Try at least one of these each pass; move it to the log when done.
@@ -166,13 +185,14 @@ Try at least one of these each pass; move it to the log when done.
   is done.
 - Blocking without a timeout (socket reads, condition variables).
 - Logging: `eprintln!` instead of a structured log (operability parity).
-- `pub` fields that let callers break an invariant.
-- Iterator chains collected into a `Vec` only to be iterated again.
 - Large enum variants (`Raw::Inline(Vec)` is fine; check the others).
 - `Drop` impls that do fallible work and swallow errors.
-- Panicking standard calls beyond `thread::spawn`: `Vec` growth that can
-  abort, `RefCell`-style borrows, `Duration` arithmetic, `Instant` math.
+- Panicking standard calls beyond `thread::spawn` and time arithmetic:
+  `Vec` growth that can abort, `String::from_utf8` unwraps, integer
+  division by a guest value.
 - Resources whose lifetime is tied to a process the server does not own
   (ports and semaphores of a dead team, once R2a ports them).
 - `HashMap` with default hashing keyed by guest-chosen values (HashDoS is
   moot with SipHash; check nothing uses a weaker hasher).
+- `&mut` access handed out by other containers (`IdTable`, the server's
+  connection map): can a caller break what the container keeps?
