@@ -69,7 +69,7 @@ jobs:
           (cd xtask && cargo +nightly fmt -- --check)
 
       - name: Lints
-        run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --offline --keep-going -- -D warnings
 
       - name: Tests
         run: cargo test --workspace --locked --offline

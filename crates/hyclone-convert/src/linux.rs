@@ -1,7 +1,10 @@
 //! The Linux values the conversions use (x86_64 and the generic Linux ABI).
 //! `tests/linux_values.rs` checks each against `libc` on the build machine.
 
-#![allow(missing_docs)]
+#![allow(
+    missing_docs,
+    reason = "the names are the Linux constants' own; tests/linux_values.rs checks each"
+)]
 
 pub const EPERM: i32 = 1;
 pub const ENOENT: i32 = 2;

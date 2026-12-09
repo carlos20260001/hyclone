@@ -52,6 +52,8 @@ undocumented_unsafe_blocks = "deny"
 cast_possible_truncation = "deny"
 cast_sign_loss = "deny"
 cast_possible_wrap = "deny"
+# Every exemption says why.
+allow_attributes_without_reason = "deny"
 # Explicit imports, as in yserver and smithay-koan.
 wildcard_imports = "warn"
 

@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 10.**
+Goal: at least 100 passes. **Passes done: 11.**
 
 ## Open findings
 
@@ -256,6 +256,19 @@ outside tests; this pass makes them stay clean.
   `#[allow(…, reason = …)]` naming the assert that proves them.
 - With `--keep-going`, every crate and target passes the gate.
 
+### Pass 11 — 2026-12-09
+
+New category: exemptions without a stated reason.
+
+- **fixed** (new): `clippy::allow_attributes_without_reason` is `deny` for
+  the workspace; every hand-written `#[allow]` now says why (the
+  generated-bindings wrappers, `status_t`'s C name, the Linux constants'
+  missing docs). bindgen's own `allow`s inside `generated.rs` are covered
+  by the generated module's exemption, so regenerating stays clean
+  (`xtask/run.sh bindgen --check`: up to date).
+- **fixed** (new): CI ran clippy without `--keep-going`, so a failing crate
+  hid the warnings of the crates after it; it keeps going now.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -301,7 +314,7 @@ Try at least one of these each pass; move it to the log when done.
   connection map): can a caller break what the container keeps?
 - `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
   `arithmetic_side_effects` on the `hpkg` and server code only).
-- `clippy::allow_attributes_without_reason`: every `allow` should say why
-  (the generated bindings' `allow(clippy::all)` included).
-- Run the gate with `--keep-going` in CI too, so one failing crate does
-  not hide the others' warnings.
+- `#[allow]` versus `#[expect]`: an `expect` fails when its lint no
+  longer fires, so stale exemptions cannot linger.
+- The separate `xtask` and `fuzz` workspaces: they do not share the
+  workspace lints; scan them with the same gate.
