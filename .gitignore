@@ -26,3 +26,6 @@ build/**
 /fuzz/corpus/
 /fuzz/artifacts/
 /fuzz/coverage/
+
+# Reference skill for reviewing the Rust port (a separate clone, not part of this tree)
+/cpp-to-rust-skill/

@@ -68,87 +68,156 @@ fn int_child(attribute: &Attribute, id: AttributeId) -> Option<u64> {
         .map(|v| v.as_u64())
 }
 
-fn string_child(attribute: &Attribute, id: AttributeId) -> Option<Vec<u8>> {
-    attribute
-        .child(id)
-        .and_then(Attribute::as_bytes)
-        .map(<[u8]>::to_vec)
+/// `file:type` as a kind, or an error for an unknown type.
+fn kind_of(attribute: &Attribute) -> Result<EntryKind, Error> {
+    match int_child(attribute, AttributeId::FileType).unwrap_or(0) {
+        0 => Ok(EntryKind::File),
+        1 => Ok(EntryKind::Directory),
+        2 => Ok(EntryKind::Symlink),
+        _ => Err(Error::Invalid("unknown file type")),
+    }
 }
 
-fn raw_child(attribute: &Attribute) -> Option<Raw> {
-    attribute
-        .child(AttributeId::Data)
-        .and_then(|a| match &a.value {
-            Value::Raw(raw) => Some(raw.clone()),
-            _ => None,
-        })
+/// `file:permissions`, or an error if it does not fit a mode.
+fn permissions_of(attribute: &Attribute) -> Result<Option<u32>, Error> {
+    int_child(attribute, AttributeId::FilePermissions)
+        .map(|p| u32::try_from(p).map_err(|_| Error::Invalid("permissions out of range")))
+        .transpose()
+}
+
+/// An extended attribute's `file:attribute:type`, or an error if out of range.
+fn attribute_type_of(xattr: &Attribute) -> Result<u32, Error> {
+    let kind = int_child(xattr, AttributeId::FileAttributeType).unwrap_or(0);
+    u32::try_from(kind).map_err(|_| Error::Invalid("attribute type out of range"))
+}
+
+/// Every check [`Entry`] makes on a `dir:entry` attribute and its subtree,
+/// without copying anything.
+fn check(attribute: &Attribute) -> Result<(), Error> {
+    if attribute.id != AttributeId::DirectoryEntry {
+        return Err(Error::Invalid(
+            "TOC holds something other than a directory entry",
+        ));
+    }
+    let name = attribute
+        .as_bytes()
+        .ok_or(Error::Invalid("directory entry without a name"))?;
+    validate_entry_name(name)?;
+    let kind = kind_of(attribute)?;
+    permissions_of(attribute)?;
+    for xattr in attribute.children_with(AttributeId::FileAttribute) {
+        attribute_type_of(xattr)?;
+    }
+    let mut children = attribute
+        .children_with(AttributeId::DirectoryEntry)
+        .peekable();
+    let has_children = children.peek().is_some();
+    children.try_for_each(check)?;
+    if kind != EntryKind::Directory && has_children {
+        return Err(Error::Invalid("a non-directory entry has children"));
+    }
+    Ok(())
+}
+
+/// Checks a whole table of contents as [`Package::toc_entries`] does, for a
+/// caller that needs the attributes themselves (the C++ front end).
+///
+/// [`Package::toc_entries`]: crate::Package::toc_entries
+///
+/// # Errors
+///
+/// As [`Package::toc_entries`]: something other than an entry, an entry
+/// without a name or with an unsafe one, an unknown type, a value out of
+/// range, or a non-directory with children.
+pub fn validate_toc(toc: &[Attribute]) -> Result<(), Error> {
+    toc.iter().try_for_each(check)
+}
+
+/// The value's bytes if it is a string.
+fn into_string(value: Value) -> Option<Vec<u8>> {
+    match value {
+        Value::String(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
+/// The value as raw data, if it is.
+fn into_raw(value: Value) -> Option<Raw> {
+    match value {
+        Value::Raw(raw) => Some(raw),
+        _ => None,
+    }
+}
+
+/// Keeps the first value offered, as [`Attribute::child`] picks the first
+/// child with an id.
+fn first<T>(slot: &mut Option<T>, value: impl FnOnce() -> T) {
+    if slot.is_none() {
+        *slot = Some(value());
+    }
 }
 
 impl Entry {
-    /// Builds an entry, and its children, from a `dir:entry` attribute.
-    pub(crate) fn from_attribute(attribute: &Attribute) -> Result<Self, Error> {
-        if attribute.id != AttributeId::DirectoryEntry {
-            return Err(Error::Invalid(
-                "TOC holds something other than a directory entry",
-            ));
+    /// Builds an entry, and its children, from a `dir:entry` attribute,
+    /// moving its bytes rather than copying them.
+    pub(crate) fn from_attribute(attribute: Attribute) -> Result<Self, Error> {
+        check(&attribute)?;
+        Ok(Self::build(attribute))
+    }
+
+    /// Builds from an attribute that [`check`] accepted.
+    fn build(attribute: Attribute) -> Self {
+        // Cannot fail after `check`; the defaults are never used.
+        let kind = kind_of(&attribute).unwrap_or(EntryKind::File);
+        let permissions = permissions_of(&attribute).unwrap_or(None);
+        let modified = (
+            int_child(&attribute, AttributeId::FileMtime).unwrap_or(0),
+            int_child(&attribute, AttributeId::FileMtimeNanos).unwrap_or(0),
+        );
+
+        let Attribute {
+            value, children, ..
+        } = attribute;
+        let mut user = None;
+        let mut group = None;
+        let mut data = None;
+        let mut target = None;
+        let mut attributes = Vec::new();
+        let mut entries = Vec::new();
+        for child in children {
+            match child.id {
+                AttributeId::FileUser => first(&mut user, || into_string(child.value)),
+                AttributeId::FileGroup => first(&mut group, || into_string(child.value)),
+                AttributeId::Data => first(&mut data, || into_raw(child.value)),
+                AttributeId::SymlinkPath => first(&mut target, || into_string(child.value)),
+                AttributeId::FileAttribute => {
+                    let kind = attribute_type_of(&child).unwrap_or(0);
+                    let Attribute {
+                        value, children, ..
+                    } = child;
+                    let raw = children
+                        .into_iter()
+                        .find(|c| c.id == AttributeId::Data)
+                        .and_then(|c| into_raw(c.value));
+                    attributes.push((into_string(value).unwrap_or_default(), kind, raw));
+                }
+                AttributeId::DirectoryEntry => entries.push(Self::build(child)),
+                _ => {}
+            }
         }
-        let name = attribute
-            .as_bytes()
-            .ok_or(Error::Invalid("directory entry without a name"))?;
-        validate_entry_name(name)?;
 
-        let kind = match int_child(attribute, AttributeId::FileType).unwrap_or(0) {
-            0 => EntryKind::File,
-            1 => EntryKind::Directory,
-            2 => EntryKind::Symlink,
-            _ => return Err(Error::Invalid("unknown file type")),
-        };
-        let permissions = int_child(attribute, AttributeId::FilePermissions)
-            .map(|p| u32::try_from(p).map_err(|_| Error::Invalid("permissions out of range")))
-            .transpose()?;
-
-        let attributes = attribute
-            .children_with(AttributeId::FileAttribute)
-            .map(|xattr| {
-                let name = xattr.as_bytes().unwrap_or_default().to_vec();
-                let kind = int_child(xattr, AttributeId::FileAttributeType).unwrap_or(0);
-                let kind = u32::try_from(kind)
-                    .map_err(|_| Error::Invalid("attribute type out of range"))?;
-                Ok((name, kind, raw_child(xattr)))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-
-        let children = attribute
-            .children_with(AttributeId::DirectoryEntry)
-            .map(Entry::from_attribute)
-            .collect::<Result<Vec<_>, Error>>()?;
-        if kind != EntryKind::Directory && !children.is_empty() {
-            return Err(Error::Invalid("a non-directory entry has children"));
-        }
-
-        Ok(Self {
-            name: name.to_vec(),
+        Self {
+            name: into_string(value).unwrap_or_default(),
             kind,
             permissions,
-            user: string_child(attribute, AttributeId::FileUser),
-            group: string_child(attribute, AttributeId::FileGroup),
-            modified: (
-                int_child(attribute, AttributeId::FileMtime).unwrap_or(0),
-                int_child(attribute, AttributeId::FileMtimeNanos).unwrap_or(0),
-            ),
-            data: if kind == EntryKind::File {
-                raw_child(attribute)
-            } else {
-                None
-            },
-            target: if kind == EntryKind::Symlink {
-                string_child(attribute, AttributeId::SymlinkPath)
-            } else {
-                None
-            },
+            user: user.flatten(),
+            group: group.flatten(),
+            modified,
+            data: data.flatten().filter(|_| kind == EntryKind::File),
+            target: target.flatten().filter(|_| kind == EntryKind::Symlink),
             attributes,
-            children,
-        })
+            children: entries,
+        }
     }
 }
 

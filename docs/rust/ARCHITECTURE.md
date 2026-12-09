@@ -844,3 +844,42 @@ semaphore servercalls over the `hyclone-kernel` objects, then areas,
 images and the VFS (with `hpkgvfs`), until the guest `bash` test passes on
 the Rust server.
 
+
+## 17. Review against a C++-to-Rust porting checklist (2026-12-09)
+
+The port was checked against the anti-pattern, FFI, concurrency and
+performance lists of a third-party porting skill (`RealAdarsh/cpp-to-rust-skill`,
+cloned at the repository root for reference and git-ignored).
+
+Already in line, kept as is: no `Rc`/`RefCell`; no `&String`/`&Vec`/`&PathBuf`
+parameters; typed errors (`thiserror`), never strings; no `unwrap`/`expect`
+outside tests and build scripts; `#![forbid(unsafe_code)]` in the pure
+crates and `clippy::undocumented_unsafe_blocks = "deny"` elsewhere;
+`panic = "abort"`; toolchain pinned and dependencies vendored. Each
+`Mutex` guards state that threads really share (kernel ports and semaphores
+with their condition variables, the peer registry, the server's teams and
+connections, the handle the C++ server holds); none stands in for an
+ownership design.
+
+Changed:
+
+- `hpkg`: `toc_entries()` built a temporary attribute tree and then copied
+  every name, string and inline datum out of it. Entries are now built by
+  consuming the tree (bytes moved, not copied), after `validate_toc()`, a
+  borrowing walk that makes every check and is the one place the rules
+  live. `read_raw()` returns `Cow`: inline data is borrowed. Checked: the
+  entries of all 31 test packages are identical before and after.
+- `hyclone-server-ffi`: every entry point runs inside a `catch_unwind`
+  guard, so no panic can unwind into C++ even in a build that unwinds (the
+  release and dev profiles abort). The TOC is parsed once, not twice, and
+  its bytes are moved into the section storage. Paths are bytes
+  (`OsStr`), not required to be UTF-8. Checked: a fresh prefix extracted
+  with the C++ reader and with the Rust reader is identical.
+- `hyclone-server-core`: no lock is held while another is taken (the
+  teams lock was held across a registry call in `connect`); an unused
+  `Context` field was removed instead of being silenced; the reply address
+  and thread id use checked conversions instead of `as`.
+
+Not done (they need work beyond a review): benchmarks with Criterion in
+release mode, Miri on the `unsafe` code, and `cargo-audit`/`cargo-deny` in
+CI.

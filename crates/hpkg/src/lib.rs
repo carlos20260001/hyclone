@@ -33,13 +33,14 @@ mod heap;
 mod iterator;
 
 use std::{
+    borrow::Cow,
     fs::File,
     io::{BufReader, Read, Seek},
     path::Path,
 };
 
 pub use attribute::{Attribute, AttributeId, AttributeType, IntValue, Raw, Value};
-pub use entry::{Entry, EntryKind, validate_entry_name};
+pub use entry::{Entry, EntryKind, validate_entry_name, validate_toc};
 pub use error::Error;
 pub use header::{Compression, Header};
 pub use heap::HeapCoordinates;
@@ -150,18 +151,19 @@ impl<R: Read + Seek> Package<R> {
     /// The TOC data is invalid, or an entry has an unsafe name or no name.
     pub fn toc_entries(&mut self) -> Result<Vec<Entry>, Error> {
         let toc = self.toc()?;
-        toc.iter().map(Entry::from_attribute).collect()
+        toc.into_iter().map(Entry::from_attribute).collect()
     }
 
-    /// The bytes of a raw attribute value, wherever they are stored.
+    /// The bytes of a raw attribute value, wherever they are stored: borrowed
+    /// from `raw` when inline, read from the heap otherwise.
     ///
     /// # Errors
     ///
     /// The value lies outside the heap, or a chunk cannot be read.
-    pub fn read_raw(&mut self, raw: &Raw) -> Result<Vec<u8>, Error> {
+    pub fn read_raw<'a>(&mut self, raw: &'a Raw) -> Result<Cow<'a, [u8]>, Error> {
         match raw {
-            Raw::Inline(bytes) => Ok(bytes.clone()),
-            Raw::Heap(coordinates) => self.heap.read(*coordinates),
+            Raw::Inline(bytes) => Ok(Cow::Borrowed(bytes)),
+            Raw::Heap(coordinates) => self.heap.read(*coordinates).map(Cow::Owned),
         }
     }
 }

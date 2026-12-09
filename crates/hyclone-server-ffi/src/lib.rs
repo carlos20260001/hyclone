@@ -9,9 +9,12 @@
 //! `HYCLONE_RUST_HPKG`).
 
 use std::{
-    ffi::{CStr, c_char},
+    ffi::{CStr, OsStr, c_char},
     fs::File,
     io::BufReader,
+    os::unix::ffi::OsStrExt,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
     ptr,
     sync::Mutex,
 };
@@ -83,7 +86,18 @@ unsafe fn write_error(error: *mut c_char, error_size: usize, message: &str) {
     }
 }
 
-fn flatten(attributes: &[Attribute], depth: u32, section: &mut Section) {
+/// Runs an entry point's body and turns a panic into `on_panic`, so no panic
+/// unwinds into C++. The workspace builds with `panic = "abort"`, so today a
+/// panic aborts before reaching this; the guard covers any build that
+/// unwinds (tests, or a changed profile). Unwind safety: a panic while a
+/// handle's lock is held poisons it, and later calls on that handle fail.
+fn guarded<T>(on_panic: T, body: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or(on_panic)
+}
+
+/// Flattens the attributes depth first, moving their bytes into the
+/// section's storage.
+fn flatten(attributes: Vec<Attribute>, depth: u32, section: &mut Section) {
     for attribute in attributes {
         let mut entry = HpkgAttribute {
             depth,
@@ -95,13 +109,16 @@ fn flatten(attributes: &[Attribute], depth: u32, section: &mut Section) {
             heap_offset: 0,
             heap_length: 0,
         };
-        let mut keep = |bytes: &[u8], entry: &mut HpkgAttribute| {
-            let boxed: Box<[u8]> = bytes.into();
+        let mut keep = |bytes: Vec<u8>, entry: &mut HpkgAttribute| {
+            let boxed = bytes.into_boxed_slice();
             entry.bytes = boxed.as_ptr();
             entry.length = boxed.len();
             section._storage.push(boxed);
         };
-        match &attribute.value {
+        let Attribute {
+            value, children, ..
+        } = attribute;
+        match value {
             Value::Int(value) => entry.int_value = value.as_u64(),
             Value::String(string) => {
                 entry.kind = KIND_STRING;
@@ -118,7 +135,7 @@ fn flatten(attributes: &[Attribute], depth: u32, section: &mut Section) {
             }
         }
         section.attributes.push(entry);
-        flatten(&attribute.children, depth + 1, section);
+        flatten(children, depth + 1, section);
     }
 }
 
@@ -135,36 +152,36 @@ pub unsafe extern "C" fn hyclone_hpkg_open(
     error: *mut c_char,
     error_size: usize,
 ) -> i32 {
-    if path.is_null() || handle.is_null() {
-        // SAFETY: forwarded from the caller's guarantee.
-        unsafe { write_error(error, error_size, "null argument") };
-        return FAILED;
-    }
-    // SAFETY: the caller guarantees a NUL-terminated string.
-    let path = unsafe { CStr::from_ptr(path) };
-    let Ok(path) = path.to_str() else {
-        // SAFETY: forwarded from the caller's guarantee.
-        unsafe { write_error(error, error_size, "path is not UTF-8") };
-        return FAILED;
-    };
-    match Package::open(path) {
-        Ok(package) => {
-            let boxed = Box::new(HpkgHandle {
-                inner: Mutex::new(Inner {
-                    package,
-                    sections: [None, None],
-                }),
-            });
-            // SAFETY: `handle` is non-null and writable (caller's guarantee).
-            unsafe { *handle = Box::into_raw(boxed) };
-            OK
-        }
-        Err(e) => {
+    guarded(FAILED, || {
+        if path.is_null() || handle.is_null() {
             // SAFETY: forwarded from the caller's guarantee.
-            unsafe { write_error(error, error_size, &e.to_string()) };
-            FAILED
+            unsafe { write_error(error, error_size, "null argument") };
+            return FAILED;
         }
-    }
+        // SAFETY: the caller guarantees a NUL-terminated string. A path is
+        // bytes, not necessarily UTF-8.
+        let path = Path::new(OsStr::from_bytes(
+            unsafe { CStr::from_ptr(path) }.to_bytes(),
+        ));
+        match Package::open(path) {
+            Ok(package) => {
+                let boxed = Box::new(HpkgHandle {
+                    inner: Mutex::new(Inner {
+                        package,
+                        sections: [None, None],
+                    }),
+                });
+                // SAFETY: `handle` is non-null and writable (caller's guarantee).
+                unsafe { *handle = Box::into_raw(boxed) };
+                OK
+            }
+            Err(e) => {
+                // SAFETY: forwarded from the caller's guarantee.
+                unsafe { write_error(error, error_size, &e.to_string()) };
+                FAILED
+            }
+        }
+    })
 }
 
 /// Closes a package.
@@ -174,11 +191,13 @@ pub unsafe extern "C" fn hyclone_hpkg_open(
 /// `handle` is null, or came from `hyclone_hpkg_open` and was not closed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hyclone_hpkg_close(handle: *mut HpkgHandle) {
-    if !handle.is_null() {
-        // SAFETY: the handle came from Box::into_raw in hyclone_hpkg_open and
-        // is closed once (caller's guarantee).
-        drop(unsafe { Box::from_raw(handle) });
-    }
+    guarded((), || {
+        if !handle.is_null() {
+            // SAFETY: the handle came from Box::into_raw in hyclone_hpkg_open and
+            // is closed once (caller's guarantee).
+            drop(unsafe { Box::from_raw(handle) });
+        }
+    })
 }
 
 /// The attributes of a section, flattened depth first.
@@ -196,57 +215,59 @@ pub unsafe extern "C" fn hyclone_hpkg_attributes(
     error: *mut c_char,
     error_size: usize,
 ) -> i32 {
-    if handle.is_null() || attributes.is_null() || count.is_null() || section > SECTION_TOC {
-        // SAFETY: forwarded from the caller's guarantee.
-        unsafe { write_error(error, error_size, "invalid argument") };
-        return FAILED;
-    }
-    // SAFETY: an open handle (caller's guarantee); shared access only, the
-    // mutex serialises the calls.
-    let handle = unsafe { &*handle };
-    let Ok(mut inner) = handle.inner.lock() else {
-        // SAFETY: forwarded from the caller's guarantee.
-        unsafe { write_error(error, error_size, "package lock poisoned") };
-        return FAILED;
-    };
-    let index = section as usize;
-    if inner.sections[index].is_none() {
-        let read = if section == SECTION_PACKAGE_ATTRIBUTES {
-            inner.package.package_attributes()
-        } else {
-            // Builds the entry tree first, which checks every entry name.
-            inner
-                .package
-                .toc_entries()
-                .and_then(|_| inner.package.toc())
+    guarded(FAILED, || {
+        if handle.is_null() || attributes.is_null() || count.is_null() || section > SECTION_TOC {
+            // SAFETY: forwarded from the caller's guarantee.
+            unsafe { write_error(error, error_size, "invalid argument") };
+            return FAILED;
+        }
+        // SAFETY: an open handle (caller's guarantee); shared access only, the
+        // mutex serialises the calls.
+        let handle = unsafe { &*handle };
+        let Ok(mut inner) = handle.inner.lock() else {
+            // SAFETY: forwarded from the caller's guarantee.
+            unsafe { write_error(error, error_size, "package lock poisoned") };
+            return FAILED;
         };
-        match read {
-            Ok(list) => {
-                let mut flat = Section {
-                    attributes: Vec::new(),
-                    _storage: Vec::new(),
-                };
-                flatten(&list, 0, &mut flat);
-                inner.sections[index] = Some(flat);
-            }
-            Err(e) => {
-                // SAFETY: forwarded from the caller's guarantee.
-                unsafe { write_error(error, error_size, &e.to_string()) };
-                return FAILED;
+        let index = section as usize;
+        if inner.sections[index].is_none() {
+            let read = if section == SECTION_PACKAGE_ATTRIBUTES {
+                inner.package.package_attributes()
+            } else {
+                // The checks toc_entries() makes, every entry name among them.
+                inner
+                    .package
+                    .toc()
+                    .and_then(|toc| hpkg::validate_toc(&toc).map(|()| toc))
+            };
+            match read {
+                Ok(list) => {
+                    let mut flat = Section {
+                        attributes: Vec::new(),
+                        _storage: Vec::new(),
+                    };
+                    flatten(list, 0, &mut flat);
+                    inner.sections[index] = Some(flat);
+                }
+                Err(e) => {
+                    // SAFETY: forwarded from the caller's guarantee.
+                    unsafe { write_error(error, error_size, &e.to_string()) };
+                    return FAILED;
+                }
             }
         }
-    }
-    let flat = inner.sections[index]
-        .as_ref()
-        .map_or(&[][..], |s| s.attributes.as_slice());
-    // SAFETY: `attributes` and `count` are writable (caller's guarantee). The
-    // section is never replaced once built, so the pointer stays valid until
-    // the handle is closed.
-    unsafe {
-        *attributes = flat.as_ptr();
-        *count = flat.len();
-    }
-    OK
+        let flat = inner.sections[index]
+            .as_ref()
+            .map_or(&[][..], |s| s.attributes.as_slice());
+        // SAFETY: `attributes` and `count` are writable (caller's guarantee). The
+        // section is never replaced once built, so the pointer stays valid until
+        // the handle is closed.
+        unsafe {
+            *attributes = flat.as_ptr();
+            *count = flat.len();
+        }
+        OK
+    })
 }
 
 /// Copies heap bytes into the caller's buffer.
@@ -265,35 +286,37 @@ pub unsafe extern "C" fn hyclone_hpkg_read_heap(
     error: *mut c_char,
     error_size: usize,
 ) -> i32 {
-    let fits = usize::try_from(length).is_ok_and(|l| l <= buffer_size);
-    if handle.is_null() || (buffer.is_null() && length > 0) || !fits {
-        // SAFETY: forwarded from the caller's guarantee.
-        unsafe { write_error(error, error_size, "invalid argument") };
-        return FAILED;
-    }
-    // SAFETY: an open handle (caller's guarantee).
-    let handle = unsafe { &*handle };
-    let Ok(mut inner) = handle.inner.lock() else {
-        // SAFETY: forwarded from the caller's guarantee.
-        unsafe { write_error(error, error_size, "package lock poisoned") };
-        return FAILED;
-    };
-    match inner
-        .package
-        .read_raw(&Raw::Heap(hpkg::HeapCoordinates::new(offset, length)))
-    {
-        Ok(bytes) => {
-            // SAFETY: `bytes.len() == length <= buffer_size`, and `buffer`
-            // holds `buffer_size` writable bytes (caller's guarantee).
-            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
-            OK
-        }
-        Err(e) => {
+    guarded(FAILED, || {
+        let fits = usize::try_from(length).is_ok_and(|l| l <= buffer_size);
+        if handle.is_null() || (buffer.is_null() && length > 0) || !fits {
             // SAFETY: forwarded from the caller's guarantee.
-            unsafe { write_error(error, error_size, &e.to_string()) };
-            FAILED
+            unsafe { write_error(error, error_size, "invalid argument") };
+            return FAILED;
         }
-    }
+        // SAFETY: an open handle (caller's guarantee).
+        let handle = unsafe { &*handle };
+        let Ok(mut inner) = handle.inner.lock() else {
+            // SAFETY: forwarded from the caller's guarantee.
+            unsafe { write_error(error, error_size, "package lock poisoned") };
+            return FAILED;
+        };
+        match inner
+            .package
+            .read_raw(&Raw::Heap(hpkg::HeapCoordinates::new(offset, length)))
+        {
+            Ok(bytes) => {
+                // SAFETY: `bytes.len() == length <= buffer_size`, and `buffer`
+                // holds `buffer_size` writable bytes (caller's guarantee).
+                unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
+                OK
+            }
+            Err(e) => {
+                // SAFETY: forwarded from the caller's guarantee.
+                unsafe { write_error(error, error_size, &e.to_string()) };
+                FAILED
+            }
+        }
+    })
 }
 
 /// The uncompressed heap's size, or 0 for a null handle.
@@ -303,13 +326,15 @@ pub unsafe extern "C" fn hyclone_hpkg_read_heap(
 /// `handle` is null or an open package.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hyclone_hpkg_heap_size(handle: *mut HpkgHandle) -> u64 {
-    if handle.is_null() {
-        return 0;
-    }
-    // SAFETY: an open handle (caller's guarantee).
-    let handle = unsafe { &*handle };
-    handle
-        .inner
-        .lock()
-        .map_or(0, |inner| inner.package.header().heap_size_uncompressed)
+    guarded(0, || {
+        if handle.is_null() {
+            return 0;
+        }
+        // SAFETY: an open handle (caller's guarantee).
+        let handle = unsafe { &*handle };
+        handle
+            .inner
+            .lock()
+            .map_or(0, |inner| inner.package.header().heap_size_uncompressed)
+    })
 }

@@ -13,10 +13,10 @@ use crate::{
     thread_info::ThreadInfo,
 };
 
-/// The context of a call on an established connection.
+/// The context of a call on an established connection. (The calling
+/// thread joins it when a servercall first needs it.)
 struct Context {
     pid: i32,
-    tid: i32,
 }
 
 /// Runs one request and returns the reply word.
@@ -63,9 +63,9 @@ fn claim_is_peers(peer: &Peer, pid: i64, tid: i64) -> bool {
 /// The established connection's process and thread, if its process is still
 /// held.
 fn context(server: &Server, connection: u64) -> Option<Context> {
-    let Connection { pid, tid, .. } = *server.connections().get(&connection)?;
+    let Connection { pid, .. } = *server.connections().get(&connection)?;
     server.teams().team(pid)?;
-    Some(Context { pid, tid })
+    Some(Context { pid })
 }
 
 /// The guest's view of a host id: the server's own user and group are the
@@ -81,10 +81,17 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         eprintln!("Connection {connection} claimed pid {pid} tid {tid}: refused");
         return B_NOT_ALLOWED;
     }
-    let (pid, tid) = (peer.pid(), tid as i32);
+    // The claim matched the peer's own thread, so it fits.
+    let Ok(tid) = i32::try_from(tid) else {
+        return B_NOT_ALLOWED;
+    };
+    let pid = peer.pid();
 
-    // An entry left by a process that died with this PID.
-    if server.teams().team(pid).is_some() && server.registry.handle(pid).is_err() {
+    // An entry left by a process that died with this PID. The teams lock is
+    // released before the registry is asked: no lock is held while taking
+    // another.
+    let known = server.teams().team(pid).is_some();
+    if known && server.registry.handle(pid).is_err() {
         server.teams().remove_team(pid);
         server.registry.detach(pid);
     }
@@ -164,8 +171,10 @@ fn get_thread_info(server: &Server, context: &Context, thread: i64, address: i64
     let Ok(handle) = server.registry.handle(context.pid) else {
         return B_BAD_VALUE;
     };
-    let _ = context.tid;
-    match handle.write(RemotePtr::<ThreadInfo>::new(address as usize), &info) {
+    let Ok(address) = usize::try_from(address) else {
+        return B_BAD_ADDRESS;
+    };
+    match handle.write(RemotePtr::<ThreadInfo>::new(address), &info) {
         Ok(()) => B_OK,
         Err(_) => B_BAD_ADDRESS,
     }
