@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 15.**
+Goal: at least 100 passes. **Passes done: 16.**
 
 ## Open findings
 
@@ -350,6 +350,32 @@ mutex and a worker slot), not just two mutexes.
 - **fine**: the connection read loop ends on every error; the wait loops
   handle spurious wake-ups and recompute the time left each round.
 
+### Pass 16 — 2026-12-10
+
+New categories: locks held across calls that can block (guards passed into
+or out of closures, temporaries in conditions and scrutinees); two locks
+guarding state that always changes together. Checked independently by a
+review subagent from the code alone.
+
+- **fixed** (new): `Registry` kept the table size for the next sweep in a
+  second mutex, taken only under the process table's; one `Table` under
+  one lock now, so the registry has no nested locks at all.
+- **fine** (independent audit): no lock-order deadlock in the workspace.
+  The only nestings left are a port's or semaphore's state lock briefly
+  around `Workers::give` (which never waits), and none in reverse. No
+  server lock (`teams`, `connections`, the registry) is held while
+  another is taken, nor across `/proc` reads, `pidfd_open` or
+  `process_vm_writev`. The pass-15 fix holds: no state lock is held while
+  waiting for a worker slot. The FFI package handle's lock is held across
+  disk reads, which is inherent (the reader's position is the shared
+  state). `sweep` makes O(n) non-blocking `pidfd_send_signal` calls under
+  the lock, only when the table has doubled.
+- **verified**: the pass-13 claim that the kernel escapes a process name
+  in `/proc/<pid>/status` was checked on this kernel: a process named
+  `x\nUid:\t0…` shows one real `Uid:` line (the newline escaped as
+  `\n`), while `/proc/<pid>/stat` keeps the raw newline inside the
+  parentheses, as `parent_from_stat` expects.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -400,5 +426,5 @@ Try at least one of these each pass; move it to the log when done.
   edge cases.
 - An end-to-end test of socket activation (a listener passed as fd 3 with
   `LISTEN_PID`/`LISTEN_FDS`, as systemd does).
-- Every place a guard is passed into or returned from a closure: is a
-  lock held across a call that can block on something else?
+- Documentation that claims behaviour of the kernel or the system: check
+  each such comment against the real thing (as pass 16 did for `/proc`).

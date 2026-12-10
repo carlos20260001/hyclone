@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use crate::{AuthError, Ids, Peer, PidFd, ProcessHandle, procfs};
@@ -20,9 +20,16 @@ pub enum AttachResult {
 /// The processes the server may touch, each held through a pidfd.
 #[derive(Debug, Default)]
 pub struct Registry {
-    processes: Mutex<HashMap<i32, Arc<PidFd>>>,
+    table: Mutex<Table>,
+}
+
+/// The registry's state, under one lock: what changes together is guarded
+/// together.
+#[derive(Debug, Default)]
+struct Table {
+    processes: HashMap<i32, Arc<PidFd>>,
     /// The table size at which [`Registry::sweep`] next looks for the dead.
-    next_sweep: Mutex<usize>,
+    next_sweep: usize,
 }
 
 /// The smallest table [`Registry::sweep`] bothers with.
@@ -35,11 +42,12 @@ impl Registry {
         Self::default()
     }
 
+    fn table(&self) -> MutexGuard<'_, Table> {
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn insert(&self, pid: i32, pidfd: Arc<PidFd>) -> AttachResult {
-        let mut processes = self
-            .processes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let processes = &mut self.table().processes;
         match processes.get(&pid) {
             None => {
                 processes.insert(pid, pidfd);
@@ -95,36 +103,26 @@ impl Registry {
     /// sweep (and holds at least 64), so calling it after every attach costs
     /// O(1) liveness checks per attach.
     pub fn sweep(&self) -> Vec<i32> {
-        let mut processes = self
-            .processes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut next = self
-            .next_sweep
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if processes.len() < (*next).max(MIN_SWEEP) {
+        let mut table = self.table();
+        if table.processes.len() < table.next_sweep.max(MIN_SWEEP) {
             return Vec::new();
         }
         let mut dead = Vec::new();
-        processes.retain(|&pid, pidfd| {
+        table.processes.retain(|&pid, pidfd| {
             let alive = pidfd.is_alive();
             if !alive {
                 dead.push(pid);
             }
             alive
         });
-        *next = processes.len().saturating_mul(2);
+        table.next_sweep = table.processes.len().saturating_mul(2);
         dead
     }
 
     /// The number of processes held.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.processes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.table().processes.len()
     }
 
     /// Whether no process is held.
@@ -135,10 +133,7 @@ impl Registry {
 
     /// Stops holding `pid`.
     pub fn detach(&self, pid: i32) {
-        self.processes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&pid);
+        self.table().processes.remove(&pid);
     }
 
     /// A handle on `pid`, if it is held and alive.
@@ -147,13 +142,8 @@ impl Registry {
     ///
     /// The process is not held, or has died.
     pub fn handle(&self, pid: i32) -> Result<ProcessHandle, AuthError> {
-        let pidfd = {
-            let processes = self
-                .processes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            processes.get(&pid).cloned()
-        };
+        // The pidfd is cloned out, so the liveness check runs unlocked.
+        let pidfd = self.table().processes.get(&pid).cloned();
         match pidfd {
             Some(pidfd) if pidfd.is_alive() => Ok(ProcessHandle::new(pidfd)),
             _ => Err(AuthError::NotAuthenticated(pid)),
