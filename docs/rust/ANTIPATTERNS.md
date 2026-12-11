@@ -382,20 +382,6 @@ review subagent from the code alone.
   `\n`), while `/proc/<pid>/stat` keeps the raw newline inside the
   parentheses, as `parent_from_stat` expects.
 
-### Pass 18 — 2026-12-11
-
-Resolved O6; new category: forward compatibility of the file format.
-
-- **fixed** O6: the reader now refuses what the system's refuses, both
-  checked in the system's sources first: bytes after a string table's
-  terminating NUL (`ReaderImplBase.cpp:1017-1023`), and a signed integer
-  where the format defines an unsigned one (every integer attribute is
-  `UINT` in `PackageAttributes.h`: 15 of 56 ids; `ReaderImplBase.cpp:1206`).
-  Two tests, each failing on the old reader (checked in a worktree) and
-  passing now; all 31 real packages still read.
-- **open** O8 (new): the reverse divergence: the reader refuses attribute
-  ids from a newer minor version of the format, which the system skips.
-
 ### Pass 17 — 2026-12-11
 
 New category: comments that claim how Linux or the system behaves. A
@@ -433,6 +419,20 @@ kernel.
   at or below 0 is `B_WOULD_BLOCK` in the system's kernel
   (`port.cpp:1356`), not `B_TIMED_OUT`; a closed, empty port fails at once
   there (`port.cpp:1347`).
+
+### Pass 18 — 2026-12-11
+
+Resolved O6; new category: forward compatibility of the file format.
+
+- **fixed** O6: the reader now refuses what the system's refuses, both
+  checked in the system's sources first: bytes after a string table's
+  terminating NUL (`ReaderImplBase.cpp:1017-1023`), and a signed integer
+  where the format defines an unsigned one (every integer attribute is
+  `UINT` in `PackageAttributes.h`: 15 of 56 ids; `ReaderImplBase.cpp:1206`).
+  Two tests, each failing on the old reader (checked in a worktree) and
+  passing now; all 31 real packages still read.
+- **open** O8 (new): the reverse divergence: the reader refuses attribute
+  ids from a newer minor version of the format, which the system skips.
 
 ## Tools considered
 
