@@ -34,6 +34,9 @@ struct Chunk {
     data: Option<Vec<u8>>,
 }
 
+/// The chunk size of an uncompressed heap (the system's `kChunkSize`).
+const UNCOMPRESSED_CHUNK_SIZE: u64 = 64 * 1024;
+
 #[derive(Debug)]
 pub(crate) struct HeapReader<R> {
     reader: R,
@@ -44,14 +47,25 @@ pub(crate) struct HeapReader<R> {
 }
 
 impl<R: Read + Seek> HeapReader<R> {
-    /// Reads the table of chunk sizes at the end of the stored heap.
+    /// Lays out the heap's chunks.
     ///
-    /// The last `2 * (count - 1)` bytes of the stored heap hold, for every
-    /// chunk but the last, its stored length minus one (big-endian `u16`).
-    /// The last chunk's stored length is what remains.
+    /// A compressed heap ends with a table of chunk sizes: the last
+    /// `2 * (count - 1)` bytes of the stored heap hold, for every chunk but
+    /// the last, its stored length minus one (big-endian `u16`); the last
+    /// chunk's stored length is what remains. An uncompressed heap has no
+    /// table (the system's writer omits it, `PackageFileHeapWriter.cpp`):
+    /// its chunks are stored one after another, at their full size.
     pub(crate) fn new(mut reader: R, header: &Header) -> Result<Self, Error> {
         let size = header.heap_size_uncompressed;
-        let chunk_size = header.chunk_size;
+        // Uncompressed data is contiguous, so chunk boundaries do not change
+        // what is read; the system's reader always uses 64 KiB there,
+        // whatever the header says, and so does this one. That also bounds
+        // the chunk count by the file's size, with no table to check it.
+        let chunk_size = if header.compression == Compression::None {
+            UNCOMPRESSED_CHUNK_SIZE
+        } else {
+            header.chunk_size
+        };
         let count = size.div_ceil(chunk_size);
         let count_usize = usize::try_from(count).map_err(|_| Error::heap("chunk count"))?;
         let stored_size = header.heap_size_compressed;
@@ -69,7 +83,26 @@ impl<R: Read + Seek> HeapReader<R> {
         }
 
         let mut chunks = Vec::new();
-        if count > 0 {
+        if count > 0 && header.compression == Compression::None {
+            if stored_size != size {
+                return Err(Error::heap(
+                    "an uncompressed heap is stored at a size other than its own",
+                ));
+            }
+            // At most one per 64 KiB of the heap, which is in the file.
+            chunks.reserve_exact(count_usize);
+            let mut file_offset = heap_start;
+            for index in 0..count {
+                let length = chunk_length(index, count, chunk_size, size);
+                chunks.push(Chunk {
+                    file_offset,
+                    stored_length: length,
+                    length,
+                    data: None,
+                });
+                file_offset += length;
+            }
+        } else if count > 0 {
             let table_length = 2 * (count - 1);
             let table_start = stored_size
                 .checked_sub(table_length)

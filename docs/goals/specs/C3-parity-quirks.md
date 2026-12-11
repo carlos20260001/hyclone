@@ -13,6 +13,8 @@ parity (ARCHITECTURE.md §12, §15, §16).
 | Quirk | Where | Proposed |
 |---|---|---|
 | A read on a closed, empty port waits for its timeout | `Port::read` | Fail at once with `B_BAD_PORT_ID`, as the system does |
+| A relative timeout at or below 0 fails with `B_TIMED_OUT`; the system's kernel answers `B_WOULD_BLOCK` (`port.cpp:1356-1357`, found in antipattern pass 17) | `Timeout::relative_micros` | `B_WOULD_BLOCK`, as the system does |
+| Stack bounds in `get_thread_info` come from `/proc` fields that hold the main thread's stack and 0 (antipattern pass 17, O5) | `ThreadInfo::of`, C++ `server_fill_thread_info` | The loader reports each thread's stack to the server |
 | `get_sem_count` never negative | `Semaphore::count` | Report waiting threads as a negative count |
 | Releasing a semaphore wakes all waiters | `Semaphore::release` | FIFO hand-off; check `B_RELEASE_ALL` |
 | Guest bit `0x4000` maps to `O_DIRECT` and back | `hyclone-convert` | Drop the alias |

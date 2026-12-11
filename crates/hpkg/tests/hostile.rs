@@ -7,12 +7,20 @@ use hpkg::{Error, Limit, Package, Part};
 /// A minimal package: a header and an uncompressed heap holding `toc`
 /// (preceded by an empty string table) and an empty attributes section.
 fn package(toc: &[u8]) -> Vec<u8> {
+    package_with_gap(toc, 0)
+}
+
+/// As [`package`], with `gap` bytes at the start of the heap, before the two
+/// sections (where a real package keeps its files' data), so the heap can
+/// span several chunks.
+fn package_with_gap(toc: &[u8], gap: usize) -> Vec<u8> {
     // TOC section: string table (one NUL: no strings), then the attributes.
     let mut toc_section = vec![0u8];
     toc_section.extend_from_slice(toc);
     // Attributes section: empty string table, then the end tag.
     let attributes_section = [0u8, 0u8];
-    let mut heap = toc_section.clone();
+    let mut heap = vec![0u8; gap];
+    heap.extend_from_slice(&toc_section);
     heap.extend_from_slice(&attributes_section);
 
     let mut file = Vec::new();
@@ -160,4 +168,31 @@ fn a_huge_chunk_count_is_refused_before_allocating() {
     file[20..24].copy_from_slice(&1u32.to_be_bytes()); // chunk size
     file[32..40].copy_from_slice(&u64::try_from(i32::MAX).unwrap().to_be_bytes()); // uncompressed heap
     assert!(Package::from_reader(Cursor::new(file)).is_err());
+}
+
+#[test]
+fn an_uncompressed_heap_of_several_chunks_reads() {
+    // The system's writer stores an uncompressed heap with no chunk-size
+    // table (only compressed heaps have one); a reader that expects the
+    // table takes the last data bytes for it. Three 64 KiB chunks here, with
+    // the attributes section in the last.
+    let file = package_with_gap(&directory_entry(b"bin"), 150_000);
+    let mut package = Package::from_reader(Cursor::new(file)).unwrap();
+    assert_eq!(package.toc_entries().unwrap()[0].name, b"bin");
+    assert!(package.package_attributes().unwrap().is_empty());
+}
+
+#[test]
+fn an_uncompressed_heap_must_be_stored_at_its_full_size() {
+    let mut file = package_with_gap(&directory_entry(b"bin"), 150_000);
+    // Stored heap one byte shorter than the uncompressed one.
+    let stored = u64::from_be_bytes(file[24..32].try_into().unwrap());
+    file[24..32].copy_from_slice(&(stored - 1).to_be_bytes());
+    assert!(matches!(
+        Package::from_reader(Cursor::new(file)),
+        Err(Error::Invalid {
+            part: Part::Heap,
+            ..
+        })
+    ));
 }

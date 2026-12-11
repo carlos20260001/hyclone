@@ -155,13 +155,13 @@ pub(crate) fn listen_private(path: &Path) -> io::Result<UnixListener> {
     result
 }
 
-/// Whether systemd's socket-activation variables name this process with at
-/// least one descriptor (`sd_listen_fds`): `LISTEN_PID` is our pid and
-/// `LISTEN_FDS` at least 1.
-fn activation_wanted(listen_pid: Option<&str>, listen_fds: Option<&str>, me: u32) -> bool {
+/// How many descriptors systemd's socket-activation variables pass to this
+/// process (`sd_listen_fds`): `LISTEN_FDS`, if `LISTEN_PID` is our pid and
+/// the count is at least 1.
+fn activation_count(listen_pid: Option<&str>, listen_fds: Option<&str>, me: u32) -> Option<u32> {
     let pid = listen_pid.and_then(|p| p.parse::<u32>().ok());
     let count = listen_fds.and_then(|c| c.parse::<u32>().ok());
-    pid == Some(me) && count.is_some_and(|c| c >= 1)
+    count.filter(|&c| pid == Some(me) && c >= 1)
 }
 
 /// `getsockopt(fd, SOL_SOCKET, option)` as an int, if it succeeds.
@@ -206,14 +206,11 @@ fn is_listening_unix_stream(fd: RawFd) -> bool {
 /// are removed so children do not inherit them.
 pub(crate) fn activation_socket() -> Option<UnixListener> {
     const FIRST: RawFd = 3;
-    let wanted = activation_wanted(
+    let count = activation_count(
         std::env::var("LISTEN_PID").ok().as_deref(),
         std::env::var("LISTEN_FDS").ok().as_deref(),
         std::process::id(),
-    );
-    if !wanted {
-        return None;
-    }
+    )?;
     // SAFETY: removing variables during single-threaded start-up, before any
     // other thread could read the environment.
     unsafe {
@@ -221,16 +218,24 @@ pub(crate) fn activation_socket() -> Option<UnixListener> {
         std::env::remove_var("LISTEN_FDS");
         std::env::remove_var("LISTEN_FDNAMES");
     }
+    // Every passed descriptor (3 and up) is closed on exec, as
+    // sd_listen_fds does, so none reaches a process the server starts; only
+    // the first is used.
+    for offset in 0..count {
+        let Ok(fd) = RawFd::try_from(u64::from(offset) + 3) else {
+            break;
+        };
+        // SAFETY: fcntl on a descriptor number has no memory effects; one
+        // that is not open just fails.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
     if !is_listening_unix_stream(FIRST) {
         eprintln!("Socket activation: fd {FIRST} is not a listening Unix socket; not using it");
         return None;
     }
     // SAFETY: by the sd_listen_fds protocol, fd 3 is a listening socket
     // handed to this process, which now owns it; checked just above.
-    let listener = unsafe { UnixListener::from_raw_fd(FIRST) };
-    // SAFETY: a valid descriptor and flag.
-    unsafe { libc::fcntl(FIRST, libc::F_SETFD, libc::FD_CLOEXEC) };
-    Some(listener)
+    Some(unsafe { UnixListener::from_raw_fd(FIRST) })
 }
 
 /// What [`serve`](crate::Server::serve) does after a failed `accept`.
@@ -273,18 +278,18 @@ pub(crate) fn clock_ticks() -> u64 {
 mod tests {
     use std::{io, os::fd::AsRawFd, os::unix::net::UnixListener};
 
-    use super::{AcceptFailure, accept_failure, activation_wanted, is_listening_unix_stream};
+    use super::{AcceptFailure, accept_failure, activation_count, is_listening_unix_stream};
 
     #[test]
     fn activation_needs_our_pid_and_a_descriptor() {
-        assert!(activation_wanted(Some("42"), Some("1"), 42));
-        assert!(activation_wanted(Some("42"), Some("3"), 42));
-        assert!(!activation_wanted(Some("41"), Some("1"), 42));
-        assert!(!activation_wanted(Some("42"), Some("0"), 42));
-        assert!(!activation_wanted(Some("42"), None, 42));
-        assert!(!activation_wanted(None, Some("1"), 42));
-        assert!(!activation_wanted(Some("x"), Some("1"), 42));
-        assert!(!activation_wanted(Some("42"), Some("-1"), 42));
+        assert_eq!(activation_count(Some("42"), Some("1"), 42), Some(1));
+        assert_eq!(activation_count(Some("42"), Some("3"), 42), Some(3));
+        assert_eq!(activation_count(Some("41"), Some("1"), 42), None);
+        assert_eq!(activation_count(Some("42"), Some("0"), 42), None);
+        assert_eq!(activation_count(Some("42"), None, 42), None);
+        assert_eq!(activation_count(None, Some("1"), 42), None);
+        assert_eq!(activation_count(Some("x"), Some("1"), 42), None);
+        assert_eq!(activation_count(Some("42"), Some("-1"), 42), None);
     }
 
     #[test]

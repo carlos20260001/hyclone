@@ -26,13 +26,19 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 16.**
+Goal: at least 100 passes. **Passes done: 17.**
 
 ## Open findings
 
 | Id | Finding | Where | Plan |
 |---|---|---|---|
-None. (O1–O4 were fixed in pass 3.)
+| Id | Finding | Where | Plan |
+|---|---|---|---|
+| O5 | `get_thread_info` reports every thread's stack as the main thread's start and 0: `/proc/<tid>/stat` field 28 is the process's main-thread stack and field 29 (`kstkesp`) reads 0 on current kernels (checked 2026-12-11). The C++ server does the same | `hyclone-server-core/src/thread_info.rs` | The loader allocates thread stacks; have it tell the server their bounds when a thread starts (with R2c's thread calls). Listed in C3 too |
+| O6 | The package reader accepts what the system's rejects: bytes after a string table's terminator (`ReaderImplBase.cpp:1013-1031`), INT where the system requires UINT for a known id (`:1203-1209`); harmless for safety, but a divergence | `hpkg/src/lib.rs`, `iterator.rs` | Match the system's checks, behind the parity test, when hpkgvfs (R2e) relies on the reader |
+| O7 | `hyclone-convert/src/linux.rs` holds the x86_64 values (the generic ABI's); arm64 differs for `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT` (from memory, not checked on arm64) | `hyclone-convert/src/linux.rs` | `#[cfg(target_arch)]` tables, checked by `tests/linux_values.rs` on each architecture (A1) |
+
+(O1–O4 were fixed in pass 3.)
 
 ## Pass log
 
@@ -376,6 +382,44 @@ review subagent from the code alone.
   `\n`), while `/proc/<pid>/stat` keeps the raw newline inside the
   parentheses, as `parent_from_stat` expects.
 
+### Pass 17 — 2026-12-11
+
+New category: comments that claim how Linux or the system behaves. A
+subagent listed every such claim with what depends on it; the strongest
+were then checked here against the system's sources and the running
+kernel.
+
+- **fixed** (new, a bug): the heap reader always expected a chunk-size
+  table, but the system writes none for an uncompressed heap
+  (`PackageFileHeapWriter.cpp`, and its reader:
+  `PackageFileHeapReader.cpp:64-78`): a valid uncompressed package of more
+  than one 64 KiB chunk had its last data bytes taken for a table and was
+  refused. Uncompressed heaps now need stored size = uncompressed size and
+  are read in 64 KiB chunks (as the system does, whatever the header says,
+  which also keeps the count bounded by the file without a table). Tests:
+  a three-chunk package reads (it fails on the old reader, checked in a
+  worktree), and a short stored size is refused. The tests only used one
+  chunk before, which is why nothing caught it.
+- **fixed** (new): with `LISTEN_FDS` above 1, descriptors 4 and up stayed
+  open across `exec`, so they would reach processes the server starts;
+  every passed descriptor is close-on-exec now, as `sd_listen_fds` does.
+- **open** O5, O6, O7 above.
+- **checked and true** (by the subagent's probes or sources): a pidfd
+  stays "alive" until its process is reaped, so a PID cannot be reused
+  under a held pidfd (a zombie counts as alive); `SO_PEERPIDFD` is 77 and
+  older kernels answer `ENOPROTOOPT`; `/proc/<pid>/task/<tid>` exists only
+  for a thread of that process; binding under umask 077 gives a 0700
+  socket; a directory listed through `/proc/self/fd` is the opened one
+  after a rename; the hpkg header, tag encoding, attribute ids, section
+  placement and entry types match the system's headers; ports' queue
+  limits and 31-byte names match the system's kernel. `O_NOFOLLOW` covers
+  only the final component (the runtime directory's parent is followed, as
+  intended).
+- To C3 (the C++ server's behaviour, not the system's): a relative timeout
+  at or below 0 is `B_WOULD_BLOCK` in the system's kernel
+  (`port.cpp:1356`), not `B_TIMED_OUT`; a closed, empty port fails at once
+  there (`port.cpp:1347`).
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -426,5 +470,7 @@ Try at least one of these each pass; move it to the log when done.
   edge cases.
 - An end-to-end test of socket activation (a listener passed as fd 3 with
   `LISTEN_PID`/`LISTEN_FDS`, as systemd does).
-- Documentation that claims behaviour of the kernel or the system: check
-  each such comment against the real thing (as pass 16 did for `/proc`).
+- Tests that only exercise the smallest case (one chunk, one entry, one
+  thread): pass 17's bug hid behind one. Look for others.
+- `execve` under a held pidfd: the "same process" may run another program
+  meanwhile; does anything assume it does not?
