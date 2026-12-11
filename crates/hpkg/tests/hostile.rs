@@ -243,3 +243,51 @@ fn a_signed_integer_is_refused_where_the_format_wants_unsigned() {
         "{result:?}"
     );
 }
+
+/// A `dir:entry` "f" holding an attribute with id 120, which the format does
+/// not define (an unsigned one-byte value), itself with a child.
+fn entry_with_an_unknown_attribute() -> Vec<u8> {
+    let entry = 1 + (3 << 7) + (1 << 10);
+    let unknown = 1 + 120 + (2 << 7) + (1 << 10);
+    let file_type = 1 + 1 + (2 << 7);
+    let mut toc = vec![tag_byte(entry & 0x7f) | 0x80, tag_byte(entry >> 7), b'f', 0];
+    toc.extend_from_slice(&[tag_byte(unknown & 0x7f) | 0x80, tag_byte(unknown >> 7), 7]);
+    // The unknown attribute's child, then the end of its children.
+    toc.extend_from_slice(&[
+        tag_byte(file_type & 0x7f) | 0x80,
+        tag_byte(file_type >> 7),
+        1,
+        0,
+    ]);
+    toc.extend_from_slice(&[0, 0]); // end of the entry's children, end of the TOC
+    toc
+}
+
+#[test]
+fn an_unknown_attribute_is_refused_at_the_known_minor_version() {
+    let result = entries(&entry_with_an_unknown_attribute());
+    assert!(
+        matches!(
+            result,
+            Err(Error::Invalid {
+                part: Part::Attributes,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn an_unknown_attribute_of_a_newer_minor_version_is_skipped() {
+    let mut file = package(&entry_with_an_unknown_attribute());
+    // Minor version (header bytes 16..18): one newer than the reader knows.
+    file[16..18].copy_from_slice(&(hpkg::FORMAT_MINOR_VERSION + 1).to_be_bytes());
+    let list = Package::from_reader(Cursor::new(file))
+        .and_then(|mut p| p.toc_entries())
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, b"f");
+    // The unknown attribute's child (a file:type of 1) went with it.
+    assert_eq!(list[0].kind, hpkg::EntryKind::File);
+}

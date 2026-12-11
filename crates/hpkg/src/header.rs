@@ -2,6 +2,11 @@ use std::io::{Read, Seek, SeekFrom};
 
 use crate::{Error, Limit, limits};
 
+/// The format's minor version this reader knows (`B_HPKG_MINOR_VERSION`).
+/// A package of a newer minor version may carry attributes it does not
+/// know; they are skipped.
+pub const FORMAT_MINOR_VERSION: u16 = 1;
+
 /// How the heap's chunks are compressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compression {

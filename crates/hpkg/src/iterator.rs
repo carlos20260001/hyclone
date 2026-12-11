@@ -28,6 +28,9 @@ pub(crate) struct AttributeIterator<'a, R> {
     strings: &'a [Vec<u8>],
     offset: u64,
     end: u64,
+    /// Whether attribute ids this reader does not know are skipped (the
+    /// package is of a newer minor version) rather than refused.
+    skip_unknown: bool,
 }
 
 impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
@@ -37,12 +40,14 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
         strings: &'a [Vec<u8>],
         offset: u64,
         end: u64,
+        skip_unknown: bool,
     ) -> Self {
         Self {
             heap,
             strings,
             offset,
             end,
+            skip_unknown,
         }
     }
 
@@ -60,17 +65,62 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
             if tag == 0 {
                 return Ok(list);
             }
-            list.push(self.read_attribute(tag - 1, depth)?);
+            if let Some(attribute) = self.read_attribute(tag - 1, depth)? {
+                list.push(attribute);
+            }
         }
     }
 
-    fn read_attribute(&mut self, tag: u64, depth: usize) -> Result<Attribute, Error> {
-        let id = AttributeId::from_number(tag & 0x7f)
-            .ok_or(Error::attributes("unknown attribute id"))?;
+    /// One attribute, or `None` for one skipped (an id from a newer minor
+    /// version of the format, with its children).
+    fn read_attribute(&mut self, tag: u64, depth: usize) -> Result<Option<Attribute>, Error> {
         let kind = (tag >> 7) & 0x7;
         let has_children = (tag >> 10) & 0x1 != 0;
         let encoding = (tag >> 11) & 0x3;
+        let Some(id) = AttributeId::from_number(tag & 0x7f) else {
+            // As the system's reader (`ReaderImplBase.cpp`): an id it does
+            // not know is an error, unless the package is of a newer minor
+            // version, whose new attributes are read and ignored.
+            if !self.skip_unknown {
+                return Err(Error::attributes("unknown attribute id"));
+            }
+            self.read_value(kind, encoding)?;
+            if has_children {
+                self.read_list(depth + 1)?;
+            }
+            return Ok(None);
+        };
 
+        let value = self.read_value(kind, encoding)?;
+
+        let expected = id.value_type();
+        let actual = match value {
+            Value::Int(_) => AttributeType::Int,
+            Value::String(_) => AttributeType::String,
+            Value::Raw(_) => AttributeType::Raw,
+        };
+        // Every integer attribute the format defines is unsigned (`UINT` in
+        // the system's `PackageAttributes.h`), and the system's reader
+        // refuses any other type for them; so does this one.
+        let signed = matches!(value, Value::Int(IntValue { signed: true, .. }));
+        if expected != actual || signed {
+            return Err(Error::attributes("attribute has the wrong type for its id"));
+        }
+
+        let children = if has_children {
+            self.read_list(depth + 1)?
+        } else {
+            Vec::new()
+        };
+        Ok(Some(Attribute {
+            id,
+            value,
+            children,
+        }))
+    }
+
+    /// Decodes a value of type `kind` in `encoding`.
+    fn read_value(&mut self, kind: u64, encoding: u64) -> Result<Value, Error> {
         let value = match kind {
             TYPE_INT | TYPE_UINT => {
                 let width = 1u8 << encoding;
@@ -109,31 +159,7 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
             },
             _ => return Err(Error::attributes("unknown attribute type")),
         };
-
-        let expected = id.value_type();
-        let actual = match value {
-            Value::Int(_) => AttributeType::Int,
-            Value::String(_) => AttributeType::String,
-            Value::Raw(_) => AttributeType::Raw,
-        };
-        // Every integer attribute the format defines is unsigned (`UINT` in
-        // the system's `PackageAttributes.h`), and the system's reader
-        // refuses any other type for them; so does this one.
-        let signed = matches!(value, Value::Int(IntValue { signed: true, .. }));
-        if expected != actual || signed {
-            return Err(Error::attributes("attribute has the wrong type for its id"));
-        }
-
-        let children = if has_children {
-            self.read_list(depth + 1)?
-        } else {
-            Vec::new()
-        };
-        Ok(Attribute {
-            id,
-            value,
-            children,
-        })
+        Ok(value)
     }
 
     fn next_byte(&mut self) -> Result<u8, Error> {

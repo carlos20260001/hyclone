@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 18.**
+Goal: at least 100 passes. **Passes done: 19.**
 
 ## Open findings
 
@@ -35,7 +35,6 @@ Goal: at least 100 passes. **Passes done: 18.**
 | Id | Finding | Where | Plan |
 |---|---|---|---|
 | O5 | `get_thread_info` reports every thread's stack as the main thread's start and 0: `/proc/<tid>/stat` field 28 is the process's main-thread stack and field 29 (`kstkesp`) reads 0 on current kernels (checked 2026-12-11). The C++ server does the same | `hyclone-server-core/src/thread_info.rs` | The loader allocates thread stacks; have it tell the server their bounds when a thread starts (with R2c's thread calls). Listed in C3 too |
-| O8 | The reader refuses every attribute id it does not know; the system's refuses one only when the package's minor format version is not newer than its own, and otherwise reads and skips it (`ReaderImplBase.cpp:1213`), so a newer-minor package the system reads would be refused here | `hpkg/src/iterator.rs` (`AttributeId::from_number`) | An `Unknown(u8)` attribute kept and skipped when the header's minor version is newer than the reader's; refused otherwise |
 | O7 | `hyclone-convert/src/linux.rs` holds the x86_64 values (the generic ABI's); arm64 differs for `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT` (from memory, not checked on arm64) | `hyclone-convert/src/linux.rs` | `#[cfg(target_arch)]` tables, checked by `tests/linux_values.rs` on each architecture (A1) |
 
 (O1–O4 were fixed in pass 3.)
@@ -434,6 +433,23 @@ Resolved O6; new category: forward compatibility of the file format.
 - **open** O8 (new): the reverse divergence: the reader refuses attribute
   ids from a newer minor version of the format, which the system skips.
 
+### Pass 19 — 2026-12-11
+
+Resolved O8; new category: needless `pub` (rustc's `unreachable_pub`).
+
+- **fixed** O8: as the system's reader does, an attribute id the reader
+  does not know is refused only when the package's minor format version
+  is not newer than the one it knows (`FORMAT_MINOR_VERSION`, 1, the
+  system's `B_HPKG_MINOR_VERSION`); in a newer-minor package it is read
+  and skipped with its children. Value decoding is its own function so an
+  attribute can be stepped over without knowing its id. Tests: the
+  unknown attribute is refused at minor version 1, and skipped (its child
+  with it) at 2, the entry around it read.
+- **fixed** (new): `MAX_QUEUE_LENGTH` was `pub` in a private module and
+  re-exported nowhere; `pub(crate)` now. It is not a copy of a binding:
+  the C side defines it in the C++ server's own `port.h`.
+  `unreachable_pub` finds nothing else in the workspace.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -488,3 +504,5 @@ Try at least one of these each pass; move it to the log when done.
   thread): pass 17's bug hid behind one. Look for others.
 - `execve` under a held pidfd: the "same process" may run another program
   meanwhile; does anything assume it does not?
+- Constants written twice, once in a C header and once in Rust, outside
+  what bindgen generates: list them and generate or test each.

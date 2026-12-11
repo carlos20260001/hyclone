@@ -42,7 +42,7 @@ use std::{
 pub use attribute::{Attribute, AttributeId, AttributeType, IntValue, Raw, Value};
 pub use entry::{Entry, EntryKind, validate_entry_name, validate_toc};
 pub use error::{Error, Limit, Part};
-pub use header::{Compression, Header};
+pub use header::{Compression, FORMAT_MINOR_VERSION, Header};
 pub use heap::HeapCoordinates;
 
 use heap::HeapReader;
@@ -128,7 +128,14 @@ impl<R: Read + Seek> Package<R> {
         let start = self.header.attributes_offset()?;
         let first = add(start, self.header.attributes_strings_length)?;
         let end = add(start, self.header.attributes_length)?;
-        AttributeIterator::new(&mut self.heap, &self.attribute_strings, first, end).read_all()
+        AttributeIterator::new(
+            &mut self.heap,
+            &self.attribute_strings,
+            first,
+            end,
+            self.header.minor_version > header::FORMAT_MINOR_VERSION,
+        )
+        .read_all()
     }
 
     /// The table of contents: the package's file tree, as attributes.
@@ -140,7 +147,14 @@ impl<R: Read + Seek> Package<R> {
         let start = self.header.toc_offset()?;
         let first = add(start, self.header.toc_strings_length)?;
         let end = add(start, self.header.toc_length)?;
-        AttributeIterator::new(&mut self.heap, &self.toc_strings, first, end).read_all()
+        AttributeIterator::new(
+            &mut self.heap,
+            &self.toc_strings,
+            first,
+            end,
+            self.header.minor_version > header::FORMAT_MINOR_VERSION,
+        )
+        .read_all()
     }
 
     /// The table of contents as a tree of [`Entry`]s, with every entry name

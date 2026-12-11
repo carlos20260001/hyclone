@@ -7,7 +7,7 @@ use std::{
 use crate::{Status, Timeout, Workers};
 
 /// The longest queue a port may have (`HAIKU_PORT_MAX_QUEUE_LENGTH`).
-pub const MAX_QUEUE_LENGTH: i32 = 4096;
+pub(crate) const MAX_QUEUE_LENGTH: i32 = 4096;
 
 /// Who sent a message, and how big it is (`port_message_info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
