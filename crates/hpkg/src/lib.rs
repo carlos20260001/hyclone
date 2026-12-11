@@ -206,7 +206,11 @@ fn read_string_table<R: Read + Seek>(
             return Err(Error::strings("string table is not terminated"));
         };
         if end == 0 {
-            // The empty string ends the table.
+            // The empty string ends the table, and the table's length: the
+            // system refuses bytes after it (`ReaderImplBase.cpp`).
+            if rest.len() != 1 {
+                return Err(Error::strings("bytes after the string table's end"));
+            }
             return if strings.len() == count {
                 Ok(strings)
             } else {

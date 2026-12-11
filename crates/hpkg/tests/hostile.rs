@@ -196,3 +196,50 @@ fn an_uncompressed_heap_must_be_stored_at_its_full_size() {
         })
     ));
 }
+
+#[test]
+fn bytes_after_a_string_table_are_refused() {
+    // The TOC's string table is one NUL (no strings); one more byte after it,
+    // inside the table's declared length, is refused as the system does.
+    let mut file = package(&directory_entry(b"bin"));
+    // TOC string table length (header bytes 64..72): 1 -> 2.
+    file[64..72].copy_from_slice(&2u64.to_be_bytes());
+    file[80 + 1] = b'x';
+    let result = Package::from_reader(Cursor::new(file)).and_then(|mut p| p.toc_entries());
+    assert!(
+        matches!(
+            result,
+            Err(Error::Invalid {
+                part: Part::Strings,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_signed_integer_is_refused_where_the_format_wants_unsigned() {
+    // dir:entry "f" with a file:type child (id 1) encoded as a signed (INT,
+    // type 1) one-byte integer: tag = 1 + (id | type << 7 | encoding << 11).
+    let entry = 1 + (3 << 7) + (1 << 10);
+    let file_type = 1 + 1 + (1 << 7);
+    let mut toc = vec![tag_byte(entry & 0x7f) | 0x80, tag_byte(entry >> 7), b'f', 0];
+    toc.extend_from_slice(&[
+        tag_byte(file_type & 0x7f) | 0x80,
+        tag_byte(file_type >> 7),
+        0,
+    ]);
+    toc.extend_from_slice(&[0, 0]); // end of the children, end of the TOC
+    let result = entries(&toc);
+    assert!(
+        matches!(
+            result,
+            Err(Error::Invalid {
+                part: Part::Attributes,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}

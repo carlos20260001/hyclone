@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 17.**
+Goal: at least 100 passes. **Passes done: 18.**
 
 ## Open findings
 
@@ -35,7 +35,7 @@ Goal: at least 100 passes. **Passes done: 17.**
 | Id | Finding | Where | Plan |
 |---|---|---|---|
 | O5 | `get_thread_info` reports every thread's stack as the main thread's start and 0: `/proc/<tid>/stat` field 28 is the process's main-thread stack and field 29 (`kstkesp`) reads 0 on current kernels (checked 2026-12-11). The C++ server does the same | `hyclone-server-core/src/thread_info.rs` | The loader allocates thread stacks; have it tell the server their bounds when a thread starts (with R2c's thread calls). Listed in C3 too |
-| O6 | The package reader accepts what the system's rejects: bytes after a string table's terminator (`ReaderImplBase.cpp:1013-1031`), INT where the system requires UINT for a known id (`:1203-1209`); harmless for safety, but a divergence | `hpkg/src/lib.rs`, `iterator.rs` | Match the system's checks, behind the parity test, when hpkgvfs (R2e) relies on the reader |
+| O8 | The reader refuses every attribute id it does not know; the system's refuses one only when the package's minor format version is not newer than its own, and otherwise reads and skips it (`ReaderImplBase.cpp:1213`), so a newer-minor package the system reads would be refused here | `hpkg/src/iterator.rs` (`AttributeId::from_number`) | An `Unknown(u8)` attribute kept and skipped when the header's minor version is newer than the reader's; refused otherwise |
 | O7 | `hyclone-convert/src/linux.rs` holds the x86_64 values (the generic ABI's); arm64 differs for `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT` (from memory, not checked on arm64) | `hyclone-convert/src/linux.rs` | `#[cfg(target_arch)]` tables, checked by `tests/linux_values.rs` on each architecture (A1) |
 
 (O1–O4 were fixed in pass 3.)
@@ -381,6 +381,20 @@ review subagent from the code alone.
   `x\nUid:\t0…` shows one real `Uid:` line (the newline escaped as
   `\n`), while `/proc/<pid>/stat` keeps the raw newline inside the
   parentheses, as `parent_from_stat` expects.
+
+### Pass 18 — 2026-12-11
+
+Resolved O6; new category: forward compatibility of the file format.
+
+- **fixed** O6: the reader now refuses what the system's refuses, both
+  checked in the system's sources first: bytes after a string table's
+  terminating NUL (`ReaderImplBase.cpp:1017-1023`), and a signed integer
+  where the format defines an unsigned one (every integer attribute is
+  `UINT` in `PackageAttributes.h`: 15 of 56 ids; `ReaderImplBase.cpp:1206`).
+  Two tests, each failing on the old reader (checked in a worktree) and
+  passing now; all 31 real packages still read.
+- **open** O8 (new): the reverse divergence: the reader refuses attribute
+  ids from a newer minor version of the format, which the system skips.
 
 ### Pass 17 — 2026-12-11
 

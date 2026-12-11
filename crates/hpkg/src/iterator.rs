@@ -116,7 +116,11 @@ impl<'a, R: Read + Seek> AttributeIterator<'a, R> {
             Value::String(_) => AttributeType::String,
             Value::Raw(_) => AttributeType::Raw,
         };
-        if expected != actual {
+        // Every integer attribute the format defines is unsigned (`UINT` in
+        // the system's `PackageAttributes.h`), and the system's reader
+        // refuses any other type for them; so does this one.
+        let signed = matches!(value, Value::Int(IntValue { signed: true, .. }));
+        if expected != actual || signed {
             return Err(Error::attributes("attribute has the wrong type for its id"));
         }
 
