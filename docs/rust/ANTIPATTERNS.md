@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 20.**
+Goal: at least 100 passes. **Passes done: 21.**
 
 ## Open findings
 
@@ -474,6 +474,24 @@ hand in Rust, with nothing checking that they agree.
   (checked against the system's headers in pass 17) or are Rust-only
   tuning (`MIN_SWEEP`, `CONNECTION_STACK`).
 
+### Pass 21 — 2026-12-11
+
+O5 stays open (it needs the loader to report thread stacks). New category:
+function signatures written twice across the C boundary.
+
+- **fixed** (new): the five exported functions' signatures were written in
+  the header and again in Rust, unchecked. `xtask bindgen` now also writes
+  `hyclone-server-ffi/src/c_functions.rs`, the header's prototypes with
+  its handle and attribute types standing for the crate's; a function that
+  is only type-checked, never called, requires each `extern "C" fn` to
+  coerce to its prototype's exact pointer type. Checked by mutation:
+  returning `i64` from `hyclone_hpkg_heap_size` (the header says
+  `uint64_t`) fails the build. With pass 20, everything the header
+  declares is now checked against the Rust side.
+- **fine**: `improper_ctypes` fires on the generated prototypes because
+  `HpkgHandle` is not `repr(C)`; it is opaque to C by design (only
+  pointers cross), so the lint is allowed there with that reason.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -528,7 +546,7 @@ Try at least one of these each pass; move it to the log when done.
   thread): pass 17's bug hid behind one. Look for others.
 - `execve` under a held pidfd: the "same process" may run another program
   meanwhile; does anything assume it does not?
-- The FFI functions' signatures are still written twice (the header's
-  prototypes and the `extern "C" fn`s): check them too, for instance by
-  generating the prototypes' bindings and assigning each Rust function to
-  a variable of the generated function-pointer type.
+- The other boundary written twice: the guest-facing structs the server
+  writes into guest memory (`ThreadInfo`) are checked against bindgen
+  (offset asserts); the servercall table in `hyclone-proto` against the C++
+  one: is every such pair checked?

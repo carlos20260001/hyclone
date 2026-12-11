@@ -73,6 +73,51 @@ const _: () = {
     assert!(offset_of!(HpkgAttribute, heap_length) == offset_of!(C, heap_length));
 };
 
+/// The header's prototypes, with its handle and attribute types standing
+/// for this crate's (`xtask bindgen`); used only to check the signatures.
+#[allow(
+    dead_code,
+    non_camel_case_types,
+    // The handle is opaque to C (`typedef struct hyclone_hpkg hyclone_hpkg`):
+    // only pointers to it cross, so its own layout is not part of the ABI.
+    improper_ctypes,
+    clippy::all,
+    clippy::pedantic,
+    reason = "bindgen output, in C's naming, with the opaque handle"
+)]
+mod c_functions {
+    include!("c_functions.rs");
+}
+
+/// Each function this crate exports has exactly the signature the header
+/// declares: `same` takes two values of one type, fixed by the prototype, so
+/// a function that differs in any parameter or return type does not compile.
+/// Never called; type-checking it is the check.
+#[expect(dead_code, reason = "a compile-time check only")]
+fn exported_signatures_match_the_header() {
+    fn same<F>(_: F, _: F) {}
+    same(
+        c_functions::hyclone_hpkg_open as unsafe extern "C" fn(_, _, _, _) -> _,
+        hyclone_hpkg_open,
+    );
+    same(
+        c_functions::hyclone_hpkg_close as unsafe extern "C" fn(_),
+        hyclone_hpkg_close,
+    );
+    same(
+        c_functions::hyclone_hpkg_attributes as unsafe extern "C" fn(_, _, _, _, _, _) -> _,
+        hyclone_hpkg_attributes,
+    );
+    same(
+        c_functions::hyclone_hpkg_read_heap as unsafe extern "C" fn(_, _, _, _, _, _, _) -> _,
+        hyclone_hpkg_read_heap,
+    );
+    same(
+        c_functions::hyclone_hpkg_heap_size as unsafe extern "C" fn(_) -> _,
+        hyclone_hpkg_heap_size,
+    );
+}
+
 /// `hyclone_hpkg_attribute` in the C header.
 #[repr(C)]
 #[derive(Debug)]
