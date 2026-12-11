@@ -1,5 +1,7 @@
-//! The Linux values the conversions use (x86_64 and the generic Linux ABI).
-//! `tests/linux_values.rs` checks each against `libc` on the build machine.
+//! The Linux values the conversions use: the generic Linux ABI's, which
+//! x86_64 follows, with arm64's own numbers for the three open flags that
+//! differ there. `tests/linux_values.rs` checks each against `libc` on the
+//! machine the tests run on, so each architecture is checked where it builds.
 
 #![expect(
     missing_docs,
@@ -84,9 +86,21 @@ pub const O_TRUNC: i32 = 0o1000;
 pub const O_APPEND: i32 = 0o2000;
 pub const O_NONBLOCK: i32 = 0o4000;
 pub const O_DSYNC: i32 = 0o10000;
+// The three flags arm64 numbers differently from x86_64 and the generic
+// ABI (values from the C library's per-architecture headers, as in the
+// vendored `libc` crate's `gnu/b64/aarch64` and `gnu/b64/x86_64`).
+#[cfg(not(target_arch = "aarch64"))]
 pub const O_DIRECT: i32 = 0o40000;
+#[cfg(not(target_arch = "aarch64"))]
 pub const O_DIRECTORY: i32 = 0o200000;
+#[cfg(not(target_arch = "aarch64"))]
 pub const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(target_arch = "aarch64")]
+pub const O_DIRECT: i32 = 0o200000;
+#[cfg(target_arch = "aarch64")]
+pub const O_DIRECTORY: i32 = 0o40000;
+#[cfg(target_arch = "aarch64")]
+pub const O_NOFOLLOW: i32 = 0o100000;
 pub const O_CLOEXEC: i32 = 0o2000000;
 pub const O_SYNC: i32 = 0o4010000;
 pub const O_RSYNC: i32 = O_SYNC;

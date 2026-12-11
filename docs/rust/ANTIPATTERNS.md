@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 19.**
+Goal: at least 100 passes. **Passes done: 20.**
 
 ## Open findings
 
@@ -35,7 +35,6 @@ Goal: at least 100 passes. **Passes done: 19.**
 | Id | Finding | Where | Plan |
 |---|---|---|---|
 | O5 | `get_thread_info` reports every thread's stack as the main thread's start and 0: `/proc/<tid>/stat` field 28 is the process's main-thread stack and field 29 (`kstkesp`) reads 0 on current kernels (checked 2026-12-11). The C++ server does the same | `hyclone-server-core/src/thread_info.rs` | The loader allocates thread stacks; have it tell the server their bounds when a thread starts (with R2c's thread calls). Listed in C3 too |
-| O7 | `hyclone-convert/src/linux.rs` holds the x86_64 values (the generic ABI's); arm64 differs for `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT` (from memory, not checked on arm64) | `hyclone-convert/src/linux.rs` | `#[cfg(target_arch)]` tables, checked by `tests/linux_values.rs` on each architecture (A1) |
 
 (O1–O4 were fixed in pass 3.)
 
@@ -450,6 +449,31 @@ Resolved O8; new category: needless `pub` (rustc's `unreachable_pub`).
   the C side defines it in the C++ server's own `port.h`.
   `unreachable_pub` finds nothing else in the workspace.
 
+### Pass 20 — 2026-12-11
+
+Resolved O7; new category: values written twice, in a C header and by
+hand in Rust, with nothing checking that they agree.
+
+- **fixed** O7: `hyclone-convert/src/linux.rs` has arm64's own values for
+  the three open flags arm64 numbers differently (`O_DIRECT` 0x10000,
+  `O_DIRECTORY` 0x4000, `O_NOFOLLOW` 0x8000, from the vendored `libc`
+  crate's `gnu/b64/aarch64`); with the x86_64 table, a guest's
+  directory-open flag would have become `O_DIRECT` on arm64. The crate
+  checks for `aarch64-unknown-none`; `tests/linux_values.rs` compares the
+  values with `libc` wherever the tests run, so on arm64 when A1 runs them.
+- **fixed** (new): the FFI's result kinds, section numbers and the
+  `hyclone_hpkg_attribute` struct were written in Rust and in
+  `include/hyclone_server_ffi.h`, and only a comment said they must match;
+  a layout drift would corrupt memory in the C++ front end. `xtask
+  bindgen` now also generates `hyclone-server-ffi/src/c_header.rs` from the
+  header (covered by `bindgen --check`), and the crate asserts at compile
+  time that every constant, the struct's size, alignment and each field's
+  offset match. Checked by mutation: changing `KIND_RAW_HEAP` or a field's
+  type fails the build.
+- **fine**: the other hand-written constants mirror the frozen file format
+  (checked against the system's headers in pass 17) or are Rust-only
+  tuning (`MIN_SWEEP`, `CONNECTION_STACK`).
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -504,5 +528,7 @@ Try at least one of these each pass; move it to the log when done.
   thread): pass 17's bug hid behind one. Look for others.
 - `execve` under a held pidfd: the "same process" may run another program
   meanwhile; does anything assume it does not?
-- Constants written twice, once in a C header and once in Rust, outside
-  what bindgen generates: list them and generate or test each.
+- The FFI functions' signatures are still written twice (the header's
+  prototypes and the `extern "C" fn`s): check them too, for instance by
+  generating the prototypes' bindings and assigning each Rust function to
+  a variable of the generated function-pointer type.
