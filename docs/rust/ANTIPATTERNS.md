@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 21.**
+Goal: at least 100 passes. **Passes done: 22.**
 
 ## Open findings
 
@@ -492,6 +492,23 @@ function signatures written twice across the C boundary.
   `HpkgHandle` is not `repr(C)`; it is opaque to C by design (only
   pointers cross), so the lint is allowed there with that reason.
 
+### Pass 22 — 2026-12-11
+
+New categories: the rest of the definitions shared with the C++ code;
+declared dependencies a crate never uses.
+
+- **fixed** (new): the protocol's wire words are fixed 64-bit integers in
+  Rust and `intptr_t` in the C++ loader; they agree only where pointers
+  are 64 bits. HyClone supports only such hosts, but nothing said so: a
+  32-bit build would have compiled and spoken a different protocol.
+  `hyclone-proto` now asserts a 64-bit `usize` at compile time.
+- **fine**: the servercall table is generated from the C++ header itself
+  (`hyclone-proto/build.rs` reads `servercall_defs.h`), so it cannot
+  drift; the argument count is checked against the binding;
+  `ThreadInfo`'s layout is asserted field by field against bindgen's
+  `haiku_thread_info`; the FFI header is checked since passes 20 and 21.
+  Every declared dependency is used in its crate.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -546,7 +563,5 @@ Try at least one of these each pass; move it to the log when done.
   thread): pass 17's bug hid behind one. Look for others.
 - `execve` under a held pidfd: the "same process" may run another program
   meanwhile; does anything assume it does not?
-- The other boundary written twice: the guest-facing structs the server
-  writes into guest memory (`ThreadInfo`) are checked against bindgen
-  (offset asserts); the servercall table in `hyclone-proto` against the C++
-  one: is every such pair checked?
+- When R2a writes `PortInfo`, `SemaphoreInfo` and message info into guest
+  memory, give each the field-by-field layout asserts `ThreadInfo` has.

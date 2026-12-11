@@ -22,6 +22,10 @@ pub const REPLY_SIZE: usize = 8;
 
 // The C headers must agree with this crate.
 const _: () = assert!(haiku_abi::HYCLONE_SERVERCALL_MAX_ARGS as usize == MAX_ARGS);
+// The C side sends and receives `intptr_t` words; this crate encodes 64-bit
+// ones. They agree only where a pointer is 64 bits, the only hosts HyClone
+// supports: a 32-bit build must fail here, not speak a different protocol.
+const _: () = assert!(size_of::<usize>() == 8);
 
 /// What the protocol says about one servercall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
