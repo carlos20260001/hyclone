@@ -146,7 +146,9 @@ impl ProcessHandle {
             iov_len: buffer.len(),
         };
         let remote = libc::iovec {
-            iov_base: address as *mut libc::c_void,
+            // An address in the other process, never dereferenced here: a
+            // pointer without provenance, not one into this process.
+            iov_base: std::ptr::without_provenance_mut(address),
             iov_len: buffer.len(),
         };
         // SAFETY: the local iovec covers `buffer`, which is writable for its
@@ -174,7 +176,9 @@ impl ProcessHandle {
             iov_len: bytes.len(),
         };
         let remote = libc::iovec {
-            iov_base: address as *mut libc::c_void,
+            // An address in the other process, never dereferenced here: a
+            // pointer without provenance, not one into this process.
+            iov_base: std::ptr::without_provenance_mut(address),
             iov_len: bytes.len(),
         };
         // SAFETY: the local iovec covers `bytes`, which the kernel only reads;

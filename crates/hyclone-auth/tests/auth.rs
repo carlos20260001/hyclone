@@ -165,7 +165,7 @@ fn remote_memory_goes_through_the_handle() {
     registry.attach_child(child.pid, me).unwrap();
     let handle = registry.handle(child.pid).unwrap();
 
-    let canary = RemotePtr::<[u8; 64]>::new(CANARY.as_ptr() as usize);
+    let canary = RemotePtr::<[u8; 64]>::new(CANARY.as_ptr().addr());
     assert_eq!(handle.read(canary).unwrap(), [0x41; 64]);
     handle.write(canary, &[0x5a; 64]).unwrap();
     assert_eq!(handle.read(canary).unwrap(), [0x5a; 64]);
@@ -186,7 +186,7 @@ fn a_dead_process_is_refused() {
     child.finish();
 
     assert!(!handle.is_alive());
-    let canary = RemotePtr::<[u8; 64]>::new(CANARY.as_ptr() as usize);
+    let canary = RemotePtr::<[u8; 64]>::new(CANARY.as_ptr().addr());
     assert!(matches!(
         handle.write(canary, &[0; 64]),
         Err(AuthError::NotAuthenticated(_))

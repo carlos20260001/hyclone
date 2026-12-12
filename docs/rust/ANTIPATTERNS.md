@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 22.**
+Goal: at least 100 passes. **Passes done: 23.**
 
 ## Open findings
 
@@ -509,6 +509,25 @@ declared dependencies a crate never uses.
   `haiku_thread_info`; the FFI header is checked since passes 20 and 21.
   Every declared dependency is used in its crate.
 
+### Pass 23 — 2026-12-12
+
+New categories: arithmetic on guest-supplied servercall arguments;
+integer-to-pointer casts (strict provenance); hash maps keyed by values a
+guest chooses.
+
+- **fixed** (new): the remote-memory calls turned a guest address into a
+  pointer with `address as *mut c_void`, a pointer claiming to point into
+  this process. The address is never dereferenced here (only the kernel
+  uses it, in another process), so it is
+  `std::ptr::without_provenance_mut(address)` now, and the tests take an
+  address with `.addr()`. Not gated: the provenance lints
+  (`fuzzy_provenance_casts`, `lossy_provenance_casts`) are unstable.
+- **fine**: guest arguments are converted with `try_from` (pass 2 and
+  later); the remote calls do no arithmetic, and the kernel refuses a
+  range that wraps or is not mapped. Every `HashMap` uses the standard
+  SipHash hasher, and its keys are PIDs and TIDs from the kernel or
+  connection numbers the server assigns, none chosen by a guest.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -536,8 +555,6 @@ Try at least one of these each pass; move it to the log when done.
 
 - Integer newtypes for ids: team, thread, port and semaphore ids are all
   `i32` (related to O1/O2).
-- Arithmetic on untrusted input from the *guest* (servercall arguments,
-  remote memory); `hpkg` was done in pass 2.
 - Allocation sized by a guest's arguments (servercalls), now that `hpkg`
   is done.
 - Blocking without a timeout (socket reads, condition variables).
@@ -548,8 +565,6 @@ Try at least one of these each pass; move it to the log when done.
   division by a guest value.
 - Resources whose lifetime is tied to a process the server does not own
   (ports and semaphores of a dead team, once R2a ports them).
-- `HashMap` with default hashing keyed by guest-chosen values (HashDoS is
-  moot with SipHash; check nothing uses a weaker hasher).
 - `&mut` access handed out by other containers (`IdTable`, the server's
   connection map): can a caller break what the container keeps?
 - `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
