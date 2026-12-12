@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 27.**
+Goal: at least 100 passes. **Passes done: 28.**
 
 ## Open findings
 
@@ -603,6 +603,17 @@ New category: integer ids of different kinds sharing one type.
   there: one thread in two teams, and removing the second team would have
   taken the first team's thread with it. It checks first now. Test
   `a_refused_thread_is_not_filed_under_a_second_team`.
+
+### Pass 28 — 2026-12-12
+
+New category: dead code that still costs an `unsafe` block.
+
+- **fixed** (new): `RuntimeDir::open_log`, its `LOG` file name and
+  `sys::create_file` (`hyclone-server-core`) had no caller since the
+  server logs to standard error (the journal, in foreground mode). The
+  helper held one `unsafe` block around `openat`; removing the three
+  leaves one `unsafe` block fewer to audit. Gates and the security suite
+  pass unchanged.
 
 ## Tools considered
 

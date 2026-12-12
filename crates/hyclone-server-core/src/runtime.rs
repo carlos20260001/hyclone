@@ -19,8 +19,6 @@ use crate::{
 pub const SOCKET: &str = "server.sock";
 /// The shared-memory directory's name.
 pub const SHM: &str = "shm";
-/// The log's name.
-pub const LOG: &str = "server.log";
 
 /// The runtime directory: `HYCLONE_RUNTIME_DIR` when it is an absolute path,
 /// otherwise `/run/user/<uid>/hyclone` (as `shared_headers/hyclone_paths.h`).
@@ -123,16 +121,6 @@ impl RuntimeDir {
             Err(e) => return Err(ServerError::io("check", &path)(e)),
         }
         sys::listen_private(&path).map_err(ServerError::io("bind", &path))
-    }
-
-    /// Opens `server.log` for writing (not following a symlink).
-    ///
-    /// # Errors
-    ///
-    /// The log cannot be created.
-    pub fn open_log(&self) -> Result<std::fs::File, ServerError> {
-        sys::create_file(self.dir.as_fd(), LOG.as_bytes(), 0o600)
-            .map_err(ServerError::io("create", self.path.join(LOG)))
     }
 }
 

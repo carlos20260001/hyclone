@@ -43,22 +43,6 @@ pub(crate) fn open_dir(
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// `openat` for a regular file to write, never following a final symlink.
-pub(crate) fn create_file(
-    dir: BorrowedFd<'_>,
-    name: &[u8],
-    mode: u32,
-) -> io::Result<std::fs::File> {
-    let name = cstring(name)?;
-    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: as in open_dir; the mode is passed as the variadic argument.
-    let fd = check(unsafe {
-        libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode as libc::c_uint)
-    })?;
-    // SAFETY: openat returned a new descriptor this function now owns.
-    Ok(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
-}
-
 /// `mkdirat(dir, name, mode)`; an existing entry is not an error.
 pub(crate) fn make_dir(dir: BorrowedFd<'_>, name: &[u8], mode: u32) -> io::Result<()> {
     let name = cstring(name)?;
