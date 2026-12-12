@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 25.**
+Goal: at least 100 passes. **Passes done: 26.**
 
 ## Open findings
 
@@ -562,6 +562,32 @@ activation, changed in passes 14 and 17).
   directly in that case. No other Rust code calls `dup2`; monika's
   `dup2(fd, fd)` case was handled in S2.
 
+### Pass 26 — 2026-12-12
+
+New categories: `clippy::nursery` with the `indexing_slicing` and
+`arithmetic_side_effects` restriction lints, as a scan of the crates that
+handle untrusted input (`hpkg`, the server, auth, kernel; 357 warnings);
+`execve` under a held pidfd. Nothing to fix; both logged so they are not
+tried again.
+
+- **fine**: outside the generated bindings (147 index and 102 arithmetic
+  warnings there), every index, slice and operation is guarded: the heap
+  reader's sums (pass 2); in `iterator.rs`, `tag - 1` follows the
+  `tag == 0` check, `depth + 1` is capped by `MAX_DEPTH`, both offset
+  increments follow a bound check, and `shift += 7` sits under
+  `shift >= 64`; the semaphore, worker and connection counters are
+  bounded by their checks and limits; `thread_info` slices after an ASCII
+  `)`; `hyclone-proto` indexes its table with a valid enum. The
+  "significant drop" warnings are short `self.lock().field` reads or a
+  guard kept over in-memory work only (pass 16's audit).
+- **accepted** (with reason): `execve` keeps the PID and the pidfd, so if
+  one guest thread is in a servercall that writes to a guest address
+  (`get_thread_info`) while another thread `exec`s, the write lands in the
+  new program at the old address. Only the process's own user can do it,
+  to its own process: no privilege is crossed, and the C++ server does
+  the same. Revisit with R2c, which ports `exec`: the server could drop
+  the team's pending writes when it learns of an `exec`.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -600,12 +626,8 @@ Try at least one of these each pass; move it to the log when done.
   (ports and semaphores of a dead team, once R2a ports them).
 - `&mut` access handed out by other containers (`IdTable`, the server's
   connection map): can a caller break what the container keeps?
-- `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
-  `arithmetic_side_effects` on the `hpkg` and server code only).
 - Tests that only exercise the smallest case (one chunk, one entry, one
   thread): pass 17's bug hid behind one. Look for others.
-- `execve` under a held pidfd: the "same process" may run another program
-  meanwhile; does anything assume it does not?
 - When R2a writes `PortInfo`, `SemaphoreInfo` and message info into guest
   memory, give each the field-by-field layout asserts `ThreadInfo` has.
 - End-to-end tests for the other paths covered only in pieces: the
