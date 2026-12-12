@@ -9,6 +9,25 @@ pub const B_PATH_NAME_LENGTH: i32 = 1024;
 pub const B_INFINITE_TIMEOUT: i64 = 9223372036854775807;
 pub const B_PAGE_SIZE: i32 = 4096;
 pub const B_HAIKU_64_BIT: i32 = 1;
+pub const B_NO_LOCK: i32 = 0;
+pub const B_LAZY_LOCK: i32 = 1;
+pub const B_FULL_LOCK: i32 = 2;
+pub const B_CONTIGUOUS: i32 = 3;
+pub const B_LOMEM: i32 = 4;
+pub const B_32_BIT_FULL_LOCK: i32 = 5;
+pub const B_32_BIT_CONTIGUOUS: i32 = 6;
+pub const B_ANY_ADDRESS: i32 = 0;
+pub const B_EXACT_ADDRESS: i32 = 1;
+pub const B_BASE_ADDRESS: i32 = 2;
+pub const B_CLONE_ADDRESS: i32 = 3;
+pub const B_ANY_KERNEL_ADDRESS: i32 = 4;
+pub const B_RANDOMIZED_ANY_ADDRESS: i32 = 6;
+pub const B_RANDOMIZED_BASE_ADDRESS: i32 = 7;
+pub const B_READ_AREA: i32 = 1;
+pub const B_WRITE_AREA: i32 = 2;
+pub const B_EXECUTE_AREA: i32 = 4;
+pub const B_STACK_AREA: i32 = 8;
+pub const B_CLONEABLE_AREA: i32 = 256;
 pub const HAIKU_F_DUPFD: i32 = 1;
 pub const HAIKU_F_GETFD: i32 = 2;
 pub const HAIKU_F_SETFD: i32 = 4;
@@ -73,6 +92,7 @@ pub const B_FIRST_REAL_TIME_PRIORITY: i32 = 100;
 pub type int32 = core::ffi::c_int;
 pub type uint32 = core::ffi::c_uint;
 pub type uint64 = u64;
+pub type area_id = int32;
 pub type port_id = int32;
 pub type sem_id = int32;
 pub type team_id = int32;
@@ -102,6 +122,51 @@ pub const B_ABSOLUTE_TIMEOUT: _bindgen_ty_1 = 16;
 pub const B_TIMEOUT_REAL_TIME_BASE: _bindgen_ty_1 = 64;
 pub const B_ABSOLUTE_REAL_TIME_TIMEOUT: _bindgen_ty_1 = 80;
 pub type _bindgen_ty_1 = core::ffi::c_uint;
+pub const REGION_NO_PRIVATE_MAP: _bindgen_ty_2 = 0;
+pub const REGION_PRIVATE_MAP: _bindgen_ty_2 = 1;
+pub type _bindgen_ty_2 = core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_area_info {
+    pub area: area_id,
+    pub name: [core::ffi::c_char; 32usize],
+    pub size: usize,
+    pub lock: uint32,
+    pub protection: uint32,
+    pub team: team_id,
+    pub ram_size: uint32,
+    pub copy_count: uint32,
+    pub in_count: uint32,
+    pub out_count: uint32,
+    pub address: *mut core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_area_info"][::core::mem::size_of::<haiku_area_info>() - 88usize];
+    ["Alignment of haiku_area_info"][::core::mem::align_of::<haiku_area_info>() - 8usize];
+    ["Offset of field: haiku_area_info::area"]
+        [::core::mem::offset_of!(haiku_area_info, area) - 0usize];
+    ["Offset of field: haiku_area_info::name"]
+        [::core::mem::offset_of!(haiku_area_info, name) - 4usize];
+    ["Offset of field: haiku_area_info::size"]
+        [::core::mem::offset_of!(haiku_area_info, size) - 40usize];
+    ["Offset of field: haiku_area_info::lock"]
+        [::core::mem::offset_of!(haiku_area_info, lock) - 48usize];
+    ["Offset of field: haiku_area_info::protection"]
+        [::core::mem::offset_of!(haiku_area_info, protection) - 52usize];
+    ["Offset of field: haiku_area_info::team"]
+        [::core::mem::offset_of!(haiku_area_info, team) - 56usize];
+    ["Offset of field: haiku_area_info::ram_size"]
+        [::core::mem::offset_of!(haiku_area_info, ram_size) - 60usize];
+    ["Offset of field: haiku_area_info::copy_count"]
+        [::core::mem::offset_of!(haiku_area_info, copy_count) - 64usize];
+    ["Offset of field: haiku_area_info::in_count"]
+        [::core::mem::offset_of!(haiku_area_info, in_count) - 68usize];
+    ["Offset of field: haiku_area_info::out_count"]
+        [::core::mem::offset_of!(haiku_area_info, out_count) - 72usize];
+    ["Offset of field: haiku_area_info::address"]
+        [::core::mem::offset_of!(haiku_area_info, address) - 80usize];
+};
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct _haiku_sem_t {
@@ -750,13 +815,13 @@ const _: () = {
     ["Offset of field: haiku_sem_info::latest_holder"]
         [::core::mem::offset_of!(haiku_sem_info, latest_holder) - 44usize];
 };
-pub const B_CAN_INTERRUPT: _bindgen_ty_2 = 1;
-pub const B_CHECK_PERMISSION: _bindgen_ty_2 = 4;
-pub const B_KILL_CAN_INTERRUPT: _bindgen_ty_2 = 32;
-pub const B_DO_NOT_RESCHEDULE: _bindgen_ty_2 = 2;
-pub const B_RELEASE_ALL: _bindgen_ty_2 = 8;
-pub const B_RELEASE_IF_WAITING_ONLY: _bindgen_ty_2 = 16;
-pub type _bindgen_ty_2 = core::ffi::c_uint;
+pub const B_CAN_INTERRUPT: _bindgen_ty_3 = 1;
+pub const B_CHECK_PERMISSION: _bindgen_ty_3 = 4;
+pub const B_KILL_CAN_INTERRUPT: _bindgen_ty_3 = 32;
+pub const B_DO_NOT_RESCHEDULE: _bindgen_ty_3 = 2;
+pub const B_RELEASE_ALL: _bindgen_ty_3 = 8;
+pub const B_RELEASE_IF_WAITING_ONLY: _bindgen_ty_3 = 16;
+pub type _bindgen_ty_3 = core::ffi::c_uint;
 pub const haiku_thread_state_B_THREAD_RUNNING: haiku_thread_state = 1;
 pub const haiku_thread_state_B_THREAD_READY: haiku_thread_state = 2;
 pub const haiku_thread_state_B_THREAD_RECEIVING: haiku_thread_state = 3;

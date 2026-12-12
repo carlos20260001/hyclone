@@ -67,6 +67,32 @@ impl PidFd {
         Ok(())
     }
 
+    /// A copy of the process's descriptor `fd` (`pidfd_getfd`), close-on-exec.
+    /// The kernel checks, as for `process_vm_readv`, that this process may
+    /// trace that one; the pidfd makes sure it is the same process even if
+    /// its PID was reused.
+    ///
+    /// # Errors
+    ///
+    /// The process has exited, has no such descriptor, or may not be traced.
+    pub fn get_fd(&self, fd: i32) -> Result<OwnedFd, AuthError> {
+        if fd < 0 {
+            return Err(AuthError::Refused("not a file descriptor"));
+        }
+        // SAFETY: pidfd_getfd takes a descriptor this struct owns, a
+        // descriptor number in the other process and flags (0); it returns
+        // a new descriptor or -1, and no memory is passed.
+        let copy = unsafe { libc::syscall(libc::SYS_pidfd_getfd, self.fd.as_raw_fd(), fd, 0) };
+        if copy < 0 {
+            return Err(AuthError::last_os("pidfd_getfd"));
+        }
+        let copy =
+            i32::try_from(copy).map_err(|_| AuthError::Refused("file descriptor out of range"))?;
+        // SAFETY: `copy` is a new descriptor (close-on-exec, as pidfd_getfd
+        // always makes them) that this function now owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+    }
+
     /// Whether the process is still running. A live process's PID cannot be
     /// reused, so while this is true, [`pid`](Self::pid) names this process.
     #[must_use]

@@ -156,6 +156,8 @@ fn bindgen(check: bool) -> Result<(), String> {
         .allowlist_var("HYCLONE_SERVERCALL_MAX_ARGS")
         .allowlist_type("hostcalls")
         // Kernel object information the server returns to guests.
+        .allowlist_type("haiku_area_info")
+        .allowlist_var("REGION_.*")
         .allowlist_type("haiku_port_info")
         .allowlist_type("haiku_port_message_info")
         .allowlist_type("haiku_sem_info")
