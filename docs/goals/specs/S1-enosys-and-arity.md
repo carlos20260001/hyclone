@@ -16,7 +16,7 @@ silently dropping arguments.
   the system's syscall table (`syscalls.o` in the guest-object export). For
   every syscall with no `_moni_` implementation it emits a *fatal stub*:
   print `fatal stub: _kern_<name>`, then `at_exit(1)` in a loop.
-- Measured against the base system tree (PLAN.md §2.1), 128 of 303 syscalls
+- Measured against the base system tree (PLAN.md §2.1), 128 of 303 syscalls (Superseded: 107 of the 289 in the x86_64 table on 2026-12-12; see `../SYSCALL-INVENTORY.md`.)
   have no implementation.
 - The generator only matches names. Three implemented syscalls take fewer
   arguments than the system passes: `_moni_dup2` (no `flags`, so `dup3`'s

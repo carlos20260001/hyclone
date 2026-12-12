@@ -9,7 +9,13 @@ Implement the missing syscalls that common command-line programs reach.
 
 ## Current state
 
-128 syscalls are stubs (S1). Which ones programs reach is not measured.
+107 of the 289 syscalls of the x86_64 table are stubs (2026-12-12; the
+earlier "128 of 303" counted the 14 32-bit-only `atomic_*` calls and predates
+the timers). Every one is inventoried in
+[`../SYSCALL-INVENTORY.md`](../SYSCALL-INVENTORY.md): its kernel
+implementation, its callers in the system's userspace, an impact class, a
+Linux mapping and an effort, with a recommended order (milestones S3-M1 to
+S3-M5). Which ones programs reach at run time is still not measured.
 
 ## Design
 
