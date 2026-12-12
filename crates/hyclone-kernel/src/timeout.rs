@@ -34,6 +34,32 @@ impl Timeout {
         }
     }
 
+    /// A guest's absolute timeout (`B_ABSOLUTE_TIMEOUT`): the moment `at`,
+    /// in microseconds on the monotonic clock that `system_time()` reads,
+    /// given `now` on the same clock. As the C++ server reads it:
+    /// `B_INFINITE_TIMEOUT`, or a moment too far away to represent, waits
+    /// forever; a moment already past fails with `B_TIMED_OUT` (never
+    /// `B_WOULD_BLOCK`).
+    #[must_use]
+    pub fn absolute_micros(at: i64, now: i64) -> Self {
+        if at == haiku_abi::B_INFINITE_TIMEOUT {
+            return Self::Never;
+        }
+        match at.checked_sub(now) {
+            Some(left) if left <= 0 => Self::After(Duration::ZERO),
+            Some(left) => {
+                let duration = Duration::from_micros(left.unsigned_abs());
+                match Instant::now().checked_add(duration) {
+                    Some(_) => Self::After(duration),
+                    None => Self::Never,
+                }
+            }
+            // `at` is far past or far ahead of `now`.
+            None if at < now => Self::After(Duration::ZERO),
+            None => Self::Never,
+        }
+    }
+
     /// The deadline this timeout gives, measured from now; `None` for
     /// [`Timeout::Never`].
     pub(crate) fn deadline(self) -> Option<Instant> {

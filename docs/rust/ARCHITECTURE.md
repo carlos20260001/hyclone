@@ -883,3 +883,65 @@ Changed:
 Not done (they need work beyond a review): benchmarks with Criterion in
 release mode, Miri on the `unsafe` code, and `cargo-audit`/`cargo-deny` in
 CI.
+
+## 18. Phase R2a: ports and semaphores in the Rust server
+
+On 2026-12-12 the Rust server (`hyclone-server-core/src/ipc.rs`) began
+answering the 20 port and semaphore servercalls of `port.cpp` and
+`hsemaphore.cpp`, over the `hyclone-kernel` objects (§15).
+
+- **Registries:** one `Objects` mutex in `Server` holds the port table, a
+  name index (`find_port`) and the semaphore table. Lock order: teams →
+  objects → an object's own state. No registry lock is held across a wait:
+  a call clones the object's `Arc` out and waits on the object alone, with
+  its worker slot given back.
+- **Ownership:** each object records its team. When a team goes (its last
+  connection, a dead process found by the registry sweep, a PID reused),
+  its objects are deleted and their waiters woken with a bad-id error, as
+  the C++ disconnect does. An object registered while its team is being
+  removed is found by a second look after registration.
+- **Guest memory:** names and buffers through `ProcessHandle`; the info
+  structures through `PortInfoAbi` / `MessageInfoAbi`, whose layout is
+  checked at compile time against `haiku-abi`. Arguments are cut as C++
+  receives them (`int`: the low 32 bits).
+- **Names are bytes** in `hyclone-kernel` now (they were `String`, cut at
+  a character boundary): a guest name need not be UTF-8, and the C++
+  `strncpy` cuts at byte 31 and at the first NUL.
+- **Absolute timeouts** (`B_ABSOLUTE_TIMEOUT` on `acquire_sem_etc`) are
+  read on `CLOCK_MONOTONIC`, the clock of the guest's `system_time()`.
+
+Tests: 11 socket-level tests (`tests/ipc.rs`, this test process as the
+authenticated guest) for every call and its errors, blocking and wake-ups
+across connections, a one-worker-slot server that must not wedge, the team
+walk, and a team's objects going with it; 4
+unit tests; 1 kernel test for absolute timeouts. The security suite passes
+against the Rust server.
+
+**Differences from the C++ server**, all deliberate, each closer to the
+system the guests come from:
+
+- Guest lengths are bounded before allocating. A name is read only as far
+  as an object keeps it (31 bytes): a longer `find_port` name matches
+  nothing without being read, and a bad address past byte 31 goes unseen.
+  A message above 256 KiB (`PORT_MAX_MESSAGE_SIZE`) is `B_BAD_VALUE`; the
+  C++ server allocates whatever the guest names.
+- A semaphore count above `INT32_MAX` is `B_BAD_VALUE` (the C++ server
+  makes it negative, which then *adds* units on acquire), and so is a
+  `release_sem_etc` count of 0 (accepted by the C++ server).
+- `get_next_port_info` reports a team's last port. The C++ server stops
+  when the cookie is not below the last id, and the cookie it hands back
+  is `id + 1`: with ports 5 and 6 it reports 5 only.
+- Deleting one of two ports with the same name leaves the other findable;
+  the C++ name map drops the name.
+- Every id taken (2³¹ live objects) fails the create instead of looping.
+
+**Kept for parity:** any team may delete any port or give it away
+(`set_port_owner` has no permission check); only the owner may delete a
+semaphore; message sender ids are 0; flags the C++ server refuses
+(`B_CAN_INTERRUPT` on `acquire_sem_etc`, `B_RELEASE_ALL` on
+`release_sem_etc`) are refused; ports ignore `B_ABSOLUTE_TIMEOUT`.
+
+**Not done yet:** the differential harness (the same request sequence
+against both servers), which R2a's spec requires before it is complete;
+the security and deadlock phases in docs/rust/HARDENING.md.
+

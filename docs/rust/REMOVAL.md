@@ -39,6 +39,8 @@ each guarded by a gate.
   seeds (`write_fuzz_seeds`).
 - The antipattern gates pass (docs/rust/ANTIPATTERNS.md): every `unsafe`
   documented, no lossy casts, no panics on input.
+- The step's security (S) and deadlock (D) phases are closed, or each open
+  item is recorded as accepted ([HARDENING.md](HARDENING.md)).
 
 ### R0 → R1 (wired in, off by default)
 
@@ -117,7 +119,7 @@ State as of 2026-12-12. Lines are `.c`/`.cpp` only.
 | Package extraction front end | `libhpkg/src/HpkgFileExtractor.cpp`, `FileHelper.cpp`, `Helpers/StringHelpers.cpp`, `Model/{FileAttributesValues,PkgUrl,PkgVersion}.cpp` | ~500 | `HpkgFileExtractorRust.cpp` (the C++ side of the FFI) for the extractor; the rest moves with `hpkgvfs` | **C** (with an R1 twin) | Removed with the reader (R3) for the parser parts; the rest with R2e | C2, R2e |
 | FFI facade | `libhpkg/src/HpkgFileExtractorRust.cpp`, `crates/hyclone-server-ffi` | ~200 | — (it *is* the bridge) | bridge | Deleted when no C++ calls the Rust reader: with the C++ server (R2g) | R2g |
 | Value conversions | `monika/linux/errno_conversion.cpp`, `fcntl_conversion.cpp` (+ headers) | ~300 | `crates/hyclone-convert` (400-case parity fixture) | **R0** (monika cannot call Rust yet) | R0→R1: needs monika in Rust or a `no_std` C ABI shim | R4 |
-| Kernel objects | `hyclone_server/port.cpp`, `hsemaphore.cpp`, `server_workers.cpp`, `id_map.h`, the thread/team records in `process.cpp` | ~2500 | `crates/hyclone-kernel` | **R0** (the Rust server does not serve these calls yet) | R0→R1: R2a's servercalls, then `HYCLONE_RUST_SERVER` | R2a, R2g |
+| Kernel objects | `hyclone_server/port.cpp`, `hsemaphore.cpp`, `server_workers.cpp`, `id_map.h`, the thread/team records in `process.cpp` | ~2500 | `crates/hyclone-kernel` | **R0** (the Rust server serves the port and semaphore calls since R2a; images, teams and the rest follow) | C→R0 gate for ports and semaphores: the differential harness; then R0→R1 with `HYCLONE_RUST_SERVER` | R2a, R2g |
 | Peer authentication, runtime dir | `hyclone_server/sys/linux/{server_peer,server_runtime}.cpp`, parts of `server_main.cpp`, `process.cpp` | ~800 | `crates/hyclone-auth`, `hyclone-server-core` (security suite passes) | **R0** | With the whole server (R2g) | R2g |
 | Rest of the server | `hyclone_server/**` not listed above (VFS, `fs/*`, messaging, notifications, node monitor, debugger, areas, images, …) | ~10000 | R2b–R2f | **C** | Each R2x step brings its files to R0 | R2b–R2f, R2g |
 | `hpkgvfs_analyze` | `hpkgvfs_analyze/**` | ~1700 | part of R2e (the VFS) | **C** | R2e | R2e |

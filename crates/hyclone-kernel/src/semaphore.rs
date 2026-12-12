@@ -10,8 +10,8 @@ use crate::{Status, Timeout, Workers, port::truncate_name};
 pub struct SemaphoreInfo {
     /// The owning team.
     pub team: i32,
-    /// The semaphore's name.
-    pub name: String,
+    /// The semaphore's name (bytes, at most 31; see [`crate::Port::new`]).
+    pub name: Vec<u8>,
     /// Its count.
     pub count: i32,
 }
@@ -19,7 +19,7 @@ pub struct SemaphoreInfo {
 #[derive(Debug)]
 struct State {
     team: i32,
-    name: String,
+    name: Vec<u8>,
     count: i32,
     waiting: i32,
     deleted: bool,
@@ -38,14 +38,14 @@ impl Semaphore {
     /// # Errors
     ///
     /// `B_BAD_VALUE` for a negative count.
-    pub fn new(team: i32, count: i32, name: &str) -> Result<Self, Status> {
+    pub fn new(team: i32, count: i32, name: impl AsRef<[u8]>) -> Result<Self, Status> {
         if count < 0 {
             return Err(Status::BAD_VALUE);
         }
         Ok(Self {
             state: Mutex::new(State {
                 team,
-                name: truncate_name(name),
+                name: truncate_name(name.as_ref()),
                 count,
                 waiting: 0,
                 deleted: false,

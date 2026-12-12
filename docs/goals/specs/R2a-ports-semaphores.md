@@ -1,6 +1,7 @@
 # R2a: port and semaphore servercalls in the Rust server
 
-- **Status:** not started.
+- **Status:** in progress (2026-12-12): every call ported and tested
+  (ARCHITECTURE.md §18); the differential harness is not written yet.
 - **Needs:** nothing (the objects are in `hyclone-kernel`, ARCHITECTURE.md §15).
 
 ## Goal

@@ -20,6 +20,7 @@ use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 
 use crate::{
     dispatch,
+    ipc::Objects,
     sys::{self, AcceptFailure},
 };
 
@@ -60,6 +61,9 @@ pub struct Server {
     pub(crate) registry: Registry,
     pub(crate) teams: Mutex<Teams>,
     pub(crate) connections: Mutex<HashMap<u64, Connection>>,
+    /// Ports and semaphores. Lock order: `teams` before `objects` (see
+    /// `ipc`).
+    pub(crate) objects: Mutex<Objects>,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     next_connection: AtomicU64,
@@ -75,6 +79,7 @@ impl Server {
             registry: Registry::new(),
             teams: Mutex::new(Teams::new()),
             connections: Mutex::new(HashMap::new()),
+            objects: Mutex::new(Objects::default()),
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             next_connection: AtomicU64::new(1),
@@ -93,6 +98,10 @@ impl Server {
 
     pub(crate) fn teams(&self) -> MutexGuard<'_, Teams> {
         self.teams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn objects(&self) -> MutexGuard<'_, Objects> {
+        self.objects.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn connections(&self) -> MutexGuard<'_, HashMap<u64, Connection>> {

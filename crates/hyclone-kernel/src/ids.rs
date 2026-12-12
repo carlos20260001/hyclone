@@ -63,6 +63,11 @@ impl<T> IdTable<T> {
             .map(|(id, o)| (*id, o))
     }
 
+    /// Every object, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = (i32, &T)> {
+        self.objects.iter().map(|(id, o)| (*id, o))
+    }
+
     /// The number of objects.
     #[must_use]
     pub fn len(&self) -> usize {

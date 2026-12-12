@@ -23,7 +23,7 @@ mod timeout;
 mod workers;
 
 pub use ids::IdTable;
-pub use port::{Message, MessageInfo, Port, PortInfo};
+pub use port::{MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo};
 pub use semaphore::{Semaphore, SemaphoreInfo};
 pub use status::{Status, status_word};
 pub use team::{GuestIds, Team, TeamId, Teams, Thread, ThreadId};

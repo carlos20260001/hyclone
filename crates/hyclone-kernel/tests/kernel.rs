@@ -36,6 +36,34 @@ fn timeouts_from_guest_values() {
 }
 
 #[test]
+fn absolute_timeouts_from_guest_values() {
+    let now = 1_000_000;
+    assert_eq!(
+        Timeout::absolute_micros(haiku_abi::B_INFINITE_TIMEOUT, now),
+        Timeout::Never
+    );
+    // Past or present: no wait, and B_TIMED_OUT rather than B_WOULD_BLOCK.
+    assert_eq!(
+        Timeout::absolute_micros(now, now),
+        Timeout::After(Duration::ZERO)
+    );
+    assert_eq!(
+        Timeout::absolute_micros(5, now),
+        Timeout::After(Duration::ZERO)
+    );
+    assert_eq!(
+        Timeout::absolute_micros(i64::MIN, now),
+        Timeout::After(Duration::ZERO)
+    );
+    assert_eq!(
+        Timeout::absolute_micros(now + 2500, now),
+        Timeout::After(Duration::from_micros(2500))
+    );
+    // Too far to represent: forever, as the C++ server's infinite test.
+    assert_eq!(Timeout::absolute_micros(i64::MAX - 1, -now), Timeout::Never);
+}
+
+#[test]
 fn port_capacity_is_checked() {
     assert_eq!(Port::new(1, 0, "p").err(), Some(Status::BAD_VALUE));
     assert_eq!(Port::new(1, 4097, "p").err(), Some(Status::BAD_VALUE));
@@ -44,11 +72,16 @@ fn port_capacity_is_checked() {
 
 #[test]
 fn port_names_are_cut_to_31_bytes() {
-    let port = Port::new(1, 1, &"x".repeat(40)).unwrap();
+    let port = Port::new(1, 1, "x".repeat(40)).unwrap();
     assert_eq!(port.name().len(), 31);
-    // Not in the middle of a character.
-    let port = Port::new(1, 1, &"é".repeat(20)).unwrap();
-    assert_eq!(port.name(), "é".repeat(15));
+    // Bytes, as `strncpy` cuts them: the last character may be split.
+    let port = Port::new(1, 1, "é".repeat(20)).unwrap();
+    assert_eq!(port.name(), &"é".repeat(20).as_bytes()[..31]);
+    // Up to the first NUL, and any bytes at all.
+    let port = Port::new(1, 1, b"ab\0cd").unwrap();
+    assert_eq!(port.name(), b"ab");
+    let port = Port::new(1, 1, [0xff, 0xfe]).unwrap();
+    assert_eq!(port.name(), [0xff, 0xfe]);
 }
 
 #[test]

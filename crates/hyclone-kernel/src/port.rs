@@ -7,7 +7,7 @@ use std::{
 use crate::{Status, Timeout, Workers};
 
 /// The longest queue a port may have (`HAIKU_PORT_MAX_QUEUE_LENGTH`).
-pub(crate) const MAX_QUEUE_LENGTH: i32 = 4096;
+pub const MAX_QUEUE_LENGTH: i32 = 4096;
 
 /// Who sent a message, and how big it is (`port_message_info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,8 +38,9 @@ pub struct Message {
 pub struct PortInfo {
     /// The owning team.
     pub team: i32,
-    /// The port's name.
-    pub name: String,
+    /// The port's name: bytes, as the guest gave them (not necessarily
+    /// UTF-8), at most 31.
+    pub name: Vec<u8>,
     /// The queue's capacity.
     pub capacity: i32,
     /// Messages waiting.
@@ -51,7 +52,7 @@ pub struct PortInfo {
 #[derive(Debug)]
 struct State {
     team: i32,
-    name: String,
+    name: Vec<u8>,
     /// Checked to 1..=`MAX_QUEUE_LENGTH` by `Port::new`.
     capacity: usize,
     total_count: i32,
@@ -70,13 +71,14 @@ pub struct Port {
 
 impl Port {
     /// A port owned by `team` with room for `capacity` messages, or
-    /// `B_BAD_VALUE` for a capacity outside 1..=4096. Names longer than 31
-    /// bytes are cut, as `B_OS_NAME_LENGTH` cuts them.
+    /// `B_BAD_VALUE` for a capacity outside 1..=4096. The name is kept as
+    /// the C++ server's `strncpy` keeps it: up to its first NUL, and at most
+    /// 31 bytes (`B_OS_NAME_LENGTH` with the NUL).
     ///
     /// # Errors
     ///
     /// The status for a bad capacity.
-    pub fn new(team: i32, capacity: i32, name: &str) -> Result<Self, Status> {
+    pub fn new(team: i32, capacity: i32, name: impl AsRef<[u8]>) -> Result<Self, Status> {
         let capacity = usize::try_from(capacity)
             .ok()
             .filter(|c| (1..=MAX_QUEUE_LENGTH as usize).contains(c))
@@ -84,7 +86,7 @@ impl Port {
         Ok(Self {
             state: Mutex::new(State {
                 team,
-                name: truncate_name(name),
+                name: truncate_name(name.as_ref()),
                 capacity,
                 total_count: 0,
                 messages: VecDeque::new(),
@@ -284,7 +286,7 @@ impl Port {
 
     /// The port's name.
     #[must_use]
-    pub fn name(&self) -> String {
+    pub fn name(&self) -> Vec<u8> {
         self.lock().name.clone()
     }
 
@@ -303,9 +305,15 @@ impl Port {
     }
 }
 
-/// A name as `B_OS_NAME_LENGTH` (32 bytes with the NUL) keeps it, cut at a
-/// character boundary.
-pub(crate) fn truncate_name(name: &str) -> String {
-    let limit = haiku_abi::B_OS_NAME_LENGTH as usize - 1;
-    name[..name.floor_char_boundary(limit)].to_owned()
+/// The longest name an object keeps, in bytes: `B_OS_NAME_LENGTH` less the
+/// NUL.
+pub const MAX_NAME: usize = haiku_abi::B_OS_NAME_LENGTH.unsigned_abs() as usize - 1;
+
+/// A name as the C++ server keeps it (`strncpy` into a
+/// `char[B_OS_NAME_LENGTH]`): up to the first NUL, cut to [`MAX_NAME`]
+/// bytes. Bytes, not characters: a guest name need not be UTF-8, and the cut
+/// may split a character, as it does on the system itself.
+pub(crate) fn truncate_name(name: &[u8]) -> Vec<u8> {
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    name[..end.min(MAX_NAME)].to_vec()
 }

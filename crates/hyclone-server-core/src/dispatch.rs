@@ -7,6 +7,7 @@ use hyclone_kernel::{GuestIds, Status, TeamId, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
+    ipc,
     server::{Connection, Server},
     thread_info::ThreadInfo,
 };
@@ -23,6 +24,12 @@ type CallResult = Result<(), Status>;
 /// The reply word for a handler's outcome: `B_OK` or the error's status.
 fn reply(result: CallResult) -> i64 {
     i64::from(status_word(&result))
+}
+
+/// The reply word for a handler that returns a value (an id, a size) on
+/// success: the value, or the error's status.
+fn value(result: Result<i64, Status>) -> i64 {
+    result.unwrap_or_else(|status| i64::from(status.code()))
 }
 
 /// Runs one request and returns the reply word.
@@ -51,7 +58,10 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 ServercallId::GetServerPid => i64::from(std::process::id()),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
-                _ => i64::from(HAIKU_POSIX_ENOSYS),
+                call => match ipc::dispatch(server, context.pid, call, request.args) {
+                    Some(result) => value(result),
+                    None => i64::from(HAIKU_POSIX_ENOSYS),
+                },
             }
         }
         None => i64::from(HAIKU_POSIX_ENOSYS),
@@ -96,7 +106,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     // another.
     let known = server.teams().team(TeamId(pid)).is_some();
     if known && server.registry.handle(pid).is_err() {
-        server.teams().remove_team(TeamId(pid));
+        server.forget_team(pid);
         server.registry.detach(pid);
     }
     server
@@ -132,12 +142,8 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
 /// Drops the teams of processes that died without disconnecting (see
 /// `Registry::sweep`), after each new process is held.
 fn forget_dead(server: &Server) {
-    let dead = server.registry.sweep();
-    if !dead.is_empty() {
-        let mut teams = server.teams();
-        for pid in dead {
-            teams.remove_team(TeamId(pid));
-        }
+    for pid in server.registry.sweep() {
+        server.forget_team(pid);
     }
 }
 
@@ -152,8 +158,11 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
     }
     let mut teams = server.teams();
     if teams.remove_thread(ThreadId(tid)) == Some(0) {
+        // The thread and the team go under one lock, so no new thread of
+        // the team slips in between; its objects go after it is released.
         teams.remove_team(TeamId(pid));
         drop(teams);
+        server.forget_objects(pid);
         server.registry.detach(pid);
     }
 }

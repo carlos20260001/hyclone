@@ -23,6 +23,21 @@ fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     }
 }
 
+/// Now on the monotonic clock, in microseconds: the clock a guest's
+/// `system_time()` reads, so the base of its absolute timeouts.
+pub(crate) fn monotonic_micros() -> i64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec. CLOCK_MONOTONIC always
+    // exists, so the call cannot fail; were it to, `now` stays zero.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    now.tv_sec
+        .saturating_mul(1_000_000)
+        .saturating_add(now.tv_nsec / 1000)
+}
+
 /// `openat(dir, name, flags)` for a directory, never following a final
 /// symlink when `nofollow` is set. `dir` `None` means the working directory.
 pub(crate) fn open_dir(

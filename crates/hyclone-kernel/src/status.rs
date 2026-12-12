@@ -25,6 +25,10 @@ impl Status {
     pub const BAD_PORT_ID: Self = Self::from_code(haiku_abi::B_BAD_PORT_ID);
     /// `B_BAD_SEM_ID`.
     pub const BAD_SEM_ID: Self = Self::from_code(haiku_abi::B_BAD_SEM_ID);
+    /// `B_BAD_TEAM_ID`.
+    pub const BAD_TEAM_ID: Self = Self::from_code(haiku_abi::B_BAD_TEAM_ID);
+    /// `B_NAME_NOT_FOUND`.
+    pub const NAME_NOT_FOUND: Self = Self::from_code(haiku_abi::B_NAME_NOT_FOUND);
     /// `B_BAD_THREAD_ID`.
     pub const BAD_THREAD_ID: Self = Self::from_code(haiku_abi::B_BAD_THREAD_ID);
 
