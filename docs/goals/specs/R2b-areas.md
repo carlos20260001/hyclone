@@ -1,6 +1,9 @@
 # R2b: areas and shared memory
 
-- **Status:** not started.
+- **Status:** in progress (2026-12-12): every area servercall ported and
+  tested (ARCHITECTURE.md §19); `transfer_area` stops after its argument
+  checks until requests exist (R2d); the differential harness (S4's area
+  tests against both servers) is not written yet.
 - **Needs:** R2a.
 
 ## Goal
