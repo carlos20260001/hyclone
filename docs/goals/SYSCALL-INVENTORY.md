@@ -418,4 +418,5 @@ tools have no meaning on the host.
   (`monika/linux/mman.cpp:979-995`). Guest `MS_SYNC` (0x02,
   `mman.cpp:27`) is Linux `MS_INVALIDATE` (2), and guest `MS_INVALIDATE`
   (0x04) is Linux `MS_SYNC` (4), so `msync(MS_SYNC)` does not sync on the
-  host. Not fixed here (read-only task).
+  host. **Fixed 2026-12-12:** `msync` now gets `linuxFlags` (checked
+  against the system's `sys/mman.h`, where the flags are 0x1/0x2/0x4).

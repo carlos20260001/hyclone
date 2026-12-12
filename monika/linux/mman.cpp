@@ -993,7 +993,7 @@ status_t _moni_sync_memory(void* address, size_t size, int flags)
         linuxFlags |= MS_INVALIDATE;
     }
 
-    long status = LINUX_SYSCALL3(__NR_msync, address, size, flags);
+    long status = LINUX_SYSCALL3(__NR_msync, address, size, linuxFlags);
 
     if (status < 0)
     {
