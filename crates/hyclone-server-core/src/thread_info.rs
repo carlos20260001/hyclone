@@ -59,9 +59,10 @@ impl ThreadInfo {
     /// The information for `thread`, from the server's record and
     /// `/proc/<tid>/stat`.
     ///
-    /// As the C++ server does: the state comes from the Linux state letter,
-    /// the stack bounds from `startstack` and `kstkesp`, and the priority from
-    /// `rt_priority` (so a normal thread reports 0). Unlike it, CPU times are
+    /// As the C++ server does: the state comes from the Linux state letter
+    /// and the priority from `rt_priority` (so a normal thread reports 0).
+    /// The stack bounds are those the loader registered; only without them
+    /// `startstack` and `kstkesp`. Unlike it, CPU times are
     /// real: the C++ code truncates the tick ratio to 0 and always reports 0
     /// (ARCHITECTURE.md §16).
     #[must_use]
@@ -116,11 +117,17 @@ impl ThreadInfo {
         };
         self.user_time = micros(number(14));
         self.kernel_time = micros(number(15));
-        if number(28) != 0 {
-            self.stack_base = number(28);
-        }
-        if number(29) != 0 {
-            self.stack_end = number(29);
+        // The stack the loader registered is the thread's own; /proc's
+        // fields 28 and 29 are the main thread's start and (on current
+        // kernels) 0, so they are only a fallback (antipattern O5; the C++
+        // server always takes them).
+        if self.stack_base == 0 && self.stack_end == 0 {
+            if number(28) != 0 {
+                self.stack_base = number(28);
+            }
+            if number(29) != 0 {
+                self.stack_end = number(29);
+            }
         }
         self.priority = i32::try_from(number(40)).unwrap_or(0);
     }
@@ -150,5 +157,12 @@ mod tests {
         );
         assert_eq!(info.priority, 7);
         assert_eq!(&info.name[..7], b"worker\0");
+
+        // A registered stack is kept (antipattern O5).
+        thread.stack_base = 0x1000;
+        thread.stack_end = 0x2000;
+        let mut info = ThreadInfo::of(&thread);
+        info.fill_from_stat(stat, 100);
+        assert_eq!((info.stack_base, info.stack_end), (0x1000, 0x2000));
     }
 }

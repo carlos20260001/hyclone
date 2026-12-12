@@ -376,6 +376,8 @@ fn threads_register_rename_walk_and_change_priority() {
     put(&mut info.name, b"worker");
     info.priority = 15;
     info.sem = 77;
+    info.stack_base = std::ptr::without_provenance_mut(0x10_0000);
+    info.stack_end = std::ptr::without_provenance_mut(0x20_0000);
     assert_eq!(guest.call(Call::RegisterThreadInfo, &[address(&info)]), 0);
     let mut wrong = info;
     wrong.thread += 1;
@@ -386,6 +388,11 @@ fn threads_register_rename_walk_and_change_priority() {
     let seen = guest.thread_info(me);
     assert_eq!(name_of(&seen.name), b"worker");
     assert_eq!(seen.sem, 77);
+    // The registered stack, not /proc's main-thread guess.
+    assert_eq!(
+        (seen.stack_base.addr(), seen.stack_end.addr()),
+        (0x10_0000, 0x20_0000)
+    );
 
     // Renamed by another thread; the name is cut to 31 bytes.
     let (_, renamed) = harness.thread(|client| {
