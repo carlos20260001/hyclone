@@ -146,11 +146,13 @@ Port done 2026-12-12 (ARCHITECTURE.md §18). Phases open.
       no registry lock across a wait.
 - [x] One-slot test for semaphores and ports
       (`one_worker_slot_does_not_wedge`).
-- [ ] Team incarnations: `disconnect` removes the team, then deletes its
+- [x] Team incarnations (2026-12-12): `disconnect` removed the team, then deletes its
       objects without the teams lock. If the same process connects a new
       thread in between, the team is created again and may create objects
-      that the old team's sweep then deletes. Give each team an
-      incarnation number and sweep only objects of the removed one.
+      that the old team's sweep then deleted. Each team now has an
+      incarnation, and connect, disconnect, fork and the dead-process
+      sweep run under the teams lock from start to end (teams → registry,
+      connections, objects), so a team and its objects go together.
 - [ ] Stress harness with watchdog (tooling items 2 and 3).
 - [x] Independent audit of `ipc.rs` (2026-12-12, a subagent working from
       the code alone). No lock cycle: the nestings are objects → object,
@@ -158,27 +160,34 @@ Port done 2026-12-12 (ARCHITECTURE.md §18). Phases open.
       under the object's lock, which loses no wakeup); no lock is held
       while a slot is retaken or across guest memory I/O. No panic from
       guest input. Its findings are the items below.
-- [ ] **Stale disconnect (high).** `disconnect` finds the team by thread id
+- [x] **Stale disconnect (high), fixed 2026-12-12.** `disconnect` finds the team by thread id
       alone. A client blocked forever (e.g. `acquire_sem` with no timeout)
       is not noticed when it dies, since the socket is read only between
       calls. If its PID is reused, `connect` builds the new team; when the
       old call finally returns, its disconnect removes the *new* team with
       its objects. Without reuse, the dead client still holds a thread and
-      a connection place. Fix with team incarnations (item above), and
-      watch each connection's socket (or the pidfd) during a blocking wait
-      so a dead client's wait is cancelled.
-- [ ] **Concurrent connects after a stale entry (medium).** Two threads
+      a connection place. Fixed: a connection records its team's
+      incarnation and its disconnect touches only that team (test
+      `a_stale_disconnect_leaves_the_pids_new_team_alone`, which fails
+      without the check).
+- [ ] **A dead client's blocking wait is not cancelled.** Its server thread
+      and connection place stay until the wait ends (forever for
+      `acquire_sem` with no timeout). Watch the connection's socket or the
+      peer's pidfd during blocking waits.
+- [x] **Concurrent connects after a stale entry (medium), fixed
+      2026-12-12** by the serialized bookkeeping above. Two threads
       of a new process that both see the old, dead team can each forget
       it; the second wipes the first's fresh team, objects and pidfd. The
-      same window lies between `forget_dead`'s sweep and its removals.
-      Make "forget a dead team" check the incarnation it saw.
+      same window lay between the sweep and its removals.
 - [ ] **Guest memory I/O holds a worker slot (medium).** `process_vm_readv`
       can block on a guest page backed by `userfaultfd` or FUSE; enough
       such calls hold every slot. Give the slot back around guest I/O, or
       bound it.
-- [ ] `add_thread`'s refusal is ignored in `connect` (low): a duplicate
-      tid still becomes a primary connection, whose disconnect removes the
-      other record.
+- [x] `add_thread`'s refusal was ignored in `connect` (low): a thread
+      that connects again (a new image after `exec`) now supersedes its
+      old connection, whose end no longer touches the team; a tid filed
+      under another team is refused (test
+      `a_thread_that_reconnects_keeps_its_team`).
 - [ ] `set_port_owner` on a port deleted meanwhile returns `B_OK` (low);
       an immediate read of a deleted port returns `B_WOULD_BLOCK`, not
       `B_BAD_PORT_ID` (low, in `hyclone-kernel`).

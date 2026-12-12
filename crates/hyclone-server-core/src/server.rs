@@ -51,8 +51,13 @@ impl Drop for ConnectionPlace {
 pub(crate) struct Connection {
     pub pid: i32,
     pub tid: i32,
-    /// `false` for the secondary connections `request_ack` opens.
+    /// `false` for the secondary connections `request_ack` opens, and for
+    /// a connection a later one of the same thread superseded (after
+    /// `exec`, the new image connects before the old socket's end is seen).
     pub primary: bool,
+    /// The incarnation of the team this connection joined: its disconnect
+    /// only touches that team, never a later one that reused the pid.
+    pub incarnation: u64,
 }
 
 /// The server's state, shared by all connections.
@@ -62,7 +67,9 @@ pub struct Server {
     pub(crate) teams: Mutex<Teams>,
     pub(crate) connections: Mutex<HashMap<u64, Connection>>,
     /// Ports and semaphores. Lock order: `teams` before `objects` (see
-    /// `ipc`).
+    /// `ipc`). Team bookkeeping (connect, disconnect, fork, the sweep of
+    /// dead processes) runs under the `teams` lock from start to end, with
+    /// `registry`, `connections` and `objects` taken inside it.
     pub(crate) objects: Mutex<Objects>,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),

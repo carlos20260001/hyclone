@@ -49,6 +49,10 @@ pub struct Team {
     pub ids: GuestIds,
     /// The team's registered threads.
     pub threads: BTreeSet<ThreadId>,
+    /// Which lifetime of this id the team is: a number no other team has
+    /// had, so a team that reuses a dead one's pid is told apart from it
+    /// (a stale disconnect must not end the new team).
+    pub incarnation: u64,
 }
 
 /// A thread of a team. Its id is the Linux thread id.
@@ -99,6 +103,8 @@ impl Thread {
 pub struct Teams {
     teams: BTreeMap<TeamId, Team>,
     threads: HashMap<ThreadId, Thread>,
+    /// The last incarnation handed out.
+    incarnations: u64,
 }
 
 impl Teams {
@@ -114,12 +120,15 @@ impl Teams {
         if self.teams.contains_key(&id) {
             return false;
         }
+        // 2^64 teams are never made: the counter cannot wrap in practice.
+        self.incarnations = self.incarnations.wrapping_add(1);
         self.teams.insert(
             id,
             Team {
                 id,
                 ids,
                 threads: BTreeSet::new(),
+                incarnation: self.incarnations,
             },
         );
         true

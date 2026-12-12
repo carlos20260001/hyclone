@@ -2,12 +2,12 @@
 //! ported yet return `ENOSYS`, as the C++ dispatcher does for unknown ids.
 
 use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS};
-use hyclone_auth::{Peer, RemotePtr};
-use hyclone_kernel::{GuestIds, Status, TeamId, ThreadId, status_word};
+use hyclone_auth::{AttachResult, Peer, RemotePtr};
+use hyclone_kernel::{GuestIds, Status, TeamId, Teams, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
-    ipc,
+    ipc::{self, Orphans},
     server::{Connection, Server},
     thread_info::ThreadInfo,
 };
@@ -101,20 +101,9 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     let tid = i32::try_from(tid).map_err(|_| Status::NOT_ALLOWED)?;
     let pid = peer.pid();
 
-    // An entry left by a process that died with this PID. The teams lock is
-    // released before the registry is asked: no lock is held while taking
-    // another.
-    let known = server.teams().team(TeamId(pid)).is_some();
-    if known && server.registry.handle(pid).is_err() {
-        server.forget_team(pid);
-        server.registry.detach(pid);
-    }
-    server
-        .registry
-        .attach(peer)
-        .map_err(|_| Status::NOT_ALLOWED)?;
-    // The ids the client sent are ignored: the kernel's are used.
-    let ids = server.registry.ids(pid).map_err(|_| Status::NOT_ALLOWED)?;
+    // The ids the client sent are ignored: the kernel's are used. Read
+    // before the teams lock is taken: /proc can be slow.
+    let ids = peer.ids().map_err(|_| Status::NOT_ALLOWED)?;
     let (owner_uid, owner_gid) = server.owner;
     let ids = GuestIds {
         uid: guest_id(ids.uid, owner_uid),
@@ -123,47 +112,87 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         egid: guest_id(ids.egid, owner_gid),
     };
 
-    forget_dead(server);
+    // From here to the end under the teams lock: the process is held, a
+    // stale team of a dead process with this pid goes, and the team and
+    // thread are filed, with no disconnect, fork or sweep in between.
     let mut teams = server.teams();
+    let mut orphans = sweep_dead(server, &mut teams);
+    let attached = server
+        .registry
+        .attach(peer)
+        .map_err(|_| Status::NOT_ALLOWED)?;
+    // Anything but `Same` means no live process with this pid was held, so
+    // a team filed under it belonged to a dead one.
+    if attached != AttachResult::Same && teams.team(TeamId(pid)).is_some() {
+        orphans.push(server.remove_team_locked(&mut teams, pid));
+    }
     teams.add_team(TeamId(pid), ids);
-    teams.add_thread(TeamId(pid), ThreadId(tid));
-    drop(teams);
+    let incarnation = teams
+        .team(TeamId(pid))
+        .map(|team| team.incarnation)
+        .ok_or(Status::NOT_ALLOWED)?;
+    if !teams.add_thread(TeamId(pid), ThreadId(tid)) {
+        // Known already: this thread connected before (a new image after
+        // `exec`). The thread must belong to this team; its old
+        // connection no longer speaks for it.
+        if teams.thread(ThreadId(tid)).map(|t| t.team()) != Some(TeamId(pid)) {
+            return Err(Status::NOT_ALLOWED);
+        }
+        for old in server.connections().values_mut() {
+            if old.pid == pid && old.tid == tid {
+                old.primary = false;
+            }
+        }
+    }
     server.connections().insert(
         connection,
         Connection {
             pid,
             tid,
             primary: true,
+            incarnation,
         },
     );
+    drop(teams);
+    drop(orphans);
     Ok(())
 }
 
-/// Drops the teams of processes that died without disconnecting (see
-/// `Registry::sweep`), after each new process is held.
-fn forget_dead(server: &Server) {
-    for pid in server.registry.sweep() {
-        server.forget_team(pid);
-    }
+/// Removes the teams of processes that died without disconnecting (see
+/// `Registry::sweep`), with the teams lock held, and returns what they
+/// owned for the caller to delete once it is released.
+fn sweep_dead(server: &Server, teams: &mut Teams) -> Vec<Orphans> {
+    server
+        .registry
+        .sweep()
+        .into_iter()
+        .map(|pid| server.remove_team_locked(teams, pid))
+        .collect()
 }
 
 /// Forgets a connection. When it was its team's last thread, the team goes
-/// too, and the server stops holding the process.
+/// too, and the server stops holding the process. A connection whose team
+/// was replaced (its process died and the pid was reused) touches nothing.
 pub(crate) fn disconnect(server: &Server, connection: u64) {
-    let Some(Connection { pid, tid, primary }) = server.connections().remove(&connection) else {
+    let mut teams = server.teams();
+    let Some(Connection {
+        pid,
+        tid,
+        primary,
+        incarnation,
+    }) = server.connections().remove(&connection)
+    else {
         return;
     };
-    if !primary {
+    let current = teams.team(TeamId(pid)).map(|team| team.incarnation);
+    if !primary || current != Some(incarnation) {
         return;
     }
-    let mut teams = server.teams();
     if teams.remove_thread(ThreadId(tid)) == Some(0) {
-        // The thread and the team go under one lock, so no new thread of
-        // the team slips in between; its objects go after it is released.
-        teams.remove_team(TeamId(pid));
-        drop(teams);
-        server.forget_objects(pid);
+        let orphans = server.remove_team_locked(&mut teams, pid);
         server.registry.detach(pid);
+        drop(teams);
+        drop(orphans);
     }
 }
 
@@ -171,18 +200,27 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
 /// child of the caller is registered.
 fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
     let child = i32::try_from(child).map_err(|_| Status::BAD_VALUE)?;
-    server
+    // Under the teams lock, as connect: a stale team of a dead process with
+    // the child's pid goes before the child's is filed.
+    let mut teams = server.teams();
+    let mut orphans = sweep_dead(server, &mut teams);
+    let attached = server
         .registry
         .attach_child(child, context.pid)
         .map_err(|_| Status::NOT_ALLOWED)?;
-    forget_dead(server);
-    let mut teams = server.teams();
-    let ids = teams
+    if attached != AttachResult::Same && teams.team(TeamId(child)).is_some() {
+        orphans.push(server.remove_team_locked(&mut teams, child));
+    }
+    let result = teams
         .team(TeamId(context.pid))
         .map(|t| t.ids)
-        .ok_or(Status::BAD_VALUE)?;
-    teams.add_team(TeamId(child), ids);
-    Ok(())
+        .ok_or(Status::BAD_VALUE)
+        .map(|ids| {
+            teams.add_team(TeamId(child), ids);
+        });
+    drop(teams);
+    drop(orphans);
+    result
 }
 
 /// `get_thread_info`: writes the thread's information into the caller.
@@ -202,4 +240,74 @@ fn get_thread_info(server: &Server, context: &Context, thread: i64, address: i64
     handle
         .write(RemotePtr::<ThreadInfo>::new(address), &info)
         .map_err(|_| Status::BAD_ADDRESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hyclone_kernel::{GuestIds, Port, TeamId, ThreadId};
+
+    use super::disconnect;
+    use crate::server::{Connection, Server};
+
+    /// A team `pid` with main thread `pid`, as connect files it; returns
+    /// its incarnation.
+    fn file_team(server: &Server, pid: i32) -> u64 {
+        let mut teams = server.teams();
+        teams.add_team(TeamId(pid), GuestIds::default());
+        teams.add_thread(TeamId(pid), ThreadId(pid));
+        teams.team(TeamId(pid)).unwrap().incarnation
+    }
+
+    /// The audit's high finding (docs/rust/HARDENING.md, R2a): a connection
+    /// of a dead process, ending after its pid was reused, must leave the
+    /// new team, its thread and its objects alone.
+    #[test]
+    fn a_stale_disconnect_leaves_the_pids_new_team_alone() {
+        let server = Server::new(1);
+        let old = file_team(&server, 77);
+        // The old process died; its pid was reused by a new process.
+        drop(server.remove_team_locked(&mut server.teams(), 77));
+        let new = file_team(&server, 77);
+        assert_ne!(old, new);
+        let port = Arc::new(Port::new(77, 1, "new").unwrap());
+        let id = server.objects().add_port(port).unwrap();
+
+        let stale = |incarnation| Connection {
+            pid: 77,
+            tid: 77,
+            primary: true,
+            incarnation,
+        };
+        server.connections().insert(1, stale(old));
+        disconnect(&server, 1);
+        assert!(server.teams().thread(ThreadId(77)).is_some());
+        assert_eq!(server.objects().find_port(b"new"), Some(id));
+
+        // The new team's own last connection ends it, objects and all.
+        server.connections().insert(2, stale(new));
+        disconnect(&server, 2);
+        assert!(server.teams().team(TeamId(77)).is_none());
+        assert_eq!(server.objects().find_port(b"new"), None);
+    }
+
+    /// A connection superseded by a later one of the same thread (the new
+    /// image after exec) does not end the team when it closes.
+    #[test]
+    fn a_superseded_connection_does_not_end_the_team() {
+        let server = Server::new(1);
+        let incarnation = file_team(&server, 88);
+        server.connections().insert(
+            1,
+            Connection {
+                pid: 88,
+                tid: 88,
+                primary: false,
+                incarnation,
+            },
+        );
+        disconnect(&server, 1);
+        assert!(server.teams().team(TeamId(88)).is_some());
+    }
 }

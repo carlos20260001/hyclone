@@ -412,3 +412,18 @@ fn a_refused_thread_is_not_filed_under_a_second_team() {
     assert!(teams.remove_team(TeamId(20)).is_some());
     assert_eq!(teams.thread(ThreadId(11)).unwrap().team(), TeamId(10));
 }
+
+#[test]
+fn a_team_reusing_a_pid_is_a_new_incarnation() {
+    use hyclone_kernel::{GuestIds, Teams};
+    let mut teams = Teams::new();
+    let ids = GuestIds::default();
+    assert!(teams.add_team(TeamId(10), ids));
+    let first = teams.team(TeamId(10)).unwrap().incarnation;
+    // Adding again keeps the live team.
+    assert!(!teams.add_team(TeamId(10), ids));
+    assert_eq!(teams.team(TeamId(10)).unwrap().incarnation, first);
+    teams.remove_team(TeamId(10));
+    assert!(teams.add_team(TeamId(10), ids));
+    assert_ne!(teams.team(TeamId(10)).unwrap().incarnation, first);
+}

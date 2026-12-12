@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{AuthError, PidFd, procfs};
+use crate::{AuthError, Ids, PidFd, procfs};
 
 /// The option lengths `getsockopt` takes, checked at compile time to fit a
 /// `socklen_t`.
@@ -143,6 +143,22 @@ impl Peer {
     #[must_use]
     pub fn pidfd(&self) -> &Arc<PidFd> {
         &self.pidfd
+    }
+
+    /// The peer's real and effective ids, read from the kernel (claims from
+    /// the client are never used).
+    ///
+    /// # Errors
+    ///
+    /// The ids cannot be read, or the peer died meanwhile (so the read may
+    /// have been of another process).
+    pub fn ids(&self) -> Result<Ids, AuthError> {
+        let ids =
+            procfs::ids(self.pid).ok_or(AuthError::Refused("cannot read the process's ids"))?;
+        if !self.pidfd.is_alive() {
+            return Err(AuthError::Refused("the peer has exited"));
+        }
+        Ok(ids)
     }
 
     /// Whether `tid` is a live thread of the peer's process. A claimed TID is

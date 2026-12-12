@@ -573,3 +573,18 @@ fn one_worker_slot_does_not_wedge() {
         .expect("the blocked calls never finished: the server is wedged");
     assert_eq!(result, (0, 4, 5));
 }
+
+/// The same thread connecting again (a new image after `exec`, before the
+/// old socket's end is seen): the old connection's end must not end the
+/// team, nor delete what it owns.
+#[test]
+fn a_thread_that_reconnects_keeps_its_team() {
+    let harness = Harness::new();
+    let mut old = harness.client();
+    let port = old.create_port(1, b"kept");
+    let mut new = harness.client();
+    assert_eq!(old.call(Call::Disconnect, &[]), 0);
+    drop(old);
+    assert_eq!(new.find_port(b"kept"), port);
+    assert!(new.create_sem(1, b"still a team") > 0);
+}

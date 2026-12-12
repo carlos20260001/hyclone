@@ -15,7 +15,7 @@
 //! # Ownership
 //!
 //! Every object records its owning team. When a team goes
-//! ([`Server::forget_team`]), what it owns is deleted, waking its waiters
+//! ([`Server::remove_team_locked`]), what it owns is deleted, waking its waiters
 //! with `B_BAD_PORT_ID` / `B_BAD_SEM_ID`, as the C++ server's disconnect
 //! does. An object created while its team is being removed is caught by a
 //! second look after it is registered (see [`register_owned`]).
@@ -48,7 +48,7 @@ use haiku_abi::{B_ABSOLUTE_TIMEOUT, B_DO_NOT_RESCHEDULE, B_RELATIVE_TIMEOUT, B_T
 use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
 use hyclone_kernel::{
     IdTable, MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Semaphore, Status,
-    TeamId, Timeout,
+    TeamId, Teams, Timeout,
 };
 use hyclone_proto::ServercallId;
 
@@ -69,7 +69,7 @@ pub(crate) struct Objects {
 }
 
 impl Objects {
-    fn add_port(&mut self, port: Arc<Port>) -> Option<i32> {
+    pub(crate) fn add_port(&mut self, port: Arc<Port>) -> Option<i32> {
         let name = port.name();
         let id = self.ports.add(port)?;
         self.port_names.entry(name).or_default().insert(id);
@@ -91,7 +91,7 @@ impl Objects {
         Some(port)
     }
 
-    fn find_port(&self, name: &[u8]) -> Option<i32> {
+    pub(crate) fn find_port(&self, name: &[u8]) -> Option<i32> {
         self.port_names.get(name)?.first().copied()
     }
 
@@ -138,24 +138,32 @@ impl Objects {
     }
 }
 
-impl Server {
-    /// Forgets a team: its record, then the ports and semaphores it owns,
-    /// whose waiters wake with a bad-id error. No lock is held while the
-    /// objects are deleted.
-    pub(crate) fn forget_team(&self, pid: i32) {
-        self.teams().remove_team(TeamId(pid));
-        self.forget_objects(pid);
-    }
+/// What a removed team owned, taken out of the registries. Dropping it
+/// deletes the objects, waking their waiters with a bad-id error; callers
+/// drop it after releasing their locks (dropping it under the teams lock
+/// is also safe: an object's lock nests inside it and is never held long).
+#[derive(Debug)]
+pub(crate) struct Orphans(Vec<Arc<Port>>, Vec<Arc<Semaphore>>);
 
-    /// Deletes what `pid` owns (its team record already removed).
-    pub(crate) fn forget_objects(&self, pid: i32) {
-        let (ports, semaphores) = self.objects().take_team(pid);
-        for port in ports {
+impl Drop for Orphans {
+    fn drop(&mut self) {
+        for port in self.0.drain(..) {
             port.delete();
         }
-        for sem in semaphores {
+        for sem in self.1.drain(..) {
             sem.delete();
         }
+    }
+}
+
+impl Server {
+    /// Removes team `pid` and takes out what it owns, with the teams lock
+    /// held by the caller (teams → objects), so no connect, disconnect or
+    /// fork can come between the team's removal and its objects'.
+    pub(crate) fn remove_team_locked(&self, teams: &mut Teams, pid: i32) -> Orphans {
+        teams.remove_team(TeamId(pid));
+        let (ports, semaphores) = self.objects().take_team(pid);
+        Orphans(ports, semaphores)
     }
 }
 
