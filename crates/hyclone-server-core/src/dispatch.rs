@@ -3,7 +3,7 @@
 
 use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS};
 use hyclone_auth::{Peer, RemotePtr};
-use hyclone_kernel::{GuestIds, Status, status_word};
+use hyclone_kernel::{GuestIds, Status, TeamId, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
@@ -70,7 +70,7 @@ fn claim_is_peers(peer: &Peer, pid: i64, tid: i64) -> bool {
 /// held.
 fn context(server: &Server, connection: u64) -> Option<Context> {
     let Connection { pid, .. } = *server.connections().get(&connection)?;
-    server.teams().team(pid)?;
+    server.teams().team(TeamId(pid))?;
     Some(Context { pid })
 }
 
@@ -94,9 +94,9 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     // An entry left by a process that died with this PID. The teams lock is
     // released before the registry is asked: no lock is held while taking
     // another.
-    let known = server.teams().team(pid).is_some();
+    let known = server.teams().team(TeamId(pid)).is_some();
     if known && server.registry.handle(pid).is_err() {
-        server.teams().remove_team(pid);
+        server.teams().remove_team(TeamId(pid));
         server.registry.detach(pid);
     }
     server
@@ -115,8 +115,8 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
 
     forget_dead(server);
     let mut teams = server.teams();
-    teams.add_team(pid, ids);
-    teams.add_thread(pid, tid);
+    teams.add_team(TeamId(pid), ids);
+    teams.add_thread(TeamId(pid), ThreadId(tid));
     drop(teams);
     server.connections().insert(
         connection,
@@ -136,7 +136,7 @@ fn forget_dead(server: &Server) {
     if !dead.is_empty() {
         let mut teams = server.teams();
         for pid in dead {
-            teams.remove_team(pid);
+            teams.remove_team(TeamId(pid));
         }
     }
 }
@@ -151,8 +151,8 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
         return;
     }
     let mut teams = server.teams();
-    if teams.remove_thread(tid) == Some(0) {
-        teams.remove_team(pid);
+    if teams.remove_thread(ThreadId(tid)) == Some(0) {
+        teams.remove_team(TeamId(pid));
         drop(teams);
         server.registry.detach(pid);
     }
@@ -169,10 +169,10 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
     forget_dead(server);
     let mut teams = server.teams();
     let ids = teams
-        .team(context.pid)
+        .team(TeamId(context.pid))
         .map(|t| t.ids)
         .ok_or(Status::BAD_VALUE)?;
-    teams.add_team(child, ids);
+    teams.add_team(TeamId(child), ids);
     Ok(())
 }
 
@@ -181,7 +181,7 @@ fn get_thread_info(server: &Server, context: &Context, thread: i64, address: i64
     let thread = i32::try_from(thread).map_err(|_| Status::BAD_THREAD_ID)?;
     let record = server
         .teams()
-        .thread(thread)
+        .thread(ThreadId(thread))
         .cloned()
         .ok_or(Status::BAD_THREAD_ID)?;
     let info = ThreadInfo::of(&record);

@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 26.**
+Goal: at least 100 passes. **Passes done: 27.**
 
 ## Open findings
 
@@ -588,6 +588,22 @@ tried again.
   the same. Revisit with R2c, which ports `exec`: the server could drop
   the team's pending writes when it learns of an `exec`.
 
+### Pass 27 — 2026-12-12
+
+New category: integer ids of different kinds sharing one type.
+
+- **fixed** (new): team and thread ids were both `i32`, and
+  `Teams::add_thread(team, id)` took one of each, so swapping them
+  compiled. `TeamId` and `ThreadId` (`hyclone-kernel/src/team.rs`) are
+  distinct newtypes now; the server wraps the kernel's pid and tid at the
+  boundary and unwraps them for `/proc` and the guest struct.
+- **fixed** (new, found while converting): `add_thread` put the id into
+  the team's thread set *before* checking whether the thread was already
+  known, so a repeated id under another team was refused but still filed
+  there: one thread in two teams, and removing the second team would have
+  taken the first team's thread with it. It checks first now. Test
+  `a_refused_thread_is_not_filed_under_a_second_team`.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -613,8 +629,8 @@ tried again.
 
 Try at least one of these each pass; move it to the log when done.
 
-- Integer newtypes for ids: team, thread, port and semaphore ids are all
-  `i32` (related to O1/O2).
+- Port and semaphore ids as newtypes too (`IdTable` hands out `i32`), when
+  R2a wires them into servercalls.
 - Allocation sized by a guest's arguments (servercalls), now that `hpkg`
   is done.
 - Blocking without a timeout (socket reads, condition variables).

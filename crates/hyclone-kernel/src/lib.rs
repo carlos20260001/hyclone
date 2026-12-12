@@ -26,6 +26,6 @@ pub use ids::IdTable;
 pub use port::{Message, MessageInfo, Port, PortInfo};
 pub use semaphore::{Semaphore, SemaphoreInfo};
 pub use status::{Status, status_word};
-pub use team::{GuestIds, Team, Teams, Thread};
+pub use team::{GuestIds, Team, TeamId, Teams, Thread, ThreadId};
 pub use timeout::Timeout;
 pub use workers::Workers;

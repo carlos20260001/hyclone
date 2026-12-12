@@ -1,4 +1,30 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fmt,
+};
+
+/// A team id: a guest process, and on Linux its process id.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TeamId(pub i32);
+
+/// A thread id: on Linux the thread's id (its tid). A distinct type from
+/// [`TeamId`], so the two cannot be swapped in a call.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ThreadId(pub i32);
+
+impl fmt::Display for TeamId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for ThreadId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// A guest's user and group ids, as the guest sees them (after the user map).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -18,11 +44,11 @@ pub struct GuestIds {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Team {
     /// The team id (Linux pid).
-    pub id: i32,
+    pub id: TeamId,
     /// The guest's ids.
     pub ids: GuestIds,
     /// The team's registered threads.
-    pub threads: BTreeSet<i32>,
+    pub threads: BTreeSet<ThreadId>,
 }
 
 /// A thread of a team. Its id is the Linux thread id.
@@ -32,8 +58,8 @@ pub struct Team {
 /// thread's attributes can be changed through [`Teams::thread_mut`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
-    id: i32,
-    team: i32,
+    id: ThreadId,
+    team: TeamId,
     /// The thread's name.
     pub name: String,
     /// The priority last set by `set_thread_priority`.
@@ -45,7 +71,7 @@ pub struct Thread {
 impl Thread {
     /// A thread `id` of `team`, with no name, the normal priority, running.
     #[must_use]
-    pub fn new(id: i32, team: i32) -> Self {
+    pub fn new(id: ThreadId, team: TeamId) -> Self {
         Self {
             id,
             team,
@@ -57,13 +83,13 @@ impl Thread {
 
     /// The thread id (Linux tid).
     #[must_use]
-    pub fn id(&self) -> i32 {
+    pub fn id(&self) -> ThreadId {
         self.id
     }
 
     /// The owning team.
     #[must_use]
-    pub fn team(&self) -> i32 {
+    pub fn team(&self) -> TeamId {
         self.team
     }
 }
@@ -71,8 +97,8 @@ impl Thread {
 /// All teams and threads the server knows.
 #[derive(Debug, Default)]
 pub struct Teams {
-    teams: BTreeMap<i32, Team>,
-    threads: HashMap<i32, Thread>,
+    teams: BTreeMap<TeamId, Team>,
+    threads: HashMap<ThreadId, Thread>,
 }
 
 impl Teams {
@@ -84,7 +110,7 @@ impl Teams {
 
     /// Registers team `id` with `ids`, unless it exists. Returns whether it
     /// was new.
-    pub fn add_team(&mut self, id: i32, ids: GuestIds) -> bool {
+    pub fn add_team(&mut self, id: TeamId, ids: GuestIds) -> bool {
         if self.teams.contains_key(&id) {
             return false;
         }
@@ -101,12 +127,12 @@ impl Teams {
 
     /// The team with `id`.
     #[must_use]
-    pub fn team(&self, id: i32) -> Option<&Team> {
+    pub fn team(&self, id: TeamId) -> Option<&Team> {
         self.teams.get(&id)
     }
 
     /// Removes team `id` and its threads.
-    pub fn remove_team(&mut self, id: i32) -> Option<Team> {
+    pub fn remove_team(&mut self, id: TeamId) -> Option<Team> {
         let team = self.teams.remove(&id)?;
         for thread in &team.threads {
             self.threads.remove(thread);
@@ -116,32 +142,35 @@ impl Teams {
 
     /// Registers thread `id` of team `team`, which must exist. Returns
     /// whether the thread was new.
-    pub fn add_thread(&mut self, team: i32, id: i32) -> bool {
+    pub fn add_thread(&mut self, team: TeamId, id: ThreadId) -> bool {
+        // A thread already known (in this team or another) is left as it is:
+        // checked before the team's set is touched, so a refused thread is
+        // never filed under a second team.
+        if self.threads.contains_key(&id) {
+            return false;
+        }
         let Some(owner) = self.teams.get_mut(&team) else {
             return false;
         };
         owner.threads.insert(id);
-        if self.threads.contains_key(&id) {
-            return false;
-        }
         self.threads.insert(id, Thread::new(id, team));
         true
     }
 
     /// The thread with `id`.
     #[must_use]
-    pub fn thread(&self, id: i32) -> Option<&Thread> {
+    pub fn thread(&self, id: ThreadId) -> Option<&Thread> {
         self.threads.get(&id)
     }
 
     /// The thread with `id`, to change it.
-    pub fn thread_mut(&mut self, id: i32) -> Option<&mut Thread> {
+    pub fn thread_mut(&mut self, id: ThreadId) -> Option<&mut Thread> {
         self.threads.get_mut(&id)
     }
 
     /// Removes thread `id`. Returns how many threads its team has left, or
     /// `None` if the thread was not registered.
-    pub fn remove_thread(&mut self, id: i32) -> Option<usize> {
+    pub fn remove_thread(&mut self, id: ThreadId) -> Option<usize> {
         let thread = self.threads.remove(&id)?;
         let team = self.teams.get_mut(&thread.team)?;
         team.threads.remove(&id);

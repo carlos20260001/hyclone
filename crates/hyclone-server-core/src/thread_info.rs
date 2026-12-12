@@ -72,8 +72,8 @@ impl ThreadInfo {
         name[..length].copy_from_slice(&bytes[..length]);
 
         let mut info = Self {
-            thread: thread.id(),
-            team: thread.team(),
+            thread: thread.id().0,
+            team: thread.team().0,
             name,
             state: haiku_abi::haiku_thread_state_B_THREAD_RUNNING,
             priority: thread.priority,
@@ -134,7 +134,8 @@ mod tests {
         let stat = "123 (my (odd) cmd) S 1 123 123 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 1 0 \
                     1000 2000000 300 18446744073709551615 1 1 140720000000000 140720000000100 0 \
                     0 0 0 0 0 0 17 3 0 7";
-        let mut thread = hyclone_kernel::Thread::new(-1, -1);
+        let mut thread =
+            hyclone_kernel::Thread::new(hyclone_kernel::ThreadId(-1), hyclone_kernel::TeamId(-1));
         thread.name = "worker".into();
         thread.priority = 10;
         let mut info = ThreadInfo::of(&thread);

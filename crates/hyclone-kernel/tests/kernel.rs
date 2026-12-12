@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hyclone_kernel::{IdTable, Message, Port, Semaphore, Status, Timeout, Workers};
+use hyclone_kernel::{
+    IdTable, Message, Port, Semaphore, Status, TeamId, ThreadId, Timeout, Workers,
+};
 
 const SHORT: Duration = Duration::from_millis(50);
 
@@ -300,20 +302,23 @@ fn teams_and_threads() {
         euid: 0,
         egid: 0,
     };
-    assert!(!teams.add_thread(10, 11), "no thread without its team");
-    assert!(teams.add_team(10, ids));
-    assert!(!teams.add_team(10, ids));
-    assert!(teams.add_thread(10, 10));
-    assert!(teams.add_thread(10, 11));
-    assert_eq!(teams.thread(11).unwrap().team(), 10);
+    assert!(
+        !teams.add_thread(TeamId(10), ThreadId(11)),
+        "no thread without its team"
+    );
+    assert!(teams.add_team(TeamId(10), ids));
+    assert!(!teams.add_team(TeamId(10), ids));
+    assert!(teams.add_thread(TeamId(10), ThreadId(10)));
+    assert!(teams.add_thread(TeamId(10), ThreadId(11)));
+    assert_eq!(teams.thread(ThreadId(11)).unwrap().team(), TeamId(10));
     assert_eq!(
-        teams.thread(11).unwrap().priority,
+        teams.thread(ThreadId(11)).unwrap().priority,
         haiku_abi::B_NORMAL_PRIORITY
     );
-    assert_eq!(teams.remove_thread(11), Some(1));
-    assert_eq!(teams.remove_thread(11), None);
-    assert_eq!(teams.remove_thread(10), Some(0));
-    assert!(teams.remove_team(10).is_some());
+    assert_eq!(teams.remove_thread(ThreadId(11)), Some(1));
+    assert_eq!(teams.remove_thread(ThreadId(11)), None);
+    assert_eq!(teams.remove_thread(ThreadId(10)), Some(0));
+    assert!(teams.remove_team(TeamId(10)).is_some());
     assert_eq!(teams.team_count(), 0);
 }
 
@@ -357,4 +362,20 @@ fn a_waiter_does_not_hold_the_lock_while_it_waits_for_a_slot() {
     waiter.join().unwrap();
     releaser.join().unwrap();
     assert_eq!(sem.count(), 0);
+}
+
+#[test]
+fn a_refused_thread_is_not_filed_under_a_second_team() {
+    use hyclone_kernel::{GuestIds, Teams};
+    let mut teams = Teams::new();
+    let ids = GuestIds::default();
+    assert!(teams.add_team(TeamId(10), ids));
+    assert!(teams.add_team(TeamId(20), ids));
+    assert!(teams.add_thread(TeamId(10), ThreadId(11)));
+    // The same thread again, under another team: refused, and team 20 must
+    // not list it (removing team 20 would then remove team 10's thread).
+    assert!(!teams.add_thread(TeamId(20), ThreadId(11)));
+    assert!(teams.team(TeamId(20)).unwrap().threads.is_empty());
+    assert!(teams.remove_team(TeamId(20)).is_some());
+    assert_eq!(teams.thread(ThreadId(11)).unwrap().team(), TeamId(10));
 }
