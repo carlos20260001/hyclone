@@ -7,3 +7,6 @@
 #include "haiku_port.h"
 #include "haiku_sem.h"
 #include "haiku_thread.h"
+#include "haiku_image.h"
+#include "haiku_team.h"
+#include "user_thread_defs.h"
