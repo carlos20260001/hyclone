@@ -17,6 +17,9 @@ hyclone-server-core.workspace = true
 [dev-dependencies]
 # To hand the server a listener as fd 3 in the socket-activation test.
 libc.workspace = true
+# The differential test speaks the protocol to both servers.
+haiku-abi.workspace = true
+hyclone-proto.workspace = true
 
 [lints]
 workspace = true

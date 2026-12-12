@@ -55,6 +55,8 @@ dependencies = [
 name = "hyclone-server"
 version = "0.1.0"
 dependencies = [
+ "haiku-abi",
+ "hyclone-proto",
  "hyclone-server-core",
  "libc",
 ]

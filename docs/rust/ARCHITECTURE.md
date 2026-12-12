@@ -934,6 +934,10 @@ system the guests come from:
 - Deleting one of two ports with the same name leaves the other findable;
   the C++ name map drops the name.
 - Every id taken (2³¹ live objects) fails the create instead of looping.
+- A negative relative timeout on `acquire_sem_etc` fails at once with
+  `B_TIMED_OUT`, as it does on ports. The C++ server never answers that
+  call (observed with the differential harness: no reply in 5 s, and the
+  calling thread stays blocked).
 
 **Kept for parity:** any team may delete any port or give it away
 (`set_port_owner` has no permission check); only the owner may delete a
@@ -941,7 +945,14 @@ semaphore; message sender ids are 0; flags the C++ server refuses
 (`B_CAN_INTERRUPT` on `acquire_sem_etc`, `B_RELEASE_ALL` on
 `release_sem_etc`) are refused; ports ignore `B_ABSOLUTE_TIMEOUT`.
 
-**Not done yet:** the differential harness (the same request sequence
-against both servers), which R2a's spec requires before it is complete;
-the security and deadlock phases in docs/rust/HARDENING.md.
+**Differential harness** (`crates/hyclone-server/tests/differential.rs`):
+one request sequence of 79 steps, every call with its error cases plus
+wake-ups across connections, runs against the Rust server and, when
+`HYCLONE_CXX_SERVER` names a built C++ server, against it too. Objects are
+named by creation in the transcript, since the two servers number them
+differently. On 2026-12-12, 72 steps gave the same result and the other 7
+are exactly the differences listed above.
+
+**Not done yet:** the security and deadlock phases in
+docs/rust/HARDENING.md.
 
