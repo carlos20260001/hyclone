@@ -5,9 +5,11 @@
 //!
 //! Ported so far: the runtime directory and socket (with the fork's phase 1
 //! checks), peer authentication, `connect`, `disconnect`, `request_ack`'s
-//! claim check, `get_server_pid`, `fork`, and `get_thread_info`. Every other
-//! call returns `ENOSYS`.
+//! claim check, `get_server_pid`, `fork`, `get_thread_info`, the port and
+//! semaphore calls (R2a, `ipc`) and the area calls (R2b, `area`). Every
+//! other call returns `ENOSYS`.
 
+mod area;
 mod dispatch;
 mod ipc;
 mod runtime;

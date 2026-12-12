@@ -6,7 +6,11 @@
 use std::{
     collections::HashMap,
     io::{ErrorKind, Read, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    path::Path,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -19,6 +23,7 @@ use hyclone_kernel::{Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 
 use crate::{
+    area::{AreaTable, SharedMemory},
     dispatch,
     ipc::Objects,
     sys::{self, AcceptFailure},
@@ -71,6 +76,11 @@ pub struct Server {
     /// dead processes) runs under the `teams` lock from start to end, with
     /// `registry`, `connections` and `objects` taken inside it.
     pub(crate) objects: Mutex<Objects>,
+    /// Areas and the files backing shared ones (see `area`). Lock order:
+    /// `teams` before `areas`; never held together with `objects`.
+    pub(crate) areas: Mutex<AreaTable>,
+    /// The shared-memory directory, if the server has one (tests may not).
+    pub(crate) shm: Option<Arc<SharedMemory>>,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     next_connection: AtomicU64,
@@ -87,6 +97,8 @@ impl Server {
             teams: Mutex::new(Teams::new()),
             connections: Mutex::new(HashMap::new()),
             objects: Mutex::new(Objects::default()),
+            areas: Mutex::new(AreaTable::new()),
+            shm: None,
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             next_connection: AtomicU64::new(1),
@@ -100,6 +112,16 @@ impl Server {
     #[must_use]
     pub fn with_max_connections(mut self, limit: usize) -> Self {
         self.max_connections = limit;
+        self
+    }
+
+    /// The same server, creating shared areas' files in `dir`, which
+    /// guests open at `path` (`RuntimeDir::prepare_shm` and
+    /// `<runtime dir>/shm`). Without it, sharing an area fails with
+    /// `B_NO_MEMORY`.
+    #[must_use]
+    pub fn with_shared_memory(mut self, dir: OwnedFd, path: &Path) -> Self {
+        self.shm = Some(Arc::new(SharedMemory::new(dir, path)));
         self
     }
 

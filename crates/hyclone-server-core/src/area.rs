@@ -1,0 +1,682 @@
+//! Areas and shared memory (R2b, docs/goals/specs/R2b-areas.md): the
+//! servercalls of the C++ server's `area.cpp`, over the records of
+//! `hyclone_kernel::Areas`, and the shared files of `server_memory.cpp`.
+//!
+//! A guest maps its memory itself and registers the range; the server only
+//! keeps the records. An area other teams may clone is *shared*: the server
+//! creates a file named after the area in `<runtime dir>/shm/`
+//! (`O_CREAT|O_EXCL|O_NOFOLLOW`, never truncating anything there) and
+//! writes its path into the guest, which maps it over its memory; a clone
+//! asks for the path (`get_shared_area_path`) and maps the same file. A
+//! guest that maps one of its own files shares the area with the
+//! descriptor instead: the server takes a copy of it through the process's
+//! pidfd (`pidfd_getfd`) and holds it, as the C++ server holds the one it
+//! reopens through `/proc/<pid>/fd`. No descriptor is ever passed to a
+//! client.
+//!
+//! # Locks
+//!
+//! `Server::areas` is the third registry. The order is **teams → areas**;
+//! the areas lock is a leaf: it is never held together with the objects
+//! lock (ports and semaphores), nor across guest memory I/O, a file being
+//! created, copied or removed, or a wait. Calls that create an area hold
+//! the teams lock around its registration, so a team being removed cannot
+//! miss it ([`Server::remove_team_locked`] takes a team's areas under the
+//! teams lock). No area call blocks on another call, so no call gives its
+//! worker slot back.
+//!
+//! # Ownership
+//!
+//! Each area records its team. When the team goes, its areas go, and each
+//! backing file whose last area that was is removed (a name) or closed (a
+//! held descriptor) once the locks are released ([`Released`]).
+//!
+//! # Where this differs from the C++ server
+//!
+//! Each is deliberate and listed in ARCHITECTURE.md §19, besides those of
+//! `hyclone_kernel::Areas`:
+//!
+//! - `share_area` only shares the caller's own areas. The C++ server
+//!   shares any team's, so a team could point another team's area at a
+//!   fresh, empty file, which its clones would then map.
+//! - `get_shared_area_path` gives another team's area only if it is
+//!   cloneable (`B_CLONEABLE_AREA`), else `B_NOT_ALLOWED`, as the system's
+//!   `clone_area` refuses it. (The guest library makes that check itself
+//!   after asking, and returns `B_BAD_VALUE`.)
+//! - A guest's descriptor is copied with `pidfd_getfd`, not reopened
+//!   through `/proc/<pid>/fd`: no `open` of a device or FIFO in the server,
+//!   and no window for a reused PID. Whether it could be reopened writable,
+//!   which decides as in the C++ server, is asked with `faccessat`.
+//! - A forked child's copy of a shared file is made without filling its
+//!   holes, so a large sparse area costs no memory to copy, and is created
+//!   with `O_EXCL` (the C++ server truncates whatever has that name).
+//! - `transfer_area` checks its arguments as the C++ server does, then
+//!   answers `B_NOT_SUPPORTED`: it needs a request to the target thread,
+//!   which arrives with server-to-client requests (R2d).
+
+use std::{
+    fs::File,
+    mem::offset_of,
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{FileExt, MetadataExt},
+        },
+    },
+    path::Path,
+    sync::{Arc, MutexGuard, PoisonError},
+};
+
+use haiku_abi::{
+    B_32_BIT_FULL_LOCK, B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_FULL_LOCK, B_LAZY_LOCK,
+    B_NAME_TOO_LONG, B_NO_LOCK, B_NO_MEMORY, B_NOT_SUPPORTED,
+};
+use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
+use hyclone_kernel::{
+    AREA_NAME_LENGTH, AreaInfo, Areas, Backing, FileKey, ForkCopy, Status, TeamId, ThreadId,
+};
+use hyclone_proto::ServercallId;
+
+use crate::{
+    ipc::{caller, int, size, uint, write},
+    server::Server,
+    sys::{self, OpenAt, Unlink},
+};
+
+/// `B_NO_MEMORY`.
+const NO_MEMORY: Status = Status::from_code(B_NO_MEMORY);
+/// `B_ENTRY_NOT_FOUND`.
+const ENTRY_NOT_FOUND: Status = Status::from_code(B_ENTRY_NOT_FOUND);
+
+/// The registry of areas, with the descriptors held for guests' files.
+pub(crate) type AreaTable = Areas<OwnedFd>;
+
+/// The shared-memory directory: open, and its path as guests open it.
+#[derive(Debug)]
+pub(crate) struct SharedMemory {
+    dir: OwnedFd,
+    path: Vec<u8>,
+}
+
+impl SharedMemory {
+    /// The directory `dir`, which guests reach at `path`.
+    pub(crate) fn new(dir: OwnedFd, path: &Path) -> Self {
+        Self {
+            dir,
+            path: path.as_os_str().as_bytes().to_vec(),
+        }
+    }
+
+    /// The path of the file `name` in it.
+    fn path_of(&self, name: &[u8]) -> Vec<u8> {
+        let mut path = self.path.clone();
+        path.push(b'/');
+        path.extend_from_slice(name);
+        path
+    }
+
+    fn remove(&self, name: &[u8]) {
+        let _ = sys::unlink_at(self.dir.as_fd(), name, Unlink::File);
+    }
+}
+
+/// Backing files no area uses any more. Dropping it removes each name from
+/// the shared-memory directory and closes each held descriptor; callers
+/// drop it after releasing their locks (removing a large file frees its
+/// pages, which takes time).
+#[derive(Debug)]
+pub(crate) struct Released {
+    shm: Option<Arc<SharedMemory>>,
+    files: hyclone_kernel::Released<OwnedFd>,
+}
+
+impl Released {
+    /// Removes and closes the files now (dropping does it too).
+    pub(crate) fn release(&mut self) {
+        for file in self.files.drain(..) {
+            match (file, &self.shm) {
+                (Backing::Name(name), Some(shm)) => shm.remove(&name),
+                // A descriptor closes as it drops.
+                (Backing::Name(_) | Backing::Handle(_), _) => {}
+            }
+        }
+    }
+}
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl Server {
+    pub(crate) fn areas(&self) -> MutexGuard<'_, AreaTable> {
+        self.areas.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the kernel records handed back, to be removed or closed when
+    /// dropped.
+    pub(crate) fn released(&self, files: hyclone_kernel::Released<OwnedFd>) -> Released {
+        Released {
+            shm: self.shm.clone(),
+            files,
+        }
+    }
+}
+
+/// `haiku_area_info` as read from and written into a guest, its padding
+/// made fields.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AreaInfoAbi {
+    area: i32,
+    name: [u8; AREA_NAME_LENGTH],
+    padding0: u32,
+    size: usize,
+    lock: u32,
+    protection: u32,
+    team: i32,
+    ram_size: u32,
+    copy_count: u32,
+    in_count: u32,
+    out_count: u32,
+    padding1: u32,
+    address: usize,
+}
+
+const _: () = {
+    use haiku_abi::haiku_area_info as C;
+    assert!(size_of::<AreaInfoAbi>() == size_of::<C>());
+    assert!(offset_of!(AreaInfoAbi, area) == offset_of!(C, area));
+    assert!(offset_of!(AreaInfoAbi, name) == offset_of!(C, name));
+    assert!(offset_of!(AreaInfoAbi, size) == offset_of!(C, size));
+    assert!(offset_of!(AreaInfoAbi, lock) == offset_of!(C, lock));
+    assert!(offset_of!(AreaInfoAbi, protection) == offset_of!(C, protection));
+    assert!(offset_of!(AreaInfoAbi, team) == offset_of!(C, team));
+    assert!(offset_of!(AreaInfoAbi, ram_size) == offset_of!(C, ram_size));
+    assert!(offset_of!(AreaInfoAbi, copy_count) == offset_of!(C, copy_count));
+    assert!(offset_of!(AreaInfoAbi, in_count) == offset_of!(C, in_count));
+    assert!(offset_of!(AreaInfoAbi, out_count) == offset_of!(C, out_count));
+    assert!(offset_of!(AreaInfoAbi, address) == offset_of!(C, address));
+};
+
+// SAFETY: integers and a byte array, with the two padding gaps of the C
+// layout made explicit fields (the asserts above pin it): no padding, every
+// bit pattern valid.
+unsafe impl Plain for AreaInfoAbi {}
+
+impl AreaInfoAbi {
+    fn new(id: i32, info: &AreaInfo) -> Self {
+        Self {
+            area: id,
+            name: info.name,
+            padding0: 0,
+            size: info.size,
+            lock: info.lock,
+            protection: info.protection,
+            team: info.team,
+            ram_size: info.ram_size,
+            copy_count: info.copy_count,
+            in_count: info.in_count,
+            out_count: info.out_count,
+            padding1: 0,
+            address: info.address,
+        }
+    }
+
+    fn info(&self) -> AreaInfo {
+        AreaInfo {
+            name: self.name,
+            size: self.size,
+            lock: self.lock,
+            protection: self.protection,
+            team: self.team,
+            ram_size: self.ram_size,
+            copy_count: self.copy_count,
+            in_count: self.in_count,
+            out_count: self.out_count,
+            address: self.address,
+        }
+    }
+}
+
+/// Runs one area call, or `None` if `call` is not one.
+pub(crate) fn dispatch(
+    server: &Server,
+    pid: i32,
+    call: ServercallId,
+    args: [i64; 6],
+) -> Option<Result<i64, Status>> {
+    let [a1, a2, a3, a4, a5, _] = args;
+    let done = |r: Result<(), Status>| r.map(|()| 0);
+    Some(match call {
+        ServercallId::RegisterArea => register_area(server, pid, a1, uint(a2)),
+        ServercallId::ShareArea => done(share_area(
+            server,
+            pid,
+            int(a1),
+            a2,
+            size(a3),
+            (a4, size(a5)),
+        )),
+        ServercallId::GetSharedAreaPath => {
+            done(get_shared_area_path(server, pid, int(a1), (a2, size(a3))))
+        }
+        ServercallId::TransferArea => {
+            done(transfer_area(server, pid, (int(a1), int(a4)), a2, int(a5)))
+        }
+        ServercallId::GetAreaInfo => done(get_area_info(server, pid, int(a1), a2)),
+        ServercallId::GetNextAreaInfo => {
+            done(get_next_area_info(server, pid, int(a1), a2, (a3, a4)))
+        }
+        ServercallId::UnregisterArea => done(unregister_area(server, pid, int(a1))),
+        ServercallId::SetAreaProtection => {
+            done(server.areas().set_protection(pid, int(a1), uint(a2)))
+        }
+        ServercallId::ResizeArea => done(server.areas().resize(pid, int(a1), size(a2))),
+        ServercallId::AreaFor => Ok(i64::from(server.areas().area_for(pid, size(a1)))),
+        ServercallId::UnmapMemory => done(unmap_memory(server, pid, size(a1), size(a2))),
+        ServercallId::SetMemoryProtection => done(server.areas().protect_range(
+            pid,
+            size(a1),
+            size(a2),
+            uint(a3),
+        )),
+        ServercallId::SetMemoryLock => {
+            done(set_memory_lock(server, pid, size(a1), size(a2), int(a3)))
+        }
+        _ => return None,
+    })
+}
+
+/// `register_area`: records the range the guest describes at `address`,
+/// with `mapping`, for the caller's team.
+fn register_area(server: &Server, pid: i32, address: i64, mapping: u32) -> Result<i64, Status> {
+    let raw: AreaInfoAbi = caller(server, pid)?
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    // Under the teams lock (teams → areas), so a team being removed either
+    // is gone already or takes this area with it.
+    let teams = server.teams();
+    if teams.team(TeamId(pid)).is_none() {
+        return Err(Status::BAD_VALUE);
+    }
+    let id = server.areas().register(pid, raw.info(), mapping)?;
+    drop(teams);
+    Ok(i64::from(id))
+}
+
+fn unregister_area(server: &Server, pid: i32, id: i32) -> Result<(), Status> {
+    let files = server.areas().unregister(pid, id)?;
+    drop(server.released(files));
+    Ok(())
+}
+
+fn unmap_memory(server: &Server, pid: i32, address: usize, length: usize) -> Result<(), Status> {
+    let files = server.areas().unmap_range(pid, address, length)?;
+    drop(server.released(files));
+    Ok(())
+}
+
+fn set_memory_lock(
+    server: &Server,
+    pid: i32,
+    address: usize,
+    length: usize,
+    lock: i32,
+) -> Result<(), Status> {
+    if ![B_NO_LOCK, B_LAZY_LOCK, B_FULL_LOCK, B_32_BIT_FULL_LOCK].contains(&lock) {
+        return Err(Status::BAD_VALUE);
+    }
+    server
+        .areas()
+        .lock_range(pid, address, length, lock.cast_unsigned());
+    Ok(())
+}
+
+/// A file's identity.
+fn identity(file: &File) -> std::io::Result<FileKey> {
+    let metadata = file.metadata()?;
+    Ok(FileKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    })
+}
+
+/// `share_area`: backs the caller's area `id` with a new file the server
+/// creates (`handle` -1, the path written to `path`), or with the caller's
+/// descriptor `handle` (one NUL written to `path`).
+fn share_area(
+    server: &Server,
+    pid: i32,
+    id: i32,
+    handle: i64,
+    offset: usize,
+    path: (i64, usize),
+) -> Result<(), Status> {
+    if handle == -1 {
+        share_new_file(server, pid, id, offset, path)
+    } else {
+        share_descriptor(server, pid, id, int(handle), offset, path)
+    }
+}
+
+fn share_new_file(
+    server: &Server,
+    pid: i32,
+    id: i32,
+    offset: usize,
+    (address, capacity): (i64, usize),
+) -> Result<(), Status> {
+    let shm = server.shm.as_ref().ok_or(NO_MEMORY)?;
+    let area_size = server
+        .areas()
+        .get_own(pid, id)
+        .ok_or(Status::BAD_VALUE)?
+        .info
+        .size;
+    let name = id.to_string().into_bytes();
+    // No lock is held from here until the area is looked up again.
+    let file = File::from(
+        sys::open_file_at(shm.dir.as_fd(), &name, OpenAt::CreateNew).map_err(|_| NO_MEMORY)?,
+    );
+    let created = || -> Result<FileKey, Status> {
+        file.set_len(u64::try_from(area_size).map_err(|_| NO_MEMORY)?)
+            .map_err(|_| NO_MEMORY)?;
+        let key = identity(&file).map_err(|_| NO_MEMORY)?;
+        let mut full = shm.path_of(&name);
+        if full.len() > capacity {
+            return Err(Status::from_code(B_NAME_TOO_LONG));
+        }
+        // With room, a NUL ends it, so the guest can tell it from what was
+        // in its buffer before (as the C++ server writes it).
+        full.push(0);
+        full.truncate(capacity);
+        caller(server, pid)?
+            .write_bytes(size(address), &full)
+            .map_err(|_| Status::BAD_ADDRESS)?;
+        Ok(key)
+    };
+    let key = match created() {
+        Ok(key) => key,
+        Err(status) => {
+            shm.remove(&name);
+            return Err(status);
+        }
+    };
+    drop(file);
+    let shared = server
+        .areas()
+        .share(pid, id, key, Backing::Name(name), true, offset);
+    match shared {
+        Ok(files) => {
+            drop(server.released(files));
+            Ok(())
+        }
+        // The area went meanwhile: the file is removed again.
+        Err((status, backing)) => {
+            drop(server.released(vec![backing]));
+            Err(status)
+        }
+    }
+}
+
+fn share_descriptor(
+    server: &Server,
+    pid: i32,
+    id: i32,
+    handle: i32,
+    offset: usize,
+    (address, capacity): (i64, usize),
+) -> Result<(), Status> {
+    let writable_area = server
+        .areas()
+        .get_own(pid, id)
+        .ok_or(Status::BAD_VALUE)?
+        .info
+        .is_writable();
+    let process = caller(server, pid).map_err(|_| ENTRY_NOT_FOUND)?;
+    let fd = process.duplicate_fd(handle).map_err(|_| ENTRY_NOT_FOUND)?;
+    // As the C++ server: writable if it could be reopened so; a writable
+    // area needs that, any other at least reading.
+    let writable = if sys::may_open(fd.as_fd(), true) {
+        true
+    } else if writable_area || !sys::may_open(fd.as_fd(), false) {
+        return Err(ENTRY_NOT_FOUND);
+    } else {
+        false
+    };
+    let file = File::from(fd);
+    let key = identity(&file).map_err(|_| ENTRY_NOT_FOUND)?;
+    let shared = server.areas().share(
+        pid,
+        id,
+        key,
+        Backing::Handle(OwnedFd::from(file)),
+        writable,
+        offset,
+    );
+    match shared {
+        Ok(files) => drop(server.released(files)),
+        // A descriptor: it just closes.
+        Err((status, backing)) => {
+            drop(backing);
+            return Err(status);
+        }
+    }
+    if capacity >= 1 {
+        write(&process, address, &0u8)?;
+    }
+    Ok(())
+}
+
+/// `get_shared_area_path`: the path of the file the server created for
+/// area `id`, NUL included.
+fn get_shared_area_path(
+    server: &Server,
+    pid: i32,
+    id: i32,
+    (address, capacity): (i64, usize),
+) -> Result<(), Status> {
+    let shm = server.shm.as_ref().ok_or(ENTRY_NOT_FOUND)?;
+    let mut path = {
+        let areas = server.areas();
+        let area = areas.get(id).ok_or(Status::BAD_VALUE)?;
+        let name = areas.shared_name(id)?;
+        if area.info.team != pid && !area.info.is_cloneable() {
+            return Err(Status::NOT_ALLOWED);
+        }
+        shm.path_of(name)
+    };
+    path.push(0);
+    if path.len() > capacity {
+        return Err(Status::from_code(B_BUFFER_OVERFLOW));
+    }
+    caller(server, pid)?
+        .write_bytes(size(address), &path)
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// `transfer_area`: checks its arguments as the C++ server does; the
+/// transfer itself needs a request to `target` (R2d).
+fn transfer_area(
+    server: &Server,
+    pid: i32,
+    (id, base): (i32, i32),
+    address: i64,
+    target: i32,
+) -> Result<(), Status> {
+    {
+        let areas = server.areas();
+        let area = areas.get_own(pid, id).ok_or(Status::BAD_VALUE)?;
+        areas.get_own(pid, base).ok_or(Status::BAD_VALUE)?;
+        if area.share.is_none() {
+            return Err(Status::BAD_VALUE);
+        }
+    }
+    let _: u64 = caller(server, pid)?
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    if server.teams().thread(ThreadId(target)).is_none() {
+        return Err(Status::BAD_VALUE);
+    }
+    Err(Status::from_code(B_NOT_SUPPORTED))
+}
+
+fn get_area_info(server: &Server, pid: i32, id: i32, address: i64) -> Result<(), Status> {
+    let info = {
+        let areas = server.areas();
+        let area = areas.get(id).ok_or(Status::BAD_VALUE)?;
+        AreaInfoAbi::new(id, &area.info)
+    };
+    write(&caller(server, pid)?, address, &info)
+}
+
+/// `get_next_area_info`: `team`'s (0: the caller's) area with the lowest
+/// address above the one in the cookie; the cookie gets its address, and
+/// `extended`, unless null, its mapping.
+fn get_next_area_info(
+    server: &Server,
+    pid: i32,
+    team: i32,
+    cookie: i64,
+    (address, extended): (i64, i64),
+) -> Result<(), Status> {
+    let team = if team == 0 { pid } else { team };
+    if server.teams().team(TeamId(team)).is_none() {
+        return Err(Status::BAD_VALUE);
+    }
+    let process: ProcessHandle = caller(server, pid)?;
+    // The cookie is a pointer-sized address.
+    let after: u64 = process
+        .read(RemotePtr::new(size(cookie)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let after = usize::try_from(after).unwrap_or(usize::MAX);
+    let (info, mapping) = {
+        let areas = server.areas();
+        let (id, area) = areas
+            .next_by_address(team, after)
+            .ok_or(Status::BAD_VALUE)?;
+        (AreaInfoAbi::new(id, &area.info), area.mapping)
+    };
+    write(&process, address, &info)?;
+    write(
+        &process,
+        cookie,
+        &u64::try_from(info.address).unwrap_or(u64::MAX),
+    )?;
+    if extended != 0 {
+        write(&process, extended, &mapping)?;
+    }
+    Ok(())
+}
+
+/// Gives a forked `child` copies of `parent`'s areas, under the teams lock
+/// (teams → areas), as `fork` registers the child. Returns the files to
+/// copy for it, which [`finish_fork`] does once the lock is released.
+pub(crate) fn fork_locked(server: &Server, parent: i32, child: i32) -> Vec<ForkCopy> {
+    server.areas().fork(parent, child)
+}
+
+/// Copies each file a forked child's area gets, with no lock held, and
+/// records it. A copy that fails leaves the area unshared, as in the C++
+/// server; one whose area went meanwhile is removed.
+pub(crate) fn finish_fork(server: &Server, child: i32, copies: Vec<ForkCopy>) {
+    let Some(shm) = server.shm.as_ref() else {
+        return;
+    };
+    for copy in copies {
+        let name = copy.area.to_string().into_bytes();
+        let Ok(key) = copy_file(shm, &copy.source, &name) else {
+            continue;
+        };
+        let attached = server
+            .areas()
+            .attach_copy(child, copy.area, key, name.clone(), copy.offset);
+        match attached {
+            Ok(files) => drop(server.released(files)),
+            Err(_) => shm.remove(&name),
+        }
+    }
+}
+
+/// Copies `source` to the new file `target` in the shared-memory
+/// directory, holes left as holes; removes `target` on failure.
+fn copy_file(shm: &SharedMemory, source: &[u8], target: &[u8]) -> std::io::Result<FileKey> {
+    let from = File::from(sys::open_file_at(shm.dir.as_fd(), source, OpenAt::Read)?);
+    let to = File::from(sys::open_file_at(
+        shm.dir.as_fd(),
+        target,
+        OpenAt::CreateNew,
+    )?);
+    let copied = copy_data(&from, &to).and_then(|()| identity(&to));
+    if copied.is_err() {
+        shm.remove(target);
+    }
+    copied
+}
+
+/// Copies the data of `from` into `to` at the same offsets, skipping holes,
+/// and gives `to` the same length.
+fn copy_data(from: &File, to: &File) -> std::io::Result<()> {
+    const CHUNK: usize = 64 * 1024;
+    let length = from.metadata()?.len();
+    let mut buffer = vec![0u8; CHUNK];
+    let mut position = 0;
+    while let Some((start, end)) = sys::next_data(from.as_fd(), position)? {
+        let mut at = start;
+        while at < end {
+            let want = usize::try_from(end - at).unwrap_or(CHUNK).min(CHUNK);
+            let chunk = buffer.get_mut(..want).unwrap_or_default();
+            let got = from.read_at(chunk, at)?;
+            let Some(data) = chunk.get(..got).filter(|data| !data.is_empty()) else {
+                break;
+            };
+            to.write_all_at(data, at)?;
+            at = at.saturating_add(u64::try_from(got).unwrap_or(u64::MAX));
+        }
+        if end <= position {
+            break;
+        }
+        position = end;
+    }
+    to.set_len(length)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::File,
+        io::{Seek, SeekFrom, Write},
+        os::fd::OwnedFd,
+    };
+
+    use super::copy_data;
+
+    #[test]
+    fn a_copy_keeps_data_and_holes() {
+        let dir = std::env::temp_dir().join(format!("hcarea-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut from = File::create(dir.join("from")).unwrap();
+        from.write_all(b"head").unwrap();
+        from.seek(SeekFrom::Start(8 << 20)).unwrap();
+        from.write_all(b"tail").unwrap();
+        from.set_len(16 << 20).unwrap();
+        let from = File::open(dir.join("from")).unwrap();
+        let to = File::create(dir.join("to")).unwrap();
+        copy_data(&from, &to).unwrap();
+        let copied = std::fs::read(dir.join("to")).unwrap();
+        assert_eq!(copied.len(), 16 << 20);
+        assert_eq!(&copied[..4], b"head");
+        assert_eq!(&copied[8 << 20..(8 << 20) + 4], b"tail");
+        // Holes stayed holes: far fewer blocks than the length.
+        let to: OwnedFd = to.into();
+        let blocks = {
+            use std::os::unix::fs::MetadataExt;
+            File::from(to).metadata().unwrap().blocks()
+        };
+        assert!(blocks < 1024, "{blocks} blocks");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

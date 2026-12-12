@@ -52,7 +52,7 @@ use hyclone_kernel::{
 };
 use hyclone_proto::ServercallId;
 
-use crate::{server::Server, sys};
+use crate::{area, server::Server, sys};
 
 /// The largest message a port takes, in bytes (the system's
 /// `PORT_MAX_MESSAGE_SIZE`).
@@ -139,11 +139,12 @@ impl Objects {
 }
 
 /// What a removed team owned, taken out of the registries. Dropping it
-/// deletes the objects, waking their waiters with a bad-id error; callers
+/// deletes the objects, waking their waiters with a bad-id error, and
+/// removes or closes the files no area uses any more; callers
 /// drop it after releasing their locks (dropping it under the teams lock
 /// is also safe: an object's lock nests inside it and is never held long).
 #[derive(Debug)]
-pub(crate) struct Orphans(Vec<Arc<Port>>, Vec<Arc<Semaphore>>);
+pub(crate) struct Orphans(Vec<Arc<Port>>, Vec<Arc<Semaphore>>, area::Released);
 
 impl Drop for Orphans {
     fn drop(&mut self) {
@@ -153,17 +154,20 @@ impl Drop for Orphans {
         for sem in self.1.drain(..) {
             sem.delete();
         }
+        self.2.release();
     }
 }
 
 impl Server {
     /// Removes team `pid` and takes out what it owns, with the teams lock
-    /// held by the caller (teams → objects), so no connect, disconnect or
-    /// fork can come between the team's removal and its objects'.
+    /// held by the caller (teams → objects, then teams → areas; the two
+    /// registries are never held together), so no connect, disconnect or
+    /// fork can come between the team's removal and its objects' and areas'.
     pub(crate) fn remove_team_locked(&self, teams: &mut Teams, pid: i32) -> Orphans {
         teams.remove_team(TeamId(pid));
         let (ports, semaphores) = self.objects().take_team(pid);
-        Orphans(ports, semaphores)
+        let files = self.areas().take_team(pid);
+        Orphans(ports, semaphores, self.released(files))
     }
 }
 
@@ -249,24 +253,24 @@ impl From<MessageInfo> for MessageInfoAbi {
 }
 
 /// An `int` argument, as C++ receives it from the word: its low 32 bits.
-fn int(arg: i64) -> i32 {
+pub(crate) fn int(arg: i64) -> i32 {
     let [a, b, c, d, ..] = arg.to_le_bytes();
     i32::from_le_bytes([a, b, c, d])
 }
 
 /// An `unsigned int` argument: its low 32 bits.
-fn uint(arg: i64) -> u32 {
+pub(crate) fn uint(arg: i64) -> u32 {
     let [a, b, c, d, ..] = arg.to_le_bytes();
     u32::from_le_bytes([a, b, c, d])
 }
 
 /// A `size_t` or pointer argument: the word's bits, unsigned.
-fn size(arg: i64) -> usize {
+pub(crate) fn size(arg: i64) -> usize {
     usize::try_from(arg.cast_unsigned()).unwrap_or(usize::MAX)
 }
 
 /// The calling process, to read and write its memory.
-fn caller(server: &Server, pid: i32) -> Result<ProcessHandle, Status> {
+pub(crate) fn caller(server: &Server, pid: i32) -> Result<ProcessHandle, Status> {
     server.registry.handle(pid).map_err(|_| Status::BAD_VALUE)
 }
 
@@ -280,7 +284,11 @@ fn read_name(process: &ProcessHandle, address: i64, length: i64) -> Result<Vec<u
     Ok(name)
 }
 
-fn write<T: Plain>(process: &ProcessHandle, address: i64, value: &T) -> Result<(), Status> {
+pub(crate) fn write<T: Plain>(
+    process: &ProcessHandle,
+    address: i64,
+    value: &T,
+) -> Result<(), Status> {
     process
         .write(RemotePtr::new(size(address)), value)
         .map_err(|_| Status::BAD_ADDRESS)
