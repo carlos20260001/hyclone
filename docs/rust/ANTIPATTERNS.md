@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 23.**
+Goal: at least 100 passes. **Passes done: 24.**
 
 ## Open findings
 
@@ -528,6 +528,24 @@ guest chooses.
   SipHash hasher, and its keys are PIDs and TIDs from the kernel or
   connection numbers the server assigns, none chosen by a guest.
 
+### Pass 24 — 2026-12-12
+
+New categories: `Drop` doing fallible work; a seed corpus for the fuzzer.
+
+- **fixed** (new): fuzzing started from whatever corpus was at hand; the
+  hostile-input tests' packages, which encode every edge case found so
+  far, never reached it. `write_fuzz_seeds` (in `hpkg/tests/hostile.rs`)
+  writes them as seeds when `HPKG_FUZZ_SEEDS` names a directory (six
+  packages, from a valid one-entry package to the three-chunk uncompressed
+  one and the pass-2 crash input), and does nothing in an ordinary test
+  run; `fuzz/README.md` seeds the corpus with them, the real test package
+  and the past crash inputs before each run. Built from the tests, so the
+  seeds cannot go stale.
+- **fine**: the three `Drop` impls (worker slots, connection places) are
+  infallible counter and slot updates; `GivenUp` blocks for a slot by
+  design (pass 15), and with `panic = "abort"` no `Drop` runs while
+  unwinding.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -559,7 +577,6 @@ Try at least one of these each pass; move it to the log when done.
   is done.
 - Blocking without a timeout (socket reads, condition variables).
 - Logging: `eprintln!` instead of a structured log (operability parity).
-- `Drop` impls that do fallible work and swallow errors.
 - Panicking standard calls beyond `thread::spawn` and time arithmetic:
   `Vec` growth that can abort, `String::from_utf8` unwraps, integer
   division by a guest value.
@@ -569,9 +586,6 @@ Try at least one of these each pass; move it to the log when done.
   connection map): can a caller break what the container keeps?
 - `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
   `arithmetic_side_effects` on the `hpkg` and server code only).
-- A seed corpus in the repository for the fuzz target (the hostile-test
-  packages and the pass-2 crash input), so every run starts from known
-  edge cases.
 - An end-to-end test of socket activation (a listener passed as fd 3 with
   `LISTEN_PID`/`LISTEN_FDS`, as systemd does).
 - Tests that only exercise the smallest case (one chunk, one entry, one

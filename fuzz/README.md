@@ -11,9 +11,19 @@ source.
 |---|---|
 | `hpkg_package` | Arbitrary bytes to `hpkg::Package::from_reader`, then every attribute, raw value and TOC entry |
 
+Seed the corpus first, from the repository root: the real test package,
+the past crash inputs, and the hand-built packages of the hostile-input
+tests (written by their `write_fuzz_seeds` test, so they match the tests as
+they are now):
+
 ```sh
-cargo +nightly fuzz run hpkg_package corpus/ -- -max_total_time=600
+mkdir -p fuzz/corpus/hpkg_package
+cp crates/hpkg/tests/fixtures/*.hpkg crates/hpkg/tests/fixtures/fuzz/* fuzz/corpus/hpkg_package/
+HPKG_FUZZ_SEEDS=$PWD/fuzz/corpus/hpkg_package cargo test -p hpkg --test hostile write_fuzz_seeds
 ```
 
-A useful seed corpus is any set of real `.hpkg` files, for example
-`crates/hpkg/tests/fixtures/tipster-1.1.1-1-x86_64.hpkg`.
+Then, from a copy without `.cargo/` (see above):
+
+```sh
+cargo +nightly fuzz run hpkg_package corpus/hpkg_package -- -max_total_time=600
+```

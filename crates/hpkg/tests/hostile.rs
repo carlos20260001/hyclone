@@ -291,3 +291,40 @@ fn an_unknown_attribute_of_a_newer_minor_version_is_skipped() {
     // The unknown attribute's child (a file:type of 1) went with it.
     assert_eq!(list[0].kind, hpkg::EntryKind::File);
 }
+
+/// Writes this file's hand-built packages, valid and hostile, as fuzzing
+/// seeds into the directory `HPKG_FUZZ_SEEDS` names; without it, does
+/// nothing. `fuzz/README.md` runs it before fuzzing, so every run starts from
+/// the edge cases these tests know, as they are now.
+#[test]
+fn write_fuzz_seeds() {
+    let Some(dir) = std::env::var_os("HPKG_FUZZ_SEEDS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut huge_chunk_count = package(&directory_entry(b"bin"));
+    huge_chunk_count[20..24].copy_from_slice(&1u32.to_be_bytes());
+    huge_chunk_count[32..40].copy_from_slice(&u64::try_from(i32::MAX).unwrap().to_be_bytes());
+    let mut newer_minor = package(&entry_with_an_unknown_attribute());
+    newer_minor[16..18].copy_from_slice(&(hpkg::FORMAT_MINOR_VERSION + 1).to_be_bytes());
+
+    let seeds: [(&str, Vec<u8>); 6] = [
+        ("one-entry", package(&directory_entry(b"bin"))),
+        ("escaping-name", package(&directory_entry(b".."))),
+        (
+            "three-chunks",
+            package_with_gap(&directory_entry(b"bin"), 150_000),
+        ),
+        ("huge-chunk-count", huge_chunk_count),
+        (
+            "unknown-attribute",
+            package(&entry_with_an_unknown_attribute()),
+        ),
+        ("unknown-attribute-newer-minor", newer_minor),
+    ];
+    for (name, bytes) in seeds {
+        std::fs::write(dir.join(format!("hostile-{name}.hpkg")), bytes).unwrap();
+    }
+}
