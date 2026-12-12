@@ -89,10 +89,17 @@ pub const B_URGENT_PRIORITY: i32 = 110;
 pub const B_REAL_TIME_PRIORITY: i32 = 120;
 pub const B_SYSTEM_TIMEBASE: i32 = 0;
 pub const B_FIRST_REAL_TIME_PRIORITY: i32 = 100;
+pub const B_CURRENT_TEAM: i32 = 0;
+pub const B_SYSTEM_TEAM: i32 = 1;
 pub type int32 = core::ffi::c_int;
 pub type uint32 = core::ffi::c_uint;
+pub type int64 = i64;
 pub type uint64 = u64;
+pub type status_t = int32;
+pub type haiku_dev_t = int32;
+pub type haiku_ino_t = int64;
 pub type area_id = int32;
+pub type image_id = int32;
 pub type port_id = int32;
 pub type sem_id = int32;
 pub type team_id = int32;
@@ -100,6 +107,7 @@ pub type thread_id = int32;
 pub type haiku_mode_t = uint32;
 pub type haiku_gid_t = uint32;
 pub type haiku_uid_t = uint32;
+pub type haiku_sigset_t = uint64;
 pub type bigtime_t = uint64;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -867,4 +875,223 @@ const _: () = {
         [::core::mem::offset_of!(haiku_thread_info, stack_base) - 72usize];
     ["Offset of field: haiku_thread_info::stack_end"]
         [::core::mem::offset_of!(haiku_thread_info, stack_end) - 80usize];
+};
+pub const haiku_image_type_B_APP_IMAGE: haiku_image_type = 1;
+pub const haiku_image_type_B_LIBRARY_IMAGE: haiku_image_type = 2;
+pub const haiku_image_type_B_ADD_ON_IMAGE: haiku_image_type = 3;
+pub const haiku_image_type_B_SYSTEM_IMAGE: haiku_image_type = 4;
+pub type haiku_image_type = core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_image_info {
+    pub id: image_id,
+    pub type_: haiku_image_type,
+    pub sequence: int32,
+    pub init_order: int32,
+    pub init_routine: ::core::option::Option<unsafe extern "C" fn()>,
+    pub term_routine: ::core::option::Option<unsafe extern "C" fn()>,
+    pub device: haiku_dev_t,
+    pub node: haiku_ino_t,
+    pub name: [core::ffi::c_char; 1024usize],
+    pub text: *mut core::ffi::c_void,
+    pub data: *mut core::ffi::c_void,
+    pub text_size: int32,
+    pub data_size: int32,
+    pub api_version: int32,
+    pub abi: int32,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_image_info"][::core::mem::size_of::<haiku_image_info>() - 1104usize];
+    ["Alignment of haiku_image_info"][::core::mem::align_of::<haiku_image_info>() - 8usize];
+    ["Offset of field: haiku_image_info::id"]
+        [::core::mem::offset_of!(haiku_image_info, id) - 0usize];
+    ["Offset of field: haiku_image_info::type_"]
+        [::core::mem::offset_of!(haiku_image_info, type_) - 4usize];
+    ["Offset of field: haiku_image_info::sequence"]
+        [::core::mem::offset_of!(haiku_image_info, sequence) - 8usize];
+    ["Offset of field: haiku_image_info::init_order"]
+        [::core::mem::offset_of!(haiku_image_info, init_order) - 12usize];
+    ["Offset of field: haiku_image_info::init_routine"]
+        [::core::mem::offset_of!(haiku_image_info, init_routine) - 16usize];
+    ["Offset of field: haiku_image_info::term_routine"]
+        [::core::mem::offset_of!(haiku_image_info, term_routine) - 24usize];
+    ["Offset of field: haiku_image_info::device"]
+        [::core::mem::offset_of!(haiku_image_info, device) - 32usize];
+    ["Offset of field: haiku_image_info::node"]
+        [::core::mem::offset_of!(haiku_image_info, node) - 40usize];
+    ["Offset of field: haiku_image_info::name"]
+        [::core::mem::offset_of!(haiku_image_info, name) - 48usize];
+    ["Offset of field: haiku_image_info::text"]
+        [::core::mem::offset_of!(haiku_image_info, text) - 1072usize];
+    ["Offset of field: haiku_image_info::data"]
+        [::core::mem::offset_of!(haiku_image_info, data) - 1080usize];
+    ["Offset of field: haiku_image_info::text_size"]
+        [::core::mem::offset_of!(haiku_image_info, text_size) - 1088usize];
+    ["Offset of field: haiku_image_info::data_size"]
+        [::core::mem::offset_of!(haiku_image_info, data_size) - 1092usize];
+    ["Offset of field: haiku_image_info::api_version"]
+        [::core::mem::offset_of!(haiku_image_info, api_version) - 1096usize];
+    ["Offset of field: haiku_image_info::abi"]
+        [::core::mem::offset_of!(haiku_image_info, abi) - 1100usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_extended_image_info {
+    pub basic_info: haiku_image_info,
+    pub text_delta: isize,
+    pub symbol_table: *mut core::ffi::c_void,
+    pub symbol_hash: *mut core::ffi::c_void,
+    pub string_table: *mut core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_extended_image_info"]
+        [::core::mem::size_of::<haiku_extended_image_info>() - 1136usize];
+    ["Alignment of haiku_extended_image_info"]
+        [::core::mem::align_of::<haiku_extended_image_info>() - 8usize];
+    ["Offset of field: haiku_extended_image_info::basic_info"]
+        [::core::mem::offset_of!(haiku_extended_image_info, basic_info) - 0usize];
+    ["Offset of field: haiku_extended_image_info::text_delta"]
+        [::core::mem::offset_of!(haiku_extended_image_info, text_delta) - 1104usize];
+    ["Offset of field: haiku_extended_image_info::symbol_table"]
+        [::core::mem::offset_of!(haiku_extended_image_info, symbol_table) - 1112usize];
+    ["Offset of field: haiku_extended_image_info::symbol_hash"]
+        [::core::mem::offset_of!(haiku_extended_image_info, symbol_hash) - 1120usize];
+    ["Offset of field: haiku_extended_image_info::string_table"]
+        [::core::mem::offset_of!(haiku_extended_image_info, string_table) - 1128usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_team_info {
+    pub team: team_id,
+    pub thread_count: int32,
+    pub image_count: int32,
+    pub area_count: int32,
+    pub debugger_nub_thread: thread_id,
+    pub debugger_nub_port: port_id,
+    pub argc: int32,
+    pub args: [core::ffi::c_char; 64usize],
+    pub uid: haiku_uid_t,
+    pub gid: haiku_gid_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_team_info"][::core::mem::size_of::<haiku_team_info>() - 100usize];
+    ["Alignment of haiku_team_info"][::core::mem::align_of::<haiku_team_info>() - 4usize];
+    ["Offset of field: haiku_team_info::team"]
+        [::core::mem::offset_of!(haiku_team_info, team) - 0usize];
+    ["Offset of field: haiku_team_info::thread_count"]
+        [::core::mem::offset_of!(haiku_team_info, thread_count) - 4usize];
+    ["Offset of field: haiku_team_info::image_count"]
+        [::core::mem::offset_of!(haiku_team_info, image_count) - 8usize];
+    ["Offset of field: haiku_team_info::area_count"]
+        [::core::mem::offset_of!(haiku_team_info, area_count) - 12usize];
+    ["Offset of field: haiku_team_info::debugger_nub_thread"]
+        [::core::mem::offset_of!(haiku_team_info, debugger_nub_thread) - 16usize];
+    ["Offset of field: haiku_team_info::debugger_nub_port"]
+        [::core::mem::offset_of!(haiku_team_info, debugger_nub_port) - 20usize];
+    ["Offset of field: haiku_team_info::argc"]
+        [::core::mem::offset_of!(haiku_team_info, argc) - 24usize];
+    ["Offset of field: haiku_team_info::args"]
+        [::core::mem::offset_of!(haiku_team_info, args) - 28usize];
+    ["Offset of field: haiku_team_info::uid"]
+        [::core::mem::offset_of!(haiku_team_info, uid) - 92usize];
+    ["Offset of field: haiku_team_info::gid"]
+        [::core::mem::offset_of!(haiku_team_info, gid) - 96usize];
+};
+pub const B_TEAM_USAGE_SELF: _bindgen_ty_4 = 0;
+pub const B_TEAM_USAGE_CHILDREN: _bindgen_ty_4 = -1;
+pub type _bindgen_ty_4 = core::ffi::c_int;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_pthread_cleanup_handler {
+    pub previous: *mut haiku_pthread_cleanup_handler,
+    pub function: ::core::option::Option<unsafe extern "C" fn(argument: *mut core::ffi::c_void)>,
+    pub argument: *mut core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_pthread_cleanup_handler"]
+        [::core::mem::size_of::<haiku_pthread_cleanup_handler>() - 24usize];
+    ["Alignment of haiku_pthread_cleanup_handler"]
+        [::core::mem::align_of::<haiku_pthread_cleanup_handler>() - 8usize];
+    ["Offset of field: haiku_pthread_cleanup_handler::previous"]
+        [::core::mem::offset_of!(haiku_pthread_cleanup_handler, previous) - 0usize];
+    ["Offset of field: haiku_pthread_cleanup_handler::function"]
+        [::core::mem::offset_of!(haiku_pthread_cleanup_handler, function) - 8usize];
+    ["Offset of field: haiku_pthread_cleanup_handler::argument"]
+        [::core::mem::offset_of!(haiku_pthread_cleanup_handler, argument) - 16usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_pthread_key_data {
+    pub sequence: int32,
+    pub value: *mut core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_pthread_key_data"][::core::mem::size_of::<haiku_pthread_key_data>() - 16usize];
+    ["Alignment of haiku_pthread_key_data"]
+        [::core::mem::align_of::<haiku_pthread_key_data>() - 8usize];
+    ["Offset of field: haiku_pthread_key_data::sequence"]
+        [::core::mem::offset_of!(haiku_pthread_key_data, sequence) - 0usize];
+    ["Offset of field: haiku_pthread_key_data::value"]
+        [::core::mem::offset_of!(haiku_pthread_key_data, value) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_pthread_thread {
+    pub id: thread_id,
+    pub flags: int32,
+    pub entry: ::core::option::Option<
+        unsafe extern "C" fn(arg1: *mut core::ffi::c_void) -> *mut core::ffi::c_void,
+    >,
+    pub entry_argument: *mut core::ffi::c_void,
+    pub exit_value: *mut core::ffi::c_void,
+    pub specific: [haiku_pthread_key_data; 256usize],
+    pub cleanup_handlers: *mut haiku_pthread_cleanup_handler,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_pthread_thread"][::core::mem::size_of::<haiku_pthread_thread>() - 4136usize];
+    ["Alignment of haiku_pthread_thread"][::core::mem::align_of::<haiku_pthread_thread>() - 8usize];
+    ["Offset of field: haiku_pthread_thread::id"]
+        [::core::mem::offset_of!(haiku_pthread_thread, id) - 0usize];
+    ["Offset of field: haiku_pthread_thread::flags"]
+        [::core::mem::offset_of!(haiku_pthread_thread, flags) - 4usize];
+    ["Offset of field: haiku_pthread_thread::entry"]
+        [::core::mem::offset_of!(haiku_pthread_thread, entry) - 8usize];
+    ["Offset of field: haiku_pthread_thread::entry_argument"]
+        [::core::mem::offset_of!(haiku_pthread_thread, entry_argument) - 16usize];
+    ["Offset of field: haiku_pthread_thread::exit_value"]
+        [::core::mem::offset_of!(haiku_pthread_thread, exit_value) - 24usize];
+    ["Offset of field: haiku_pthread_thread::specific"]
+        [::core::mem::offset_of!(haiku_pthread_thread, specific) - 32usize];
+    ["Offset of field: haiku_pthread_thread::cleanup_handlers"]
+        [::core::mem::offset_of!(haiku_pthread_thread, cleanup_handlers) - 4128usize];
+};
+pub type haiku_pthread_t = *mut haiku_pthread_thread;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct user_thread {
+    pub pthread: haiku_pthread_t,
+    pub flags: uint32,
+    pub wait_status: status_t,
+    pub defer_signals: int32,
+    pub pending_signals: haiku_sigset_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of user_thread"][::core::mem::size_of::<user_thread>() - 32usize];
+    ["Alignment of user_thread"][::core::mem::align_of::<user_thread>() - 8usize];
+    ["Offset of field: user_thread::pthread"]
+        [::core::mem::offset_of!(user_thread, pthread) - 0usize];
+    ["Offset of field: user_thread::flags"][::core::mem::offset_of!(user_thread, flags) - 8usize];
+    ["Offset of field: user_thread::wait_status"]
+        [::core::mem::offset_of!(user_thread, wait_status) - 12usize];
+    ["Offset of field: user_thread::defer_signals"]
+        [::core::mem::offset_of!(user_thread, defer_signals) - 16usize];
+    ["Offset of field: user_thread::pending_signals"]
+        [::core::mem::offset_of!(user_thread, pending_signals) - 24usize];
 };

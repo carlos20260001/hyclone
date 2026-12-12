@@ -38,6 +38,46 @@ pub(crate) fn monotonic_micros() -> i64 {
         .saturating_add(now.tv_nsec / 1000)
 }
 
+/// Now on the real-time clock, in microseconds since the epoch: the base of
+/// a guest's absolute timeouts with `B_TIMEOUT_REAL_TIME_BASE`.
+pub(crate) fn realtime_micros() -> i64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable timespec. CLOCK_REALTIME always
+    // exists, so the call cannot fail; were it to, `now` stays zero.
+    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut now) };
+    now.tv_sec
+        .saturating_mul(1_000_000)
+        .saturating_add(now.tv_nsec / 1000)
+}
+
+/// A Linux scheduling policy [`set_scheduler`] can set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Policy {
+    /// `SCHED_OTHER` (priority 0).
+    Other,
+    /// `SCHED_RR` with a real-time priority.
+    RoundRobin(i32),
+}
+
+/// `sched_setscheduler(tid, policy)`: Linux checks the permission (same
+/// user; real-time only within `RLIMIT_RTPRIO`, the server has no
+/// `CAP_SYS_NICE`).
+pub(crate) fn set_scheduler(tid: i32, policy: Policy) -> io::Result<()> {
+    let (policy, priority) = match policy {
+        Policy::Other => (libc::SCHED_OTHER, 0),
+        Policy::RoundRobin(priority) => (libc::SCHED_RR, priority),
+    };
+    let param = libc::sched_param {
+        sched_priority: priority,
+    };
+    // SAFETY: `param` is a valid sched_param that outlives the call; a bad
+    // or foreign tid only makes the call fail.
+    check(unsafe { libc::sched_setscheduler(tid, policy, &raw const param) }).map(drop)
+}
+
 /// `openat(dir, name, flags)` for a directory, never following a final
 /// symlink when `nofollow` is set. `dir` `None` means the working directory.
 pub(crate) fn open_dir(

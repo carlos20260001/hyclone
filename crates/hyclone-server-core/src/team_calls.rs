@@ -1,0 +1,956 @@
+//! Teams and threads (R2c, docs/goals/specs/R2c-images-teams.md): the
+//! remaining team and thread servercalls of the C++ server's `process.cpp`,
+//! `thread.cpp` and `system.cpp`, the fork and exec hand-offs, and the one
+//! dispatch entry for R2c's calls (images included, see [`crate::image`]).
+//!
+//! # Identity
+//!
+//! The caller's team and thread are its connection's, which `connect` took
+//! from the kernel, never from a claim. `register_team_info` and
+//! `register_thread_info` must name the caller itself. A process the server
+//! touches (its memory, its scheduling) is a registered team, held through
+//! its pidfd by the registry.
+//!
+//! # Locks and waits
+//!
+//! Team and thread records (with each team's images and what it registered)
+//! are under the teams lock. Waits use each record's events
+//! ([`hyclone_kernel::ThreadEvents`], [`hyclone_kernel::TeamEvents`]), whose
+//! mutex is a leaf after the teams lock: a call clones the events' `Arc`
+//! out under the teams lock, drops it, and waits on the events alone with its
+//! worker slot given back. A team's or thread's removal marks its events
+//! gone, which ends every wait on them, so no waiter is left behind by a dead
+//! team. Order: **teams → objects → an object's state**, with a thread's or
+//! team's events at the object-state level.
+//!
+//! Guest memory is read and written with no lock held, except in
+//! `block_thread` and `unblock_thread`, which read and write the guest's
+//! `wait_status` word under the target thread's events lock (as the C++
+//! server and the system's kernel do), so an unblock cannot slip between a
+//! block's check and its wait.
+//!
+//! Blocking calls: `wait_for_resume`, `block_thread`, `send_data` (while the
+//! target's mailbox is full), `receive_data`, `wait_for_fork_unlock`,
+//! `wait_for_app_load`, and `connect` while its team is in `exec`.
+//!
+//! # Where this differs from the C++ server
+//!
+//! Each is deliberate and listed in ARCHITECTURE.md §20:
+//!
+//! - `send_data` refuses a buffer above [`MAX_DATA_SIZE`] (64 KiB, the
+//!   system's limit) with `B_NO_MEMORY` before reading it; the C++ server
+//!   allocates whatever the guest names.
+//! - `suspend_thread` on the caller really suspends it: the following
+//!   `wait_for_resume` waits for `resume_thread`, as the loader's debugger
+//!   support expects. The C++ server only sets the reported state, so the
+//!   wait returned at once.
+//! - The waits end with `B_BAD_THREAD_ID` / `B_BAD_TEAM_ID` when the thread
+//!   or team is removed; `block_thread` in the C++ server waited on.
+//! - `get_team_info` reports the server's own thread and image counts
+//!   (falling back on `/proc` when there are none); the C++ server reports
+//!   counts that `register_team_info` resets to 0 until the next thread or
+//!   image registers.
+//! - A `connect` that waits for its team's `exec` gives up after
+//!   [`EXEC_WAIT`] and clears the mark (the C++ server waits forever).
+//! - Not ported: `get_extended_team_info`, which needs the team's working
+//!   directory and its stat through the VFS (R2e), and the thread and team
+//!   notifications (`THREAD_NAME_CHANGED`, `TEAM_ADDED`, ...; R2f). The
+//!   first stays `ENOSYS`.
+
+use std::{mem::offset_of, sync::Arc, time::Duration};
+
+use haiku_abi::{
+    B_ABSOLUTE_TIMEOUT, B_CURRENT_TEAM, B_IDLE_PRIORITY, B_REAL_TIME_PRIORITY, B_RELATIVE_TIMEOUT,
+    B_SYSTEM_TEAM, B_TIMEOUT_REAL_TIME_BASE, B_URGENT_DISPLAY_PRIORITY,
+    haiku_thread_state_B_THREAD_SUSPENDED,
+};
+use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
+use hyclone_kernel::{
+    IdTable, MAX_NAME, Mail, Status, Team, TeamId, TeamInfo, Teams, ThreadEvents, ThreadId, Timeout,
+};
+use hyclone_proto::ServercallId;
+
+use crate::{
+    dispatch::guest_id,
+    image,
+    ipc::{Orphans, caller, int, size, uint, write},
+    server::{Connection, Server},
+    sys::{self, Policy},
+    thread_info::ThreadInfo,
+};
+
+/// The largest `send_data` buffer, in bytes (the system's
+/// `THREAD_MAX_MESSAGE_SIZE`).
+pub const MAX_DATA_SIZE: usize = 64 * 1024;
+
+/// How long a `connect` waits for its team's old image to end after
+/// `exec`, before it goes on without it.
+pub const EXEC_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether `call` is one of R2c's, which [`dispatch`] runs.
+pub(crate) fn handles(call: ServercallId) -> bool {
+    use ServercallId as C;
+    matches!(
+        call,
+        C::RegisterImage
+            | C::GetImageInfo
+            | C::GetNextImageInfo
+            | C::UnregisterImage
+            | C::ImageRelocated
+            | C::NotifyLoadingApp
+            | C::WaitForAppLoad
+            | C::Exec
+            | C::WaitForForkUnlock
+            | C::RegisterTeamInfo
+            | C::GetTeamInfo
+            | C::GetNextTeamInfo
+            | C::RegisterThreadInfo
+            | C::GetNextThreadInfo
+            | C::RenameThread
+            | C::SetThreadPriority
+            | C::SuspendThread
+            | C::ResumeThread
+            | C::WaitForResume
+            | C::RegisterUserThread
+            | C::BlockThread
+            | C::UnblockThread
+            | C::SendData
+            | C::ReceiveData
+    )
+}
+
+/// Runs one of R2c's calls on `connection` and returns the reply word.
+pub(crate) fn dispatch(
+    server: &Server,
+    connection: u64,
+    call: ServercallId,
+    args: [i64; 6],
+) -> i64 {
+    use ServercallId as C;
+    let Some(Connection { pid, tid, .. }) = server.connections().get(&connection).copied() else {
+        return i64::from(haiku_abi::B_BAD_VALUE);
+    };
+    let [a1, a2, a3, a4, ..] = args;
+    let done = |r: Result<(), Status>| r.map(|()| 0);
+    let result = match call {
+        C::RegisterImage => image::register_image(server, pid, a1, size(a2)),
+        C::GetImageInfo => done(image::get_image_info(server, pid, int(a1), a2, size(a3))),
+        C::GetNextImageInfo => done(image::get_next_image_info(
+            server,
+            pid,
+            (int(a1), a2, a3, size(a4)),
+        )),
+        C::UnregisterImage => done(image::unregister_image(server, pid, int(a1))),
+        C::ImageRelocated => done(image::image_relocated(server, pid, int(a1))),
+        C::NotifyLoadingApp => {
+            image::notify_loading_app(server, pid, a1);
+            Ok(0)
+        }
+        C::WaitForAppLoad => image::wait_for_app_load(server, int(a1)),
+        C::Exec => done(exec(server, pid, a1 != 0)),
+        C::WaitForForkUnlock => done(wait_for_fork_unlock(server, pid)),
+        C::RegisterTeamInfo => done(register_team_info(server, pid, a1)),
+        C::GetTeamInfo => done(get_team_info(server, pid, int(a1), a2)),
+        C::GetNextTeamInfo => done(get_next_team_info(server, pid, a1, a2)),
+        C::RegisterThreadInfo => done(register_thread_info(server, (pid, tid), a1)),
+        C::GetNextThreadInfo => done(get_next_thread_info(server, pid, int(a1), a2, a3)),
+        C::RenameThread => done(rename_thread(server, pid, int(a1), a2, a3)),
+        C::SetThreadPriority => done(set_thread_priority(server, int(a1), int(a2))),
+        C::SuspendThread => done(suspend_thread(server, tid, int(a1))),
+        C::ResumeThread => done(thread_events(server, int(a1)).map(|events| events.resume())),
+        C::WaitForResume => {
+            done(thread_events(server, tid).map(|events| events.wait_for_resume(&server.workers)))
+        }
+        C::RegisterUserThread => done(register_user_thread(server, tid, a1)),
+        C::BlockThread => block_thread(server, (pid, tid), uint(a1), a2),
+        C::UnblockThread => done(unblock_thread(server, int(a1), int(a2))),
+        C::SendData => done(send_data(
+            server,
+            (pid, tid),
+            int(a1),
+            int(a2),
+            (a3, size(a4)),
+        )),
+        C::ReceiveData => receive_data(server, (pid, tid), a1, (a2, size(a3))),
+        _ => Err(Status::NOT_IMPLEMENTED),
+    };
+    result.unwrap_or_else(|status| i64::from(status.code()))
+}
+
+/// `haiku_team_info` as read from and written into a guest.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TeamInfoAbi {
+    team: i32,
+    thread_count: i32,
+    image_count: i32,
+    area_count: i32,
+    debugger_nub_thread: i32,
+    debugger_nub_port: i32,
+    argc: i32,
+    args: [u8; 64],
+    uid: u32,
+    gid: u32,
+}
+
+const _: () = {
+    use haiku_abi::haiku_team_info as C;
+    assert!(size_of::<TeamInfoAbi>() == size_of::<C>());
+    assert!(offset_of!(TeamInfoAbi, team) == offset_of!(C, team));
+    assert!(offset_of!(TeamInfoAbi, thread_count) == offset_of!(C, thread_count));
+    assert!(offset_of!(TeamInfoAbi, image_count) == offset_of!(C, image_count));
+    assert!(offset_of!(TeamInfoAbi, area_count) == offset_of!(C, area_count));
+    assert!(offset_of!(TeamInfoAbi, debugger_nub_thread) == offset_of!(C, debugger_nub_thread));
+    assert!(offset_of!(TeamInfoAbi, debugger_nub_port) == offset_of!(C, debugger_nub_port));
+    assert!(offset_of!(TeamInfoAbi, argc) == offset_of!(C, argc));
+    assert!(offset_of!(TeamInfoAbi, args) == offset_of!(C, args));
+    assert!(offset_of!(TeamInfoAbi, uid) == offset_of!(C, uid));
+    assert!(offset_of!(TeamInfoAbi, gid) == offset_of!(C, gid));
+};
+
+// SAFETY: integers and a byte array, 4-byte aligned with no gaps (the
+// asserts above pin the C layout): no padding, every bit pattern valid.
+unsafe impl Plain for TeamInfoAbi {}
+
+impl TeamInfoAbi {
+    /// What a team reports: what it registered, with the server's own id
+    /// and counts of its threads and images.
+    fn of(team: &Team) -> Self {
+        let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+        let info = &team.info;
+        Self {
+            team: team.id.0,
+            thread_count: count(team.threads.len()),
+            image_count: count(team.images.len()),
+            area_count: info.area_count,
+            debugger_nub_thread: info.debugger_nub_thread,
+            debugger_nub_port: info.debugger_nub_port,
+            argc: info.argc,
+            args: info.args,
+            uid: info.uid,
+            gid: info.gid,
+        }
+    }
+
+    /// The system team (`B_SYSTEM_TEAM`): everything left to `/proc`, as the
+    /// C++ server does (so its id becomes the server's own pid).
+    fn system() -> Self {
+        Self {
+            team: 0,
+            thread_count: 0,
+            image_count: 0,
+            area_count: 0,
+            debugger_nub_thread: -1,
+            debugger_nub_port: -1,
+            argc: 0,
+            args: [0; 64],
+            uid: 0,
+            gid: 0,
+        }
+    }
+
+    /// What it registers about itself.
+    fn info(&self) -> TeamInfo {
+        TeamInfo {
+            thread_count: self.thread_count,
+            image_count: self.image_count,
+            area_count: self.area_count,
+            debugger_nub_thread: self.debugger_nub_thread,
+            debugger_nub_port: self.debugger_nub_port,
+            argc: self.argc,
+            args: self.args,
+            uid: self.uid,
+            gid: self.gid,
+        }
+    }
+
+    /// Fills what is still 0 (or, for the uid, -1) from `/proc`, as
+    /// `server_fill_team_info` does; `owner` is the server's user and group,
+    /// the guest's 0.
+    fn fill_from_proc(&mut self, owner: (u32, u32)) {
+        if self.team == 0 {
+            self.team = i32::try_from(std::process::id()).unwrap_or(0);
+        }
+        let proc = format!("/proc/{}", self.team);
+        if self.thread_count == 0 {
+            self.thread_count = std::fs::read_dir(format!("{proc}/task"))
+                .map_or(0, |dir| i32::try_from(dir.count()).unwrap_or(i32::MAX));
+        }
+        if self.image_count == 0 || self.area_count == 0 {
+            let maps = std::fs::read_to_string(format!("{proc}/maps")).unwrap_or_default();
+            let (images, areas) = count_maps(&maps);
+            if self.image_count == 0 {
+                self.image_count = images;
+            }
+            if self.area_count == 0 {
+                self.area_count = areas;
+            }
+        }
+        if self.argc == 0
+            && let Ok(cmdline) = std::fs::read(format!("{proc}/cmdline"))
+        {
+            (self.argc, self.args) = args_from_cmdline(&cmdline);
+        }
+        if self.uid == u32::MAX {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::metadata(&proc) {
+                self.uid = guest_id(meta.uid(), owner.0);
+                self.gid = guest_id(meta.gid(), owner.1);
+            }
+        }
+    }
+}
+
+/// From a `/proc/<pid>/maps` listing: the images (one for the program, plus
+/// each distinct executable mapping whose path names a `.so`) and the areas
+/// (one per line), as `server_fill_team_info` counts them.
+fn count_maps(maps: &str) -> (i32, i32) {
+    let mut libraries = std::collections::HashSet::new();
+    let mut lines = 0usize;
+    for line in maps.lines() {
+        lines += 1;
+        let mut fields = line.split_whitespace();
+        let permissions = fields.nth(1).unwrap_or("");
+        if !permissions.contains('x') {
+            continue;
+        }
+        // offset, device, inode, then the path.
+        if let Some(path) = fields.nth(3)
+            && path.contains(".so")
+        {
+            libraries.insert(path);
+        }
+    }
+    let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    (count(libraries.len().saturating_add(1)), count(lines))
+}
+
+/// From a `/proc/<pid>/cmdline` (NUL-separated arguments): the argument count
+/// and the arguments joined by spaces into 64 bytes, as
+/// `server_fill_team_info` builds them (a space after each, while there is
+/// room; NUL-terminated if it fits).
+fn args_from_cmdline(cmdline: &[u8]) -> (i32, [u8; 64]) {
+    let mut argc = 0i32;
+    let mut joined = Vec::new();
+    let body = cmdline.strip_suffix(&[0]).unwrap_or(cmdline);
+    if !cmdline.is_empty() {
+        for arg in body.split(|&b| b == 0) {
+            argc = argc.saturating_add(1);
+            if joined.len() < 64 {
+                joined.extend_from_slice(arg);
+                joined.push(b' ');
+            }
+        }
+    }
+    joined.push(0);
+    let mut args = [0u8; 64];
+    let length = joined.len().min(64);
+    args[..length].copy_from_slice(&joined[..length]);
+    (argc, args)
+}
+
+/// The caller's team, or `B_BAD_TEAM_ID`; `team` 0 is the caller.
+fn team_id(pid: i32, team: i32) -> TeamId {
+    TeamId(if team == B_CURRENT_TEAM { pid } else { team })
+}
+
+/// `exec`: the caller is about to run a new image (`true`), or its attempt
+/// failed (`false`). While the mark is set, the end of the old image keeps
+/// the team for the new one (see [`team_emptied_locked`]), and a new thread
+/// of the team waits in `connect` (see [`wait_for_exec`]).
+fn exec(server: &Server, pid: i32, starting: bool) -> Result<(), Status> {
+    team_events(server, pid)?.set_exec(starting);
+    Ok(())
+}
+
+/// `wait_for_fork_unlock`: a forked child waits until its parent's `fork`
+/// call has copied the parent's state into it.
+fn wait_for_fork_unlock(server: &Server, pid: i32) -> Result<(), Status> {
+    team_events(server, pid)?.wait_for_fork_unlock(&server.workers)
+}
+
+fn team_events(server: &Server, pid: i32) -> Result<Arc<hyclone_kernel::TeamEvents>, Status> {
+    server
+        .teams()
+        .team(TeamId(pid))
+        .map(|team| Arc::clone(&team.events))
+        .ok_or(Status::BAD_TEAM_ID)
+}
+
+/// `register_team_info`: what the caller's loader says about the team. It
+/// must name the caller.
+fn register_team_info(server: &Server, pid: i32, address: i64) -> Result<(), Status> {
+    let info: TeamInfoAbi = caller(server, pid)?
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    if info.team != pid {
+        return Err(Status::NOT_ALLOWED);
+    }
+    server
+        .teams()
+        .team_mut(TeamId(pid))
+        .ok_or(Status::BAD_TEAM_ID)?
+        .info = info.info();
+    Ok(())
+}
+
+/// `get_team_info`: a team's information (`B_SYSTEM_TEAM` is the server's
+/// own process, `B_CURRENT_TEAM` the caller).
+fn get_team_info(server: &Server, pid: i32, team: i32, address: i64) -> Result<(), Status> {
+    let mut info = if team == B_SYSTEM_TEAM {
+        TeamInfoAbi::system()
+    } else {
+        let teams = server.teams();
+        TeamInfoAbi::of(teams.team(team_id(pid, team)).ok_or(Status::BAD_TEAM_ID)?)
+    };
+    // /proc is read with no lock held.
+    info.fill_from_proc(server.owner);
+    write(&caller(server, pid)?, address, &info)
+}
+
+/// `get_next_team_info`: walks the teams by cookie. Cookie 0 gives the
+/// system team and becomes -2; otherwise the cookie is the last team given.
+/// After the last, -1 is written and `B_BAD_VALUE` returned, and a cookie of
+/// -1 is `B_BAD_VALUE` at once.
+fn get_next_team_info(server: &Server, pid: i32, cookie: i64, address: i64) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let last: i32 = process
+        .read(RemotePtr::new(size(cookie)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    if last == -1 {
+        return Err(Status::BAD_VALUE);
+    }
+    let found = if last == 0 {
+        Some((-2, TeamInfoAbi::system()))
+    } else {
+        server
+            .teams()
+            .next_team_after(TeamId(last))
+            .map(|team| (team.id.0, TeamInfoAbi::of(team)))
+    };
+    let Some((next, mut info)) = found else {
+        write(&process, cookie, &-1i32)?;
+        return Err(Status::BAD_VALUE);
+    };
+    info.fill_from_proc(server.owner);
+    write(&process, cookie, &next)?;
+    write(&process, address, &info)
+}
+
+/// The events of thread `tid`, or `B_BAD_THREAD_ID`.
+fn thread_events(server: &Server, tid: i32) -> Result<Arc<ThreadEvents>, Status> {
+    server
+        .teams()
+        .thread(ThreadId(tid))
+        .map(|thread| Arc::clone(&thread.events))
+        .ok_or(Status::BAD_THREAD_ID)
+}
+
+/// A thread name as kept: up to the first NUL, at most [`MAX_NAME`] bytes.
+fn thread_name(name: &[u8]) -> Vec<u8> {
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    name[..end.min(MAX_NAME)].to_vec()
+}
+
+/// `register_thread_info`: what the caller's loader says about the calling
+/// thread (name, priority, stack, whether it starts suspended). It must name
+/// the caller's own thread and team.
+fn register_thread_info(
+    server: &Server,
+    (pid, tid): (i32, i32),
+    address: i64,
+) -> Result<(), Status> {
+    let info: ThreadInfo = caller(server, pid)?
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    if info.thread != tid || info.team != pid {
+        return Err(Status::NOT_ALLOWED);
+    }
+    let mut teams = server.teams();
+    let thread = teams
+        .thread_mut(ThreadId(tid))
+        .ok_or(Status::BAD_THREAD_ID)?;
+    thread.name = thread_name(&info.name);
+    thread.priority = info.priority;
+    thread.sem = info.sem;
+    thread.stack_base = info.stack_base;
+    thread.stack_end = info.stack_end;
+    // A thread spawned suspended waits for resume_thread.
+    if info.state == haiku_thread_state_B_THREAD_SUSPENDED {
+        thread.events.suspend();
+    }
+    Ok(())
+}
+
+/// `get_next_thread_info`: walks a team's threads by cookie (the last
+/// thread given; -1 is `B_BAD_VALUE`). After the last, -1 is written and
+/// `B_BAD_VALUE` returned.
+fn get_next_thread_info(
+    server: &Server,
+    pid: i32,
+    team: i32,
+    cookie: i64,
+    address: i64,
+) -> Result<(), Status> {
+    let team = team_id(pid, team);
+    if server.teams().team(team).is_none() {
+        return Err(Status::BAD_TEAM_ID);
+    }
+    let process = caller(server, pid)?;
+    let last: i32 = process
+        .read(RemotePtr::new(size(cookie)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    if last == -1 {
+        return Err(Status::BAD_VALUE);
+    }
+    let found = server.teams().next_thread_of(team, ThreadId(last)).cloned();
+    let Some(thread) = found else {
+        write(&process, cookie, &-1i32)?;
+        return Err(Status::BAD_VALUE);
+    };
+    // /proc is read with no lock held.
+    write(&process, address, &ThreadInfo::of(&thread))?;
+    write(&process, cookie, &thread.id().0)
+}
+
+/// `rename_thread`: any registered thread, as in the C++ server. The name is
+/// read only as far as a thread keeps it.
+fn rename_thread(
+    server: &Server,
+    pid: i32,
+    tid: i32,
+    name: i64,
+    length: i64,
+) -> Result<(), Status> {
+    if server.teams().thread(ThreadId(tid)).is_none() {
+        return Err(Status::BAD_THREAD_ID);
+    }
+    let mut bytes = vec![0; size(length).min(MAX_NAME)];
+    caller(server, pid)?
+        .read_bytes(size(name), &mut bytes)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    server
+        .teams()
+        .thread_mut(ThreadId(tid))
+        .ok_or(Status::BAD_THREAD_ID)?
+        .name = thread_name(&bytes);
+    Ok(())
+}
+
+/// `set_thread_priority`: up to `B_URGENT_DISPLAY_PRIORITY` a thread runs
+/// under `SCHED_OTHER`; above, under `SCHED_RR`. Without the right to
+/// real-time scheduling (the server has no `CAP_SYS_NICE`; it works only
+/// within `RLIMIT_RTPRIO`), the thread stays on `SCHED_OTHER` and the
+/// priority is still recorded, as the C++ server does.
+fn set_thread_priority(server: &Server, tid: i32, priority: i32) -> Result<(), Status> {
+    if server.teams().thread(ThreadId(tid)).is_none() {
+        return Err(Status::BAD_THREAD_ID);
+    }
+    if !(B_IDLE_PRIORITY..=B_REAL_TIME_PRIORITY).contains(&priority) {
+        return Err(Status::BAD_VALUE);
+    }
+    let policy = if priority <= B_URGENT_DISPLAY_PRIORITY {
+        Policy::Other
+    } else {
+        Policy::RoundRobin(priority - B_URGENT_DISPLAY_PRIORITY)
+    };
+    if let Err(error) = sys::set_scheduler(tid, policy) {
+        let refused = error.raw_os_error() == Some(libc::EPERM);
+        if !(refused && matches!(policy, Policy::RoundRobin(_))) {
+            return Err(Status::NOT_ALLOWED);
+        }
+        sys::set_scheduler(tid, Policy::Other).map_err(|_| Status::NOT_ALLOWED)?;
+    }
+    if let Some(thread) = server.teams().thread_mut(ThreadId(tid)) {
+        thread.priority = priority;
+    }
+    Ok(())
+}
+
+/// `suspend_thread`: only the calling thread itself, as in the C++ server
+/// (`ENOSYS` for another); its next `wait_for_resume` waits.
+fn suspend_thread(server: &Server, caller_tid: i32, tid: i32) -> Result<(), Status> {
+    let events = thread_events(server, tid)?;
+    if tid != caller_tid {
+        return Err(Status::NOT_IMPLEMENTED);
+    }
+    events.suspend();
+    Ok(())
+}
+
+/// `register_user_thread`: where the calling thread's `user_thread`
+/// structure is, for `block_thread` and `unblock_thread`.
+fn register_user_thread(server: &Server, tid: i32, address: i64) -> Result<(), Status> {
+    server
+        .teams()
+        .thread_mut(ThreadId(tid))
+        .ok_or(Status::BAD_THREAD_ID)?
+        .user_thread = address.cast_unsigned();
+    Ok(())
+}
+
+/// The guest address of a thread's `user_thread.wait_status` word.
+fn wait_status_word(user_thread: u64) -> usize {
+    let offset = offset_of!(haiku_abi::user_thread, wait_status);
+    usize::try_from(user_thread)
+        .unwrap_or(usize::MAX)
+        .wrapping_add(offset)
+}
+
+fn read_status(process: &ProcessHandle, word: usize) -> Result<i32, Status> {
+    process
+        .read(RemotePtr::new(word))
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+fn write_status(process: &ProcessHandle, word: usize, status: i32) -> Result<(), Status> {
+    process
+        .write(RemotePtr::new(word), &status)
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// `block_thread`'s timeout: none unless a timeout flag is given; relative,
+/// or absolute on the monotonic clock (`system_time()`) or, with
+/// `B_TIMEOUT_REAL_TIME_BASE`, the real-time clock. An expired timeout is
+/// `B_TIMED_OUT`, never `B_WOULD_BLOCK`.
+fn block_timeout(flags: u32, timeout: i64) -> Timeout {
+    if flags & B_RELATIVE_TIMEOUT != 0 {
+        Timeout::relative_micros(timeout)
+    } else if flags & B_ABSOLUTE_TIMEOUT != 0 {
+        let now = if flags & B_TIMEOUT_REAL_TIME_BASE != 0 {
+            sys::realtime_micros()
+        } else {
+            sys::monotonic_micros()
+        };
+        Timeout::absolute_micros(timeout, now)
+    } else {
+        Timeout::Never
+    }
+}
+
+/// `block_thread`: the calling thread waits until `unblock_thread` or the
+/// timeout, unless its `wait_status` word says it was unblocked already.
+/// Returns the status, which is also stored in the word.
+fn block_thread(
+    server: &Server,
+    (pid, tid): (i32, i32),
+    flags: u32,
+    timeout: i64,
+) -> Result<i64, Status> {
+    let (events, user_thread) = {
+        let teams = server.teams();
+        let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
+        (Arc::clone(&thread.events), thread.user_thread)
+    };
+    let process = caller(server, pid)?;
+    let word = wait_status_word(user_thread);
+    events
+        .block(
+            block_timeout(flags, timeout),
+            &server.workers,
+            || read_status(&process, word),
+            |status| write_status(&process, word, status),
+        )
+        .map(i64::from)
+}
+
+/// `unblock_thread`: stores `status` in the thread's `wait_status` word and
+/// wakes it if it is blocked. Any registered thread, as in the C++ server.
+fn unblock_thread(server: &Server, tid: i32, status: i32) -> Result<(), Status> {
+    let (events, team, user_thread) = {
+        let teams = server.teams();
+        let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
+        (
+            Arc::clone(&thread.events),
+            thread.team(),
+            thread.user_thread,
+        )
+    };
+    let process = server
+        .registry
+        .handle(team.0)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let word = wait_status_word(user_thread);
+    events.unblock(status, |status| write_status(&process, word, status))
+}
+
+/// `send_data`: leaves a message for thread `tid`, waiting while it holds an
+/// unread one.
+fn send_data(
+    server: &Server,
+    (pid, sender): (i32, i32),
+    tid: i32,
+    code: i32,
+    (buffer, length): (i64, usize),
+) -> Result<(), Status> {
+    let events = thread_events(server, tid)?;
+    if length > MAX_DATA_SIZE {
+        return Err(Status::NO_MEMORY);
+    }
+    let mut data = vec![0; length];
+    caller(server, pid)?
+        .read_bytes(size(buffer), &mut data)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    events.send(Mail { sender, code, data }, &server.workers)
+}
+
+/// `receive_data`: takes the calling thread's message, waiting for one;
+/// copies as much as fits and the sender, and returns the code.
+fn receive_data(
+    server: &Server,
+    (pid, tid): (i32, i32),
+    sender: i64,
+    (buffer, length): (i64, usize),
+) -> Result<i64, Status> {
+    let mail = thread_events(server, tid)?.receive(&server.workers)?;
+    let process = caller(server, pid)?;
+    let copied = mail.data.len().min(length);
+    process
+        .write_bytes(size(buffer), &mail.data[..copied])
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    write(&process, sender, &mail.sender)?;
+    Ok(i64::from(mail.code))
+}
+
+/// Called by `connect` before it files a thread of team `pid`: if the team
+/// is in `exec`, waits (no lock held, worker slot given back) for its old
+/// image to end, as the C++ server's `WaitForExec`. After [`EXEC_WAIT`] the
+/// mark is cleared and the thread goes on.
+pub(crate) fn wait_for_exec(server: &Server, pid: i32) {
+    let events = server
+        .teams()
+        .team(TeamId(pid))
+        .map(|team| Arc::clone(&team.events));
+    if let Some(events) = events
+        && events.is_exec()
+        && !events.wait_for_exec(Timeout::After(EXEC_WAIT), &server.workers)
+    {
+        eprintln!("Team {pid}: the image before exec did not end; going on without it");
+        events.set_exec(false);
+    }
+}
+
+/// Called with the teams lock held when team `pid`'s last thread is gone.
+/// Normally the team goes, with what it owns, and the server stops holding
+/// the process. In `exec`, the team stays for the new image (as in the C++
+/// server): what the old image owned (ports, semaphores, images) goes, and
+/// the mark clears, letting the new image's `connect` go on.
+pub(crate) fn team_emptied_locked(server: &Server, teams: &mut Teams, pid: i32) -> Orphans {
+    let execing = teams
+        .team(TeamId(pid))
+        .is_some_and(|team| team.events.is_exec());
+    if execing {
+        let orphans = server.orphan_objects(pid);
+        if let Some(team) = teams.team_mut(TeamId(pid)) {
+            team.images = IdTable::new();
+            team.events.set_exec(false);
+        }
+        orphans
+    } else {
+        let orphans = server.remove_team_locked(teams, pid);
+        server.registry.detach(pid);
+        orphans
+    }
+}
+
+/// Called by `fork` with the teams lock held, once the child's team is
+/// filed: the child gets the parent's images (with their ids) and team
+/// information, and its `wait_for_fork_unlock` returns (`Process::Fork`).
+pub(crate) fn forked_locked(teams: &mut Teams, parent: i32, child: i32) {
+    let Some((images, info)) = teams
+        .team(TeamId(parent))
+        .map(|team| (team.images.clone(), team.info))
+    else {
+        return;
+    };
+    if let Some(team) = teams.team_mut(TeamId(child)) {
+        team.images = images;
+        team.info = info;
+        team.events.unlock_fork();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, thread, time::Duration};
+
+    use hyclone_kernel::{GuestIds, Image, Status, TeamId, ThreadId, Timeout};
+
+    use super::{
+        args_from_cmdline, block_timeout, count_maps, forked_locked, team_emptied_locked,
+        thread_name,
+    };
+    use crate::server::Server;
+
+    /// Files team `pid` with main thread `pid` and one image.
+    fn file_team(server: &Server, pid: i32) {
+        let mut teams = server.teams();
+        teams.add_team(TeamId(pid), GuestIds::default());
+        teams.add_thread(TeamId(pid), ThreadId(pid));
+        let team = teams.team_mut(TeamId(pid)).unwrap();
+        team.images.add(Image::default()).unwrap();
+        team.info.argc = 3;
+    }
+
+    /// A wait run on the server, for the test below.
+    type Wait = dyn FnOnce(&Server) -> Result<i32, Status> + Send;
+
+    /// HARDENING.md R2c D: a dead team leaves no waiter behind.
+    #[test]
+    fn a_removed_team_wakes_every_waiter_and_drops_its_images() {
+        let server = Arc::new(Server::new(1));
+        file_team(&server, 55);
+        let (thread, team) = {
+            let teams = server.teams();
+            (
+                Arc::clone(&teams.thread(ThreadId(55)).unwrap().events),
+                Arc::clone(&teams.team(TeamId(55)).unwrap().events),
+            )
+        };
+        thread.suspend();
+        let spawn = |wait: Box<Wait>| {
+            let server = Arc::clone(&server);
+            thread::spawn(move || server.workers.run(|| wait(&server)))
+        };
+        let waits = [
+            {
+                let t = Arc::clone(&thread);
+                spawn(Box::new(move |s| t.receive(&s.workers).map(|m| m.code)))
+            },
+            {
+                let t = Arc::clone(&thread);
+                spawn(Box::new(move |s| {
+                    t.wait_for_resume(&s.workers);
+                    Ok(0)
+                }))
+            },
+            {
+                let t = Arc::clone(&thread);
+                spawn(Box::new(move |s| {
+                    t.block(Timeout::Never, &s.workers, || Ok(1), |_| Ok(()))
+                }))
+            },
+            {
+                let t = Arc::clone(&team);
+                spawn(Box::new(move |s| {
+                    t.wait_for_fork_unlock(&s.workers).map(|()| 0)
+                }))
+            },
+        ];
+        thread::sleep(Duration::from_millis(50));
+        let mut teams = server.teams();
+        let orphans = server.remove_team_locked(&mut teams, 55);
+        drop(teams);
+        drop(orphans);
+        let results: Vec<_> = waits.into_iter().map(|w| w.join().unwrap()).collect();
+        assert_eq!(
+            results,
+            [
+                Err(Status::BAD_THREAD_ID),
+                Ok(0),
+                Err(Status::BAD_THREAD_ID),
+                Err(Status::BAD_TEAM_ID)
+            ]
+        );
+        assert!(server.teams().team(TeamId(55)).is_none());
+    }
+
+    #[test]
+    fn exec_keeps_the_team_without_its_images() {
+        let server = Server::new(1);
+        file_team(&server, 66);
+        let events = Arc::clone(&server.teams().team(TeamId(66)).unwrap().events);
+        events.set_exec(true);
+        let mut teams = server.teams();
+        teams.remove_thread(ThreadId(66));
+        drop(team_emptied_locked(&server, &mut teams, 66));
+        let team = teams.team(TeamId(66)).expect("kept for the new image");
+        assert!(team.images.is_empty());
+        assert_eq!(team.info.argc, 3);
+        assert!(!events.is_exec());
+        // Without the mark, the team goes.
+        drop(team_emptied_locked(&server, &mut teams, 66));
+        assert!(teams.team(TeamId(66)).is_none());
+    }
+
+    #[test]
+    fn a_forked_child_gets_the_parents_images_and_is_unlocked() {
+        let server = Server::new(1);
+        file_team(&server, 70);
+        let mut teams = server.teams();
+        teams.add_team(TeamId(71), GuestIds::default());
+        forked_locked(&mut teams, 70, 71);
+        let parent: Vec<i32> = teams
+            .team(TeamId(70))
+            .unwrap()
+            .images
+            .iter()
+            .map(|(id, _)| id)
+            .collect();
+        let child = teams.team(TeamId(71)).unwrap();
+        let ids: Vec<i32> = child.images.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, parent);
+        assert_eq!(child.info.argc, 3);
+        let events = Arc::clone(&child.events);
+        drop(teams);
+        assert_eq!(
+            server
+                .workers
+                .run(|| events.wait_for_fork_unlock(&server.workers)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn maps_are_counted_as_the_cxx_server_counts_them() {
+        let maps = "\
+00400000-00452000 r-xp 00000000 08:02 173521 /usr/bin/prog
+00651000-00652000 r--p 00051000 08:02 173521 /usr/bin/prog
+7f0000000000-7f0000001000 r-xp 00000000 08:02 1 /lib/libc.so.6
+7f0000002000-7f0000003000 r-xp 00001000 08:02 1 /lib/libc.so.6
+7f0000004000-7f0000005000 rw-p 00000000 00:00 0
+";
+        assert_eq!(count_maps(maps), (2, 5));
+        assert_eq!(count_maps(""), (1, 0));
+    }
+
+    #[test]
+    fn cmdline_args_are_joined_with_spaces() {
+        let (argc, args) = args_from_cmdline(b"/bin/sh\0-c\0true\0");
+        assert_eq!(argc, 3);
+        assert_eq!(&args[..17], b"/bin/sh -c true \0");
+        let (argc, args) = args_from_cmdline(&[b'a'; 100]);
+        assert_eq!(argc, 1);
+        assert_eq!(args, [b'a'; 64]);
+        assert_eq!(args_from_cmdline(b"").0, 0);
+    }
+
+    #[test]
+    fn names_stop_at_nul_and_31_bytes() {
+        assert_eq!(thread_name(b"worker\0x"), b"worker");
+        assert_eq!(thread_name(&[b'n'; 40]).len(), 31);
+    }
+
+    #[test]
+    fn block_timeouts_follow_the_flags() {
+        assert_eq!(block_timeout(0, 5), Timeout::Never);
+        assert_eq!(
+            block_timeout(haiku_abi::B_RELATIVE_TIMEOUT, haiku_abi::B_INFINITE_TIMEOUT),
+            Timeout::Never
+        );
+        assert_eq!(
+            block_timeout(haiku_abi::B_RELATIVE_TIMEOUT, 0),
+            Timeout::Immediate
+        );
+        // An absolute moment long past, on either clock.
+        let past = Timeout::After(std::time::Duration::ZERO);
+        assert_eq!(block_timeout(haiku_abi::B_ABSOLUTE_TIMEOUT, 1), past);
+        assert_eq!(
+            block_timeout(
+                haiku_abi::B_ABSOLUTE_TIMEOUT | haiku_abi::B_TIMEOUT_REAL_TIME_BASE,
+                1
+            ),
+            past
+        );
+    }
+}

@@ -1,0 +1,710 @@
+//! Images, teams and threads over a real socket (R2c): this test process is
+//! the guest, authenticated by the kernel like any client, and each
+//! connection is one of its threads.
+
+use std::{
+    io::{Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use haiku_abi::{
+    B_BAD_ADDRESS, B_BAD_TEAM_ID, B_BAD_THREAD_ID, B_BAD_VALUE, B_NAME_NOT_FOUND, B_NO_MEMORY,
+    B_NOT_ALLOWED, B_RELATIVE_TIMEOUT, B_TIMED_OUT, HAIKU_POSIX_ENOSYS, HAIKU_POSIX_ESRCH,
+    haiku_extended_image_info, haiku_image_info, haiku_image_type_B_APP_IMAGE,
+    haiku_image_type_B_LIBRARY_IMAGE, haiku_team_info, haiku_thread_info,
+    haiku_thread_state_B_THREAD_SUSPENDED,
+};
+use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
+use hyclone_server_core::{MAX_DATA_SIZE, Server};
+
+/// A server on a fresh socket, served on its own thread.
+struct Harness {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self::with_workers(4)
+    }
+
+    /// A server that runs at most `workers` calls at once.
+    fn with_workers(workers: usize) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hcteams-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = Arc::new(Server::new(workers));
+        thread::spawn(move || server.serve(&listener));
+        Self { dir, path }
+    }
+
+    fn client(&self) -> Client {
+        Client::connect(&self.path)
+    }
+
+    /// A connection on a new thread that stays until the sender is
+    /// dropped; returns its thread id.
+    fn parked(&self) -> (i64, mpsc::Sender<()>) {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (tid, _) = self.thread(move |_| {
+            let _ = stopped.recv();
+        });
+        (tid, stop)
+    }
+
+    /// A connection on a new thread of this process (so a new guest
+    /// thread), which runs `body` and returns its result. Its thread id is
+    /// sent first, before `body` runs.
+    fn thread<R: Send + 'static>(
+        &self,
+        body: impl FnOnce(&mut Client) -> R + Send + 'static,
+    ) -> (i64, JoinHandle<R>) {
+        let path = self.path.clone();
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let mut client = Client::connect(&path);
+            tx.send(tid()).unwrap();
+            body(&mut client)
+        });
+        (rx.recv().unwrap(), handle)
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// One guest thread's connection.
+struct Client(UnixStream);
+
+fn pid() -> i64 {
+    i64::from(std::process::id())
+}
+
+fn tid() -> i64 {
+    // SAFETY: gettid has no preconditions and cannot fail.
+    i64::from(unsafe { libc::gettid() })
+}
+
+/// A local address the server only reads.
+fn address<T: ?Sized>(value: &T) -> i64 {
+    i64::try_from(std::ptr::from_ref(value).cast::<u8>().expose_provenance()).unwrap()
+}
+
+/// A local address the server writes.
+fn address_mut<T: ?Sized>(value: &mut T) -> i64 {
+    i64::try_from(std::ptr::from_mut(value).cast::<u8>().expose_provenance()).unwrap()
+}
+
+fn length(bytes: &[u8]) -> i64 {
+    i64::try_from(bytes.len()).unwrap()
+}
+
+fn err(code: i32) -> i64 {
+    i64::from(code)
+}
+
+/// `T` with every byte zero.
+fn zeroed<T>() -> T {
+    // SAFETY: only used for the C info structures here, whose fields are
+    // integers, arrays of them, raw pointers and optional function
+    // pointers: all valid as zero bytes.
+    unsafe { std::mem::MaybeUninit::<T>::zeroed().assume_init() }
+}
+
+/// `body` finishes within ten seconds, or the server is wedged.
+fn finishes<R: Send + 'static>(handle: JoinHandle<R>, what: &str) -> R {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(handle.join().unwrap());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("{what} never finished: the server is wedged"))
+}
+
+impl Client {
+    fn connect(path: &Path) -> Self {
+        let mut client = Self(UnixStream::connect(path).unwrap());
+        assert_eq!(client.call(Call::Connect, &[pid(), tid()]), 0);
+        client
+    }
+
+    fn call(&mut self, call: Call, args: &[i64]) -> i64 {
+        let mut words = [0i64; 6];
+        words[..args.len()].copy_from_slice(args);
+        self.0
+            .write_all(&Request::new(call, words).encode())
+            .unwrap();
+        let mut reply = [0u8; REPLY_SIZE];
+        self.0.read_exact(&mut reply).unwrap();
+        decode_reply(reply)
+    }
+
+    fn register_image(&mut self, kind: u32, name: &[u8]) -> i64 {
+        let mut info: haiku_extended_image_info = zeroed();
+        info.basic_info.type_ = kind;
+        info.basic_info.text_size = 4096;
+        put(&mut info.basic_info.name, name);
+        let size = i64::try_from(size_of::<haiku_extended_image_info>()).unwrap();
+        self.call(Call::RegisterImage, &[address(&info), size])
+    }
+
+    fn next_image(&mut self, team: i64, cookie: &mut i32) -> (i64, haiku_image_info) {
+        let mut info: haiku_image_info = zeroed();
+        let size = i64::try_from(size_of::<haiku_image_info>()).unwrap();
+        let status = self.call(
+            Call::GetNextImageInfo,
+            &[team, address_mut(cookie), address_mut(&mut info), size],
+        );
+        (status, info)
+    }
+
+    fn team_info(&mut self, team: i64) -> (i64, haiku_team_info) {
+        let mut info: haiku_team_info = zeroed();
+        let status = self.call(Call::GetTeamInfo, &[team, address_mut(&mut info)]);
+        (status, info)
+    }
+
+    fn thread_info(&mut self, thread: i64) -> haiku_thread_info {
+        let mut info: haiku_thread_info = zeroed();
+        assert_eq!(
+            self.call(Call::GetThreadInfo, &[thread, address_mut(&mut info)]),
+            0
+        );
+        info
+    }
+
+    fn send_data(&mut self, thread: i64, code: i64, data: &[u8]) -> i64 {
+        self.call(Call::SendData, &[thread, code, address(data), length(data)])
+    }
+
+    /// `receive_data` into a buffer of `capacity`: (code, sender, data).
+    fn receive_data(&mut self, capacity: usize) -> (i64, i32, Vec<u8>) {
+        let mut sender = 0i32;
+        let mut buffer = vec![0u8; capacity];
+        let code = self.call(
+            Call::ReceiveData,
+            &[
+                address_mut(&mut sender),
+                address_mut(buffer.as_mut_slice()),
+                i64::try_from(capacity).unwrap(),
+            ],
+        );
+        (code, sender, buffer)
+    }
+}
+
+/// Copies `src` into the C characters `dst`.
+fn put(dst: &mut [i8], src: &[u8]) {
+    for (to, from) in dst.iter_mut().zip(src) {
+        *to = i8::from_ne_bytes([*from]);
+    }
+}
+
+fn name_of(bytes: &[i8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .map(|&b| b.to_ne_bytes()[0])
+        .take_while(|&b| b != 0)
+        .collect()
+}
+
+#[test]
+fn images_register_describe_walk_and_unregister() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let app = guest.register_image(haiku_image_type_B_APP_IMAGE, b"/bin/app");
+    let lib = guest.register_image(haiku_image_type_B_LIBRARY_IMAGE, b"/lib/libroot.so");
+    assert!(app > 0 && lib > app, "{app} {lib}");
+
+    // The wrong size, or a bad address: refused.
+    assert_eq!(guest.call(Call::RegisterImage, &[0, 8]), err(B_BAD_VALUE));
+    let size = i64::try_from(size_of::<haiku_extended_image_info>()).unwrap();
+    assert_eq!(
+        guest.call(Call::RegisterImage, &[8, size]),
+        err(B_BAD_ADDRESS)
+    );
+
+    let mut info: haiku_image_info = zeroed();
+    let basic = i64::try_from(size_of::<haiku_image_info>()).unwrap();
+    assert_eq!(
+        guest.call(Call::GetImageInfo, &[lib, address_mut(&mut info), basic]),
+        0
+    );
+    assert_eq!(i64::from(info.id), lib);
+    assert_eq!(info.type_, haiku_image_type_B_LIBRARY_IMAGE);
+    assert_eq!(info.text_size, 4096);
+    assert_eq!(name_of(&info.name), b"/lib/libroot.so");
+    assert_eq!(
+        guest.call(
+            Call::GetImageInfo,
+            &[lib, address_mut(&mut info), basic - 1]
+        ),
+        err(B_BAD_VALUE)
+    );
+    assert_eq!(
+        guest.call(Call::GetImageInfo, &[999, address_mut(&mut info), basic]),
+        err(B_BAD_VALUE)
+    );
+
+    // The walk: team 0 is the caller; the cookie moves on, then is -1.
+    let mut cookie = 0i32;
+    let (status, first) = guest.next_image(0, &mut cookie);
+    assert_eq!((status, i64::from(first.id)), (0, app));
+    assert_eq!(i64::from(cookie), lib);
+    let (status, second) = guest.next_image(pid(), &mut cookie);
+    assert_eq!((status, i64::from(second.id)), (0, lib));
+    assert_eq!(cookie, -1);
+    assert_eq!(guest.next_image(0, &mut cookie).0, err(B_BAD_VALUE));
+    // An unknown team (a host process, say) is B_BAD_VALUE.
+    let mut cookie = 0i32;
+    assert_eq!(guest.next_image(1, &mut cookie).0, err(B_BAD_VALUE));
+
+    assert_eq!(guest.call(Call::UnregisterImage, &[app]), 0);
+    assert_eq!(guest.call(Call::UnregisterImage, &[app]), err(B_BAD_VALUE));
+    let mut cookie = 0i32;
+    assert_eq!(i64::from(guest.next_image(0, &mut cookie).1.id), lib);
+    assert_eq!(guest.call(Call::ImageRelocated, &[app]), err(B_BAD_VALUE));
+}
+
+#[test]
+fn a_relocated_app_image_tells_the_waiting_parent() {
+    let harness = Harness::new();
+    let mut child = harness.client();
+    let app = child.register_image(haiku_image_type_B_APP_IMAGE, b"/bin/app");
+    let lib = child.register_image(haiku_image_type_B_LIBRARY_IMAGE, b"/lib/x.so");
+
+    // A library relocated says nothing; the app image does.
+    assert_eq!(child.call(Call::ImageRelocated, &[lib]), 0);
+    let (_, parent) = harness.thread(|parent| parent.call(Call::WaitForAppLoad, &[pid()]));
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(child.call(Call::ImageRelocated, &[app]), 0);
+    assert_eq!(finishes(parent, "wait_for_app_load"), 0);
+
+    // A failure is passed on; a notification is collected only once.
+    assert_eq!(child.call(Call::NotifyLoadingApp, &[err(B_NO_MEMORY)]), 0);
+    assert_eq!(child.call(Call::WaitForAppLoad, &[pid()]), err(B_NO_MEMORY));
+    let start = Instant::now();
+    assert_eq!(
+        child.call(Call::WaitForAppLoad, &[pid()]),
+        err(HAIKU_POSIX_ESRCH)
+    );
+    assert!(start.elapsed() >= Duration::from_secs(2));
+}
+
+#[test]
+fn team_info_is_registered_by_the_team_and_walked() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let mut info: haiku_team_info = zeroed();
+    info.team = i32::try_from(pid()).unwrap();
+    info.argc = 2;
+    put(&mut info.args, b"app -x");
+    info.debugger_nub_thread = -1;
+    info.debugger_nub_port = -1;
+    info.uid = 0;
+    assert_eq!(guest.call(Call::RegisterTeamInfo, &[address(&info)]), 0);
+    // Another team's information: not the caller's to give.
+    let mut other = info;
+    other.team += 1;
+    assert_eq!(
+        guest.call(Call::RegisterTeamInfo, &[address(&other)]),
+        err(B_NOT_ALLOWED)
+    );
+    assert_eq!(guest.call(Call::RegisterTeamInfo, &[8]), err(B_BAD_ADDRESS));
+
+    let (_, _second) = harness.parked();
+    guest.register_image(haiku_image_type_B_APP_IMAGE, b"/bin/app");
+    let (status, mine) = guest.team_info(0);
+    assert_eq!(status, 0);
+    assert_eq!(i64::from(mine.team), pid());
+    assert_eq!(mine.argc, 2);
+    assert_eq!(name_of(&mine.args), b"app -x");
+    // The server's own counts: two connected threads, one image.
+    assert_eq!((mine.thread_count, mine.image_count), (2, 1));
+    let by_id = guest.team_info(pid()).1;
+    assert_eq!((by_id.team, by_id.argc), (mine.team, mine.argc));
+
+    // The system team is the server's process (here, this one).
+    let (status, system) = guest.team_info(1);
+    assert_eq!((status, i64::from(system.team)), (0, pid()));
+    assert!(system.thread_count > 0 && system.argc > 0);
+    assert_eq!(guest.team_info(i64::from(i32::MAX)).0, err(B_BAD_TEAM_ID));
+
+    // The walk: the system team, then each team, then -1.
+    let mut cookie = 0i32;
+    let mut walked: haiku_team_info = zeroed();
+    let mut next = |guest: &mut Client, cookie: &mut i32| {
+        guest.call(
+            Call::GetNextTeamInfo,
+            &[address_mut(cookie), address_mut(&mut walked)],
+        )
+    };
+    assert_eq!(next(&mut guest, &mut cookie), 0);
+    assert_eq!(cookie, -2);
+    assert_eq!(next(&mut guest, &mut cookie), 0);
+    assert_eq!(i64::from(cookie), pid());
+    assert_eq!(next(&mut guest, &mut cookie), err(B_BAD_VALUE));
+    assert_eq!(cookie, -1);
+    assert_eq!(next(&mut guest, &mut cookie), err(B_BAD_VALUE));
+}
+
+#[test]
+fn threads_register_rename_walk_and_change_priority() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let me = tid();
+    let mut info: haiku_thread_info = zeroed();
+    info.thread = i32::try_from(me).unwrap();
+    info.team = i32::try_from(pid()).unwrap();
+    put(&mut info.name, b"worker");
+    info.priority = 15;
+    info.sem = 77;
+    info.stack_base = std::ptr::without_provenance_mut(0x10_0000);
+    info.stack_end = std::ptr::without_provenance_mut(0x20_0000);
+    assert_eq!(guest.call(Call::RegisterThreadInfo, &[address(&info)]), 0);
+    let mut wrong = info;
+    wrong.thread += 1;
+    assert_eq!(
+        guest.call(Call::RegisterThreadInfo, &[address(&wrong)]),
+        err(B_NOT_ALLOWED)
+    );
+    let seen = guest.thread_info(me);
+    assert_eq!(name_of(&seen.name), b"worker");
+    assert_eq!(seen.sem, 77);
+    // The registered stack, not /proc's main-thread guess.
+    assert_eq!(
+        (seen.stack_base.addr(), seen.stack_end.addr()),
+        (0x10_0000, 0x20_0000)
+    );
+
+    // Renamed by another thread; the name is cut to 31 bytes.
+    let (_, renamed) = harness.thread(|client| {
+        let long = [b'n'; 40];
+        client.call(
+            Call::RenameThread,
+            &[i64::from(i32::MAX), address(&long), length(&long)],
+        )
+    });
+    assert_eq!(renamed.join().unwrap(), err(B_BAD_THREAD_ID));
+    let name = b"renamed thread";
+    assert_eq!(
+        guest.call(Call::RenameThread, &[me, address(name), length(name)]),
+        0
+    );
+    assert_eq!(name_of(&guest.thread_info(me).name), name);
+    assert_eq!(
+        guest.call(Call::RenameThread, &[me, 8, 4]),
+        err(B_BAD_ADDRESS)
+    );
+    let long = [b'x'; 64];
+    assert_eq!(
+        guest.call(Call::RenameThread, &[me, address(&long), length(&long)]),
+        0
+    );
+    assert_eq!(
+        guest
+            .thread_info(me)
+            .name
+            .iter()
+            .filter(|&&c| c != 0)
+            .count(),
+        31
+    );
+
+    // The walk over the team's threads.
+    let (second, _parked) = harness.parked();
+    let mut cookie = 0i32;
+    let mut walked: haiku_thread_info = zeroed();
+    let mut seen = Vec::new();
+    while guest.call(
+        Call::GetNextThreadInfo,
+        &[0, address_mut(&mut cookie), address_mut(&mut walked)],
+    ) == 0
+    {
+        seen.push(i64::from(walked.thread));
+        assert_eq!(i64::from(cookie), i64::from(walked.thread));
+    }
+    assert_eq!(cookie, -1);
+    assert!(seen.contains(&me) && seen.contains(&second));
+    assert_eq!(
+        guest.call(
+            Call::GetNextThreadInfo,
+            &[
+                i64::from(i32::MAX),
+                address_mut(&mut cookie),
+                address_mut(&mut walked)
+            ]
+        ),
+        err(B_BAD_TEAM_ID)
+    );
+
+    // Priorities: out of range, an unknown thread, a normal one, and a
+    // real-time one (which falls back to normal scheduling without the
+    // right to real-time).
+    assert_eq!(
+        guest.call(Call::SetThreadPriority, &[me, 121]),
+        err(B_BAD_VALUE)
+    );
+    assert_eq!(
+        guest.call(Call::SetThreadPriority, &[i64::from(i32::MAX), 10]),
+        err(B_BAD_THREAD_ID)
+    );
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 15]), 0);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 110]), 0);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 10]), 0);
+}
+
+#[test]
+fn a_suspended_thread_waits_for_resume() {
+    let harness = Harness::with_workers(1);
+    let mut guest = harness.client();
+
+    // Suspending itself; resumed by another thread, which needs the slot.
+    let (sleeper, waited) = harness.thread(|client| {
+        let me = tid();
+        assert_eq!(client.call(Call::SuspendThread, &[me]), 0);
+        client.call(Call::WaitForResume, &[])
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert!(!waited.is_finished());
+    assert_eq!(
+        guest.thread_info(sleeper).state,
+        haiku_thread_state_B_THREAD_SUSPENDED
+    );
+    // Only the thread itself may suspend it.
+    assert_eq!(
+        guest.call(Call::SuspendThread, &[sleeper]),
+        err(HAIKU_POSIX_ENOSYS)
+    );
+    assert_eq!(guest.call(Call::ResumeThread, &[sleeper]), 0);
+    assert_eq!(finishes(waited, "wait_for_resume"), 0);
+    assert_eq!(
+        guest.call(Call::ResumeThread, &[i64::from(i32::MAX)]),
+        err(B_BAD_THREAD_ID)
+    );
+
+    // A thread registered suspended (a newly spawned one) waits too.
+    let (spawned, waited) = harness.thread(|client| {
+        let mut info: haiku_thread_info = zeroed();
+        info.thread = i32::try_from(tid()).unwrap();
+        info.team = i32::try_from(pid()).unwrap();
+        info.state = haiku_thread_state_B_THREAD_SUSPENDED;
+        assert_eq!(client.call(Call::RegisterThreadInfo, &[address(&info)]), 0);
+        client.call(Call::WaitForResume, &[])
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert!(!waited.is_finished());
+    assert_eq!(guest.call(Call::ResumeThread, &[spawned]), 0);
+    assert_eq!(finishes(waited, "a spawned thread's wait_for_resume"), 0);
+}
+
+#[test]
+fn data_goes_from_thread_to_thread_one_message_at_a_time() {
+    let harness = Harness::with_workers(1);
+    let mut guest = harness.client();
+    let me = tid();
+
+    // The receiver waits; the sender needs the one slot.
+    let (receiver, received) = harness.thread(|client| {
+        let first = client.receive_data(16);
+        let second = client.receive_data(2);
+        (first, second)
+    });
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(guest.send_data(receiver, 7, b"hello"), 0);
+    // The second waits for the first to be read, then truncates.
+    assert_eq!(guest.send_data(receiver, -9, b"world"), 0);
+    let ((code, sender, data), (code2, sender2, data2)) = finishes(received, "receive_data");
+    assert_eq!((code, i64::from(sender)), (7, me));
+    assert_eq!(&data[..5], b"hello");
+    assert_eq!((code2, i64::from(sender2)), (-9, me));
+    assert_eq!(data2, b"wo");
+
+    // Errors: no such thread, a buffer over the limit (refused before it is
+    // read), a bad buffer.
+    assert_eq!(
+        guest.send_data(i64::from(i32::MAX), 1, b"x"),
+        err(B_BAD_THREAD_ID)
+    );
+    let size = i64::try_from(MAX_DATA_SIZE + 1).unwrap();
+    assert_eq!(
+        guest.call(Call::SendData, &[me, 1, 8, size]),
+        err(B_NO_MEMORY)
+    );
+    assert_eq!(
+        guest.call(Call::SendData, &[me, 1, 8, 4]),
+        err(B_BAD_ADDRESS)
+    );
+    // A message to oneself, then read.
+    assert_eq!(guest.send_data(me, 3, b""), 0);
+    assert_eq!(guest.receive_data(4).0, 3);
+}
+
+/// The guest's `user_thread`, as libroot lays it out.
+#[repr(C)]
+struct UserThread {
+    pthread: u64,
+    flags: u32,
+    wait_status: i32,
+    defer_signals: i32,
+    pending_signals: u64,
+}
+
+impl UserThread {
+    fn status(&self) -> i32 {
+        // SAFETY: a valid, aligned i32; read volatile because the server
+        // writes it from outside this program.
+        unsafe { std::ptr::read_volatile(&raw const self.wait_status) }
+    }
+}
+
+#[test]
+fn block_and_unblock_go_through_the_wait_status_word() {
+    let harness = Harness::with_workers(1);
+    let mut guest = harness.client();
+    let me = tid();
+    let relative = i64::from(B_RELATIVE_TIMEOUT);
+
+    // Without a registered user_thread, the word cannot be reached.
+    assert_eq!(
+        guest.call(Call::BlockThread, &[relative, 1000]),
+        err(B_BAD_ADDRESS)
+    );
+    assert_eq!(
+        guest.call(Call::UnblockThread, &[me, 0]),
+        err(B_BAD_ADDRESS)
+    );
+
+    let mut user = Box::new(UserThread {
+        pthread: 0,
+        flags: 0,
+        wait_status: 1,
+        defer_signals: 0,
+        pending_signals: 0,
+    });
+    assert_eq!(
+        guest.call(Call::RegisterUserThread, &[address_mut(&mut *user)]),
+        0
+    );
+    // Not unblocked yet: waits, times out, and the word says so.
+    assert_eq!(
+        guest.call(Call::BlockThread, &[relative, 20_000]),
+        err(B_TIMED_OUT)
+    );
+    assert_eq!(user.status(), B_TIMED_OUT);
+    // Unblocked already (word 0 or less): returns it at once.
+    assert_eq!(guest.call(Call::UnblockThread, &[me, -5]), 0);
+    assert_eq!(user.status(), -5);
+    assert_eq!(guest.call(Call::BlockThread, &[0, 0]), -5);
+
+    // A thread blocked with no timeout is woken by another, which needs the
+    // one slot.
+    let (blocked, result) = harness.thread(|client| {
+        let mut user = Box::new(UserThread {
+            pthread: 0,
+            flags: 0,
+            wait_status: 1,
+            defer_signals: 0,
+            pending_signals: 0,
+        });
+        assert_eq!(
+            client.call(Call::RegisterUserThread, &[address_mut(&mut *user)]),
+            0
+        );
+        let status = client.call(Call::BlockThread, &[0, 0]);
+        (status, user.status())
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert!(!result.is_finished());
+    assert_eq!(guest.call(Call::UnblockThread, &[blocked, -3]), 0);
+    assert_eq!(finishes(result, "block_thread"), (-3, -3));
+    assert_eq!(
+        guest.call(Call::UnblockThread, &[i64::from(i32::MAX), 0]),
+        err(B_BAD_THREAD_ID)
+    );
+}
+
+#[test]
+fn wait_for_app_load_gives_its_slot_back() {
+    let harness = Harness::with_workers(1);
+    let mut child = harness.client();
+    let (_, parent) = harness.thread(|parent| parent.call(Call::WaitForAppLoad, &[pid()]));
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(child.call(Call::NotifyLoadingApp, &[err(B_BAD_VALUE)]), 0);
+    assert_eq!(finishes(parent, "wait_for_app_load"), err(B_BAD_VALUE));
+}
+
+/// `exec`: a thread of the new image connects while the old image is still
+/// connected; it waits (giving its slot back) until the old image ends,
+/// then finds the team without what the old image owned.
+#[test]
+fn a_new_image_waits_for_the_old_one_and_inherits_a_clean_team() {
+    let harness = Harness::with_workers(1);
+    let mut old = harness.client();
+    let mut info: haiku_team_info = zeroed();
+    info.team = i32::try_from(pid()).unwrap();
+    info.argc = 4;
+    assert_eq!(old.call(Call::RegisterTeamInfo, &[address(&info)]), 0);
+    old.register_image(haiku_image_type_B_APP_IMAGE, b"/bin/old");
+    let name = b"old image";
+    assert!(old.call(Call::CreatePort, &[1, address(name), length(name)]) > 0);
+
+    // exec(false) after a failed attempt: a connect does not wait.
+    assert_eq!(old.call(Call::Exec, &[1]), 0);
+    assert_eq!(old.call(Call::Exec, &[0]), 0);
+    let (_, quick) = harness.thread(|client| client.call(Call::GetServerPid, &[]));
+    finishes(quick, "a connect outside exec");
+    // Let the server see that connection end, so the old image is the
+    // team's last thread.
+    thread::sleep(Duration::from_millis(100));
+
+    assert_eq!(old.call(Call::Exec, &[1]), 0);
+    let path = harness.path.clone();
+    let new = thread::spawn(move || {
+        let mut new = Client::connect(&path);
+        let mut cookie = 0i32;
+        let images = new.next_image(0, &mut cookie).0;
+        let port = new.call(Call::FindPort, &[address(name), length(name)]);
+        let argc = new.team_info(0).1.argc;
+        (images, port, argc)
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert!(!new.is_finished(), "connect went on during exec");
+    // The old image ends (its disconnect needs the one slot).
+    assert_eq!(old.call(Call::Disconnect, &[]), 0);
+    drop(old);
+    let (images, port, argc) = finishes(new, "the new image's connect");
+    assert_eq!(images, err(B_BAD_VALUE));
+    assert_eq!(port, err(B_NAME_NOT_FOUND));
+    assert_eq!(argc, 4);
+}
+
+#[test]
+fn a_team_that_leaves_takes_its_images_with_it() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    guest.register_image(haiku_image_type_B_APP_IMAGE, b"/bin/gone");
+    assert_eq!(guest.call(Call::Disconnect, &[]), 0);
+    drop(guest);
+    let mut fresh = harness.client();
+    let mut cookie = 0i32;
+    assert_eq!(fresh.next_image(0, &mut cookie).0, err(B_BAD_VALUE));
+    assert!(fresh.team_info(0).1.argc > 0);
+}

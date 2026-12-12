@@ -25,6 +25,7 @@ use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 use crate::{
     area::{AreaTable, SharedMemory},
     dispatch,
+    image::AppLoads,
     ipc::Objects,
     sys::{self, AcceptFailure},
 };
@@ -81,6 +82,8 @@ pub struct Server {
     pub(crate) areas: Mutex<AreaTable>,
     /// The shared-memory directory, if the server has one (tests may not).
     pub(crate) shm: Option<Arc<SharedMemory>>,
+    /// App-load notifications (R2c); its own lock, a leaf.
+    pub(crate) app_loads: AppLoads,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     next_connection: AtomicU64,
@@ -99,6 +102,7 @@ impl Server {
             objects: Mutex::new(Objects::default()),
             areas: Mutex::new(AreaTable::new()),
             shm: None,
+            app_loads: AppLoads::default(),
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             next_connection: AtomicU64::new(1),

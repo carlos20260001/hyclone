@@ -165,6 +165,12 @@ impl Server {
     /// fork can come between the team's removal and its objects' and areas'.
     pub(crate) fn remove_team_locked(&self, teams: &mut Teams, pid: i32) -> Orphans {
         teams.remove_team(TeamId(pid));
+        self.orphan_objects(pid)
+    }
+
+    /// Takes out what team `pid` owns, leaving the team (an image that
+    /// ended in `exec`). The caller holds the teams lock.
+    pub(crate) fn orphan_objects(&self, pid: i32) -> Orphans {
         let (ports, semaphores) = self.objects().take_team(pid);
         let files = self.areas().take_team(pid);
         Orphans(ports, semaphores, self.released(files))
@@ -284,6 +290,7 @@ fn read_name(process: &ProcessHandle, address: i64, length: i64) -> Result<Vec<u
     Ok(name)
 }
 
+/// Writes `value` at the guest `address`.
 pub(crate) fn write<T: Plain>(
     process: &ProcessHandle,
     address: i64,

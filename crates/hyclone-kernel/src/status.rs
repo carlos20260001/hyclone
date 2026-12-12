@@ -31,6 +31,12 @@ impl Status {
     pub const NAME_NOT_FOUND: Self = Self::from_code(haiku_abi::B_NAME_NOT_FOUND);
     /// `B_BAD_THREAD_ID`.
     pub const BAD_THREAD_ID: Self = Self::from_code(haiku_abi::B_BAD_THREAD_ID);
+    /// `B_NO_MEMORY`.
+    pub const NO_MEMORY: Self = Self::from_code(haiku_abi::B_NO_MEMORY);
+    /// `ESRCH`, as the guest sees it.
+    pub const NO_SUCH_PROCESS: Self = Self::from_code(haiku_abi::HAIKU_POSIX_ESRCH);
+    /// `ENOSYS`, as the guest sees it.
+    pub const NOT_IMPLEMENTED: Self = Self::from_code(haiku_abi::HAIKU_POSIX_ENOSYS);
 
     /// The status for an error `code`. For the constants above; a zero
     /// code (`B_OK`) is a compile-time error there.

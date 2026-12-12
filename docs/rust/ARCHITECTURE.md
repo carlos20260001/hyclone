@@ -1034,3 +1034,93 @@ unshared; `set_memory_lock` sets the lock of every overlapping area whole.
 area tests on both servers); `transfer_area` (R2d); the messaging area's
 memory (`MemoryService::AcquireMemory`, used by `server_messaging.cpp`,
 R2f); areas across `exec` (R2c).
+
+
+## 20. Phase R2c: images, teams and threads
+
+On 2026-12-12 the Rust server (`hyclone-server-core/src/image.rs`,
+`team_calls.rs`) began answering the image calls and the remaining team
+and thread calls of `image.cpp`, `process.cpp`, `thread.cpp`,
+`system.cpp` and `server_apploadnotification.cpp`: `register_image`,
+`get_image_info`, `get_next_image_info`, `unregister_image`,
+`image_relocated`, `notify_loading_app`, `wait_for_app_load`, `exec`,
+`wait_for_fork_unlock`, `register_team_info`, `get_team_info`,
+`get_next_team_info`, `register_thread_info`, `get_next_thread_info`,
+`rename_thread`, `set_thread_priority`, `suspend_thread`, `resume_thread`,
+`wait_for_resume`, `register_user_thread`, `block_thread`,
+`unblock_thread`, `send_data` and `receive_data`. They reach the server
+through one delegating arm in `dispatch.rs`.
+
+- **Records:** a team's images and the information it registered live in
+  its `Team` (`hyclone-kernel`), a thread's registered name, stack,
+  semaphore and `user_thread` address in its `Thread`, all under the
+  teams lock. They go with the team; image ids are the team's own (from
+  1), so a forked child keeps its parent's.
+- **Waits:** each thread and team has an events object
+  (`ThreadEvents`, `TeamEvents`) with its own mutex, a leaf after the
+  teams lock. A call clones it out, drops the teams lock and waits with
+  its worker slot given back. Removing a thread or team marks its events
+  gone, which ends every wait on them: no waiter is left behind by a dead
+  team. `block_thread`/`unblock_thread` read and write the guest's
+  `wait_status` word under the target thread's events lock, as the C++
+  server and the system's kernel do.
+- **Identity:** the caller's team and thread are its connection's, taken
+  from the kernel at `connect`; `register_team_info` and
+  `register_thread_info` must name the caller. `fork` copies the parent's
+  images and team information into the child and releases its
+  `wait_for_fork_unlock`.
+- **exec:** `exec(true)` marks the team. A `connect` of a marked team waits
+  (no lock, slot given back) for the old image to end. When the old
+  image's last thread goes, the team stays for the new image; its ports,
+  semaphores and images go, and the mark clears. `exec(false)` (a failed
+  attempt) clears it too.
+- `haiku-abi` now binds `haiku_image_info`, `haiku_extended_image_info`,
+  `haiku_team_info` and `user_thread`; each mirror's layout is asserted
+  at compile time.
+
+Tests: 10 socket-level tests (`tests/teams.rs`) for every call and its
+errors, wake-ups across connections, one-worker-slot servers for
+`wait_for_resume`, `receive_data`, a full `send_data`, `block_thread`,
+`wait_for_app_load` and a `connect` during `exec`, the exec hand-off, and
+images leaving with their team; unit tests for team removal waking every
+kind of waiter, the exec and fork hand-offs, `/proc` parsing and the ABI
+round trip; 5 kernel tests for the events. The security suite passes.
+
+**Differences from the C++ server**, all deliberate:
+
+- Image ids start at 1 and are not reused until they wrap; a team holds
+  at most 16 384 images (`B_NO_MEMORY` beyond). `unregister_image` and
+  `image_relocated` of an unknown id are `B_BAD_VALUE` (the C++ server
+  indexes its table unchecked).
+- `notify_loading_app` passes the failure on to the waiter (the C++
+  server always reports `B_OK`). A notification expires after 3 s without
+  a polling thread.
+- `send_data` refuses a buffer above 64 KiB (the system's
+  `THREAD_MAX_MESSAGE_SIZE`) with `B_NO_MEMORY`, before reading it.
+- `suspend_thread` on the caller really suspends it, so the following
+  `wait_for_resume` waits for `resume_thread`, as the loader's debugger
+  support expects; the C++ server only changed the reported state.
+- Waits end with `B_BAD_THREAD_ID`/`B_BAD_TEAM_ID` when their thread or
+  team goes (the C++ `block_thread` kept waiting).
+- `get_team_info` reports the server's own thread and image counts
+  (`/proc` when 0); the C++ server's counts are reset to 0 by
+  `register_team_info`.
+- `get_thread_info` reports the stack the thread registered; `/proc` (the
+  main thread's start, and 0) only without one (antipattern O5).
+- A `connect` waiting for an `exec` goes on after 10 s and clears the
+  mark (the C++ server waits forever).
+
+**Kept for parity:** any team may rename, resume or unblock any thread
+and set its priority; only the calling thread may suspend itself
+(`ENOSYS` otherwise); `set_thread_priority` falls back to `SCHED_OTHER`
+without the right to real-time scheduling; `wait_for_app_load` waits 3 s,
+then `ESRCH`.
+
+**Not ported:** `get_extended_team_info` (needs the team's working
+directory and its stat from the VFS, R2e; it stays `ENOSYS`) and the team
+and thread notifications (R2f). `wait_for_team`, `wait_for_thread` and
+`spawn` are not servercalls: the loader does them on Linux (`waitpid`,
+thread joins, `fork` + `exec`), so nothing in the server changes;
+`kill_team` and `kill_thread` have no servercall in either server
+(SYSCALL-INVENTORY.md, S3). The differential harness is still to be
+written, as for R2a.

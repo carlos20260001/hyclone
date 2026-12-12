@@ -30,13 +30,9 @@ Goal: at least 100 passes. **Passes done: 28.**
 
 ## Open findings
 
-| Id | Finding | Where | Plan |
-|---|---|---|---|
-| Id | Finding | Where | Plan |
-|---|---|---|---|
-| O5 | `get_thread_info` reports every thread's stack as the main thread's start and 0: `/proc/<tid>/stat` field 28 is the process's main-thread stack and field 29 (`kstkesp`) reads 0 on current kernels (checked 2026-12-11). The C++ server does the same | `hyclone-server-core/src/thread_info.rs` | The loader allocates thread stacks; have it tell the server their bounds when a thread starts (with R2c's thread calls). Listed in C3 too |
+None.
 
-(O1–O4 were fixed in pass 3.)
+(O1–O4 were fixed in pass 3; O5 with R2c: `get_thread_info` reports the stack the loader registered.)
 
 ## Pass log
 
