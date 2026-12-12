@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 /// Objects by id. Ids start at 1 and grow; a deleted object's id is not
 /// reused until the counter wraps, so a stale id fails instead of naming a new
 /// object.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IdTable<T> {
     objects: BTreeMap<i32, T>,
     next: i32,

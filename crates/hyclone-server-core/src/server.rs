@@ -20,6 +20,7 @@ use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 
 use crate::{
     dispatch,
+    image::AppLoads,
     ipc::Objects,
     sys::{self, AcceptFailure},
 };
@@ -71,6 +72,8 @@ pub struct Server {
     /// dead processes) runs under the `teams` lock from start to end, with
     /// `registry`, `connections` and `objects` taken inside it.
     pub(crate) objects: Mutex<Objects>,
+    /// App-load notifications (R2c); its own lock, a leaf.
+    pub(crate) app_loads: AppLoads,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     next_connection: AtomicU64,
@@ -87,6 +90,7 @@ impl Server {
             teams: Mutex::new(Teams::new()),
             connections: Mutex::new(HashMap::new()),
             objects: Mutex::new(Objects::default()),
+            app_loads: AppLoads::default(),
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             next_connection: AtomicU64::new(1),

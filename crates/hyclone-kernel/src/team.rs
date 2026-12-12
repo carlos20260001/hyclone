@@ -1,6 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
+    sync::Arc,
+};
+
+use crate::{
+    IdTable,
+    events::{TeamEvents, ThreadEvents},
+    image::{Image, TeamInfo},
 };
 
 /// A team id: a guest process, and on Linux its process id.
@@ -41,7 +48,7 @@ pub struct GuestIds {
 
 /// A team: one guest process. Its id is the Linux process id, as in the C++
 /// server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Team {
     /// The team id (Linux pid).
     pub id: TeamId,
@@ -53,6 +60,15 @@ pub struct Team {
     /// had, so a team that reuses a dead one's pid is told apart from it
     /// (a stale disconnect must not end the new team).
     pub incarnation: u64,
+    /// The images its loader registered, by id. Ids are the team's own
+    /// (a forked child keeps its parent's), start at 1, and are not
+    /// reused until they wrap.
+    pub images: IdTable<Image>,
+    /// What the team registered about itself.
+    pub info: TeamInfo,
+    /// Its fork unlock and exec hand-off. Shared, so a call can wait on it
+    /// without the teams lock.
+    pub events: Arc<TeamEvents>,
 }
 
 /// A thread of a team. Its id is the Linux thread id.
@@ -60,16 +76,27 @@ pub struct Team {
 /// The id and the team are fixed: [`Teams`] files the thread under both, so
 /// they are read through [`Thread::id`] and [`Thread::team`], and only the
 /// thread's attributes can be changed through [`Teams::thread_mut`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Thread {
     id: ThreadId,
     team: TeamId,
-    /// The thread's name.
-    pub name: String,
-    /// The priority last set by `set_thread_priority`.
+    /// The thread's name: bytes, as the guest gave them, at most
+    /// [`MAX_NAME`](crate::MAX_NAME).
+    pub name: Vec<u8>,
+    /// The priority last set by `set_thread_priority` or registered.
     pub priority: i32,
-    /// Whether the thread is suspended.
-    pub suspended: bool,
+    /// The semaphore the thread said it waits on (`register_thread_info`).
+    pub sem: i32,
+    /// The registered lowest stack address.
+    pub stack_base: u64,
+    /// The registered highest stack address.
+    pub stack_end: u64,
+    /// The guest address of the thread's `user_thread` structure
+    /// (`register_user_thread`), 0 before it is registered.
+    pub user_thread: u64,
+    /// Its suspension, `block_thread` and mailbox. Shared, so a call can
+    /// wait on it without the teams lock.
+    pub events: Arc<ThreadEvents>,
 }
 
 impl Thread {
@@ -79,9 +106,13 @@ impl Thread {
         Self {
             id,
             team,
-            name: String::new(),
+            name: Vec::new(),
             priority: haiku_abi::B_NORMAL_PRIORITY,
-            suspended: false,
+            sem: 0,
+            stack_base: 0,
+            stack_end: 0,
+            user_thread: 0,
+            events: Arc::new(ThreadEvents::new()),
         }
     }
 
@@ -129,9 +160,34 @@ impl Teams {
                 ids,
                 threads: BTreeSet::new(),
                 incarnation: self.incarnations,
+                images: IdTable::new(),
+                info: TeamInfo::new(ids.uid, ids.gid),
+                events: Arc::new(TeamEvents::new()),
             },
         );
         true
+    }
+
+    /// The team with `id`, to change it.
+    pub fn team_mut(&mut self, id: TeamId) -> Option<&mut Team> {
+        self.teams.get_mut(&id)
+    }
+
+    /// The first team with an id greater than `after`, for iteration by
+    /// cookie (`get_next_team_info`).
+    #[must_use]
+    pub fn next_team_after(&self, after: TeamId) -> Option<&Team> {
+        let from = TeamId(after.0.checked_add(1)?);
+        self.teams.range(from..).next().map(|(_, team)| team)
+    }
+
+    /// The first thread of `team` with an id greater than `after`
+    /// (`get_next_thread_info`).
+    #[must_use]
+    pub fn next_thread_of(&self, team: TeamId, after: ThreadId) -> Option<&Thread> {
+        let from = ThreadId(after.0.checked_add(1)?);
+        let id = self.teams.get(&team)?.threads.range(from..).next()?;
+        self.threads.get(id)
     }
 
     /// The team with `id`.
@@ -140,12 +196,16 @@ impl Teams {
         self.teams.get(&id)
     }
 
-    /// Removes team `id` and its threads.
+    /// Removes team `id` and its threads, waking everything waiting on
+    /// them.
     pub fn remove_team(&mut self, id: TeamId) -> Option<Team> {
         let team = self.teams.remove(&id)?;
         for thread in &team.threads {
-            self.threads.remove(thread);
+            if let Some(thread) = self.threads.remove(thread) {
+                thread.events.remove();
+            }
         }
+        team.events.remove();
         Some(team)
     }
 
@@ -181,6 +241,7 @@ impl Teams {
     /// `None` if the thread was not registered.
     pub fn remove_thread(&mut self, id: ThreadId) -> Option<usize> {
         let thread = self.threads.remove(&id)?;
+        thread.events.remove();
         let team = self.teams.get_mut(&thread.team)?;
         team.threads.remove(&id);
         Some(team.threads.len())

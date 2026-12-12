@@ -67,27 +67,29 @@ impl ThreadInfo {
     #[must_use]
     pub fn of(thread: &Thread) -> Self {
         let mut name = [0u8; 32];
-        let bytes = thread.name.as_bytes();
-        let length = bytes.len().min(name.len() - 1);
-        name[..length].copy_from_slice(&bytes[..length]);
+        let length = thread.name.len().min(name.len() - 1);
+        name[..length].copy_from_slice(&thread.name[..length]);
 
+        // What the thread registered first, as the C++ server starts from
+        // its record; /proc then overrides the state, times, stack and
+        // priority.
         let mut info = Self {
             thread: thread.id().0,
             team: thread.team().0,
             name,
             state: haiku_abi::haiku_thread_state_B_THREAD_RUNNING,
             priority: thread.priority,
-            sem: 0,
+            sem: thread.sem,
             padding: 0,
             user_time: 0,
             kernel_time: 0,
-            stack_base: 0,
-            stack_end: 0,
+            stack_base: thread.stack_base,
+            stack_end: thread.stack_end,
         };
         if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", thread.id())) {
             info.fill_from_stat(&stat, crate::sys::clock_ticks());
         }
-        if thread.suspended {
+        if thread.events.is_suspended() {
             info.state = haiku_abi::haiku_thread_state_B_THREAD_SUSPENDED;
         }
         info
@@ -136,7 +138,7 @@ mod tests {
                     0 0 0 0 0 0 17 3 0 7";
         let mut thread =
             hyclone_kernel::Thread::new(hyclone_kernel::ThreadId(-1), hyclone_kernel::TeamId(-1));
-        thread.name = "worker".into();
+        thread.name = b"worker".to_vec();
         thread.priority = 10;
         let mut info = ThreadInfo::of(&thread);
         info.fill_from_stat(stat, 100);

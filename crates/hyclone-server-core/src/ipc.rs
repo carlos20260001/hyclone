@@ -162,6 +162,12 @@ impl Server {
     /// fork can come between the team's removal and its objects'.
     pub(crate) fn remove_team_locked(&self, teams: &mut Teams, pid: i32) -> Orphans {
         teams.remove_team(TeamId(pid));
+        self.orphan_objects(pid)
+    }
+
+    /// Takes out what team `pid` owns, leaving the team (an image that
+    /// ended in `exec`). The caller holds the teams lock.
+    pub(crate) fn orphan_objects(&self, pid: i32) -> Orphans {
         let (ports, semaphores) = self.objects().take_team(pid);
         Orphans(ports, semaphores)
     }
@@ -249,24 +255,24 @@ impl From<MessageInfo> for MessageInfoAbi {
 }
 
 /// An `int` argument, as C++ receives it from the word: its low 32 bits.
-fn int(arg: i64) -> i32 {
+pub(crate) fn int(arg: i64) -> i32 {
     let [a, b, c, d, ..] = arg.to_le_bytes();
     i32::from_le_bytes([a, b, c, d])
 }
 
 /// An `unsigned int` argument: its low 32 bits.
-fn uint(arg: i64) -> u32 {
+pub(crate) fn uint(arg: i64) -> u32 {
     let [a, b, c, d, ..] = arg.to_le_bytes();
     u32::from_le_bytes([a, b, c, d])
 }
 
 /// A `size_t` or pointer argument: the word's bits, unsigned.
-fn size(arg: i64) -> usize {
+pub(crate) fn size(arg: i64) -> usize {
     usize::try_from(arg.cast_unsigned()).unwrap_or(usize::MAX)
 }
 
 /// The calling process, to read and write its memory.
-fn caller(server: &Server, pid: i32) -> Result<ProcessHandle, Status> {
+pub(crate) fn caller(server: &Server, pid: i32) -> Result<ProcessHandle, Status> {
     server.registry.handle(pid).map_err(|_| Status::BAD_VALUE)
 }
 
@@ -280,7 +286,12 @@ fn read_name(process: &ProcessHandle, address: i64, length: i64) -> Result<Vec<u
     Ok(name)
 }
 
-fn write<T: Plain>(process: &ProcessHandle, address: i64, value: &T) -> Result<(), Status> {
+/// Writes `value` at the guest `address`.
+pub(crate) fn write<T: Plain>(
+    process: &ProcessHandle,
+    address: i64,
+    value: &T,
+) -> Result<(), Status> {
     process
         .write(RemotePtr::new(size(address)), value)
         .map_err(|_| Status::BAD_ADDRESS)

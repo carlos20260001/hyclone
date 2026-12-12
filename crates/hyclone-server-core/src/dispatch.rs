@@ -9,6 +9,7 @@ use hyclone_proto::{Request, ServercallId};
 use crate::{
     ipc::{self, Orphans},
     server::{Connection, Server},
+    team_calls,
     thread_info::ThreadInfo,
 };
 
@@ -58,6 +59,9 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 ServercallId::GetServerPid => i64::from(std::process::id()),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
+                call if team_calls::handles(call) => {
+                    team_calls::dispatch(server, connection, call, request.args)
+                }
                 call => match ipc::dispatch(server, context.pid, call, request.args) {
                     Some(result) => value(result),
                     None => i64::from(HAIKU_POSIX_ENOSYS),
@@ -88,7 +92,7 @@ fn context(server: &Server, connection: u64) -> Option<Context> {
 /// guest's 0 (`server_usermap.cpp` maps the owner to the system's single
 /// user); others pass through. The C++ server's full user map, built from
 /// /etc/passwd and /etc/group, is not ported yet.
-fn guest_id(host: u32, owner: u32) -> u32 {
+pub(crate) fn guest_id(host: u32, owner: u32) -> u32 {
     if host == owner { 0 } else { host }
 }
 
@@ -111,6 +115,9 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         euid: guest_id(ids.euid, owner_uid),
         egid: guest_id(ids.egid, owner_gid),
     };
+
+    // A team in `exec`: its old image ends first (no lock held here).
+    team_calls::wait_for_exec(server, pid);
 
     // From here to the end under the teams lock: the process is held, a
     // stale team of a dead process with this pid goes, and the team and
@@ -189,8 +196,7 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
         return;
     }
     if teams.remove_thread(ThreadId(tid)) == Some(0) {
-        let orphans = server.remove_team_locked(&mut teams, pid);
-        server.registry.detach(pid);
+        let orphans = team_calls::team_emptied_locked(server, &mut teams, pid);
         drop(teams);
         drop(orphans);
     }
@@ -217,6 +223,7 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
         .ok_or(Status::BAD_VALUE)
         .map(|ids| {
             teams.add_team(TeamId(child), ids);
+            team_calls::forked_locked(&mut teams, context.pid, child);
         });
     drop(teams);
     drop(orphans);
