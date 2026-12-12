@@ -14,5 +14,9 @@ path = "src/main.rs"
 [dependencies]
 hyclone-server-core.workspace = true
 
+[dev-dependencies]
+# To hand the server a listener as fd 3 in the socket-activation test.
+libc.workspace = true
+
 [lints]
 workspace = true

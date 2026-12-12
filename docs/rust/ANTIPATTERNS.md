@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 24.**
+Goal: at least 100 passes. **Passes done: 25.**
 
 ## Open findings
 
@@ -546,6 +546,22 @@ New categories: `Drop` doing fallible work; a seed corpus for the fuzzer.
   design (pass 15), and with `panic = "abort"` no `Drop` runs while
   unwinding.
 
+### Pass 25 — 2026-12-12
+
+New category: behaviour tested only in pieces, never end to end (socket
+activation, changed in passes 14 and 17).
+
+- **fixed** (new): `hyclone-server/tests/activation.rs` starts the server
+  as systemd does: a listening socket as fd 3, `LISTEN_PID` (through a
+  `sh -c '… exec'` wrapper, so it is the server's own pid) and
+  `LISTEN_FDS=1`; the server must answer on that socket and create no
+  `server.sock` of its own. Passes.
+- Found while writing it: `dup2(fd, 3)` does nothing when `fd` already is
+  3, not even clear close-on-exec, so the descriptor closed at `exec` and
+  the first version of the test saw no server. The test clears the flag
+  directly in that case. No other Rust code calls `dup2`; monika's
+  `dup2(fd, fd)` case was handled in S2.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked
@@ -586,11 +602,12 @@ Try at least one of these each pass; move it to the log when done.
   connection map): can a caller break what the container keeps?
 - `clippy::nursery` and `restriction` lints as a scan (`indexing_slicing`,
   `arithmetic_side_effects` on the `hpkg` and server code only).
-- An end-to-end test of socket activation (a listener passed as fd 3 with
-  `LISTEN_PID`/`LISTEN_FDS`, as systemd does).
 - Tests that only exercise the smallest case (one chunk, one entry, one
   thread): pass 17's bug hid behind one. Look for others.
 - `execve` under a held pidfd: the "same process" may run another program
   meanwhile; does anything assume it does not?
 - When R2a writes `PortInfo`, `SemaphoreInfo` and message info into guest
   memory, give each the field-by-field layout asserts `ThreadInfo` has.
+- End-to-end tests for the other paths covered only in pieces: the
+  connection limit through the real binary, the runtime directory's
+  refusals (the security suite covers these from the C++ side's tests).
