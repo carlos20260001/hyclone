@@ -211,17 +211,91 @@ leaf), with debug lock ranks (tooling 4). No lock across `mmap` or
 
 ## R2c: images, teams, threads
 
-**S:** `spawn`/`exec` hand-offs take the new process's identity from its
-pidfd, never from the caller's claim (as `fork` does since phase 1);
-`send_data`'s buffer is bounded; `kill_thread`/`kill_team` (missing in
-the C++ server, SYSCALL-INVENTORY.md) only reach the caller's own teams
-under the system's rules; image paths are recorded, never opened, by the
-server.
+Port done 2026-12-12 (ARCHITECTURE.md §20). S and D phases partly done.
 
-**D:** `wait_for_team`, `wait_for_thread` and `receive_data` block: each
-gets a one-slot test, and the waits are woken by team removal (no waiter
-left behind by a dead team). PID reuse is handled through pidfds, never
-by PID alone.
+**Inventory** (every argument guest-controlled unless noted):
+`register_image` (an address and a size, which must be the structure's:
+reads 1136 bytes), `get_image_info`/`get_next_image_info` (ids, a cookie
+address, an output address and size), `unregister_image`,
+`image_relocated` (an id), `notify_loading_app` (a status),
+`wait_for_app_load` (a team id: waits up to 3 s), `exec` (a flag),
+`wait_for_fork_unlock` (waits for the parent's `fork`),
+`register_team_info`/`get_team_info`/`get_next_team_info` (addresses, a
+team id: reads `/proc/<team>`), `register_thread_info` (reads 104 bytes),
+`get_next_thread_info`, `rename_thread` (a name and length),
+`set_thread_priority` (a thread id and priority: `sched_setscheduler` on
+a registered guest thread), `suspend_thread`/`resume_thread`/
+`wait_for_resume`, `register_user_thread` (an address the server later
+reads and writes), `block_thread` (flags, timeout), `unblock_thread` (a
+thread id and a status the server writes into that thread's team),
+`send_data` (a buffer and length the server copies and holds),
+`receive_data`.
+
+**S items**
+
+- [x] Identity: the caller's team and thread are its connection's, from
+      the kernel; `register_team_info` and `register_thread_info` must
+      name the caller (`B_NOT_ALLOWED` otherwise, tested); `fork` only
+      registers a real child (phase 1). `spawn` is the loader's `fork` +
+      `exec`, so it goes through `fork`'s check.
+- [x] Bounds before allocation: `send_data` refuses more than 64 KiB
+      before reading; names are read only as far as kept (31 bytes);
+      the image and info structures are read only at their exact size;
+      a team holds at most 16 384 images; app-load notifications are one
+      per team and expire after 3 s.
+- [x] Image paths are recorded, never opened.
+- [x] No panic on guest input: slices are cut with `min`, the
+      `wait_status` address is a wrapping add (a bad one only fails the
+      guest I/O), counts saturate.
+- [x] Hostile-client tests for the errors: bad addresses, wrong sizes,
+      oversized `send_data`, claims for another team or thread, unknown
+      ids.
+- [ ] Totals: senders waiting on a full mailbox each hold their buffer
+      (up to 64 KiB × connections). Read the buffer after the mailbox is
+      free, or bound per team.
+- [ ] Permissions (parity, to decide): any team may rename, resume or
+      unblock any thread and set its priority. `unblock_thread` makes the
+      server write a guest-chosen status into the target team's
+      `user_thread`; the system confines some of these to the caller's
+      team.
+- [ ] `set_thread_priority` acts on a tid: there is no pidfd form of
+      `sched_setscheduler`, so a thread that died and whose tid was reused
+      (by a process of the same user) before its disconnect is seen could
+      be rescheduled. Check the tid against the team's pidfd-held pid
+      (`/proc/<pid>/task/<tid>`) first.
+- [ ] `kill_team`/`kill_thread`: no servercall in either server; when S3
+      adds them, only the caller's own teams under the system's rules.
+- [ ] Fuzz target for the 24 calls (tooling item 5).
+- [ ] Pending guest writes across `exec` (antipattern pass 26,
+      accepted): the server could drop them when it learns of an `exec`.
+
+**D items**
+
+- [x] Lock inventory and order documented (`team_calls.rs`, `image.rs`):
+      teams → objects → object state, with each thread's and team's
+      events at the object-state level; `AppLoads` is its own leaf.
+- [x] No registry lock across a wait: every wait clones the events out
+      and waits with the slot given back.
+- [x] One-slot tests: `wait_for_resume`, `receive_data`, a full
+      `send_data`, `block_thread`, `wait_for_app_load`, a `connect`
+      during `exec` (`tests/teams.rs`); `wait_for_fork_unlock` and every
+      thread wait in `a_removed_team_wakes_every_waiter_and_drops_its_images`.
+- [x] Waits are woken by team removal (and thread removal): tested.
+- [x] PID reuse: guest memory goes through the registry's pidfds
+      (`unblock_thread` writes the target team through its handle).
+- [ ] `block_thread`/`unblock_thread` do guest memory I/O under the
+      target thread's events lock (as the system does, so an unblock
+      cannot slip between the check and the wait). A guest whose
+      `user_thread` page blocks (`userfaultfd`) stalls the unblockers of
+      that thread, each holding a worker slot. Same class as R2a's
+      "guest memory I/O holds a worker slot".
+- [ ] A dead client's wait (`wait_for_resume`, `receive_data`,
+      `block_thread` with no timeout) ends only when its team is removed,
+      which needs its own connection to end: as R2a, watch the socket or
+      pidfd during waits.
+- [ ] Stress harness with watchdog (tooling items 2 and 3).
+- [ ] Independent audit of `image.rs`, `team_calls.rs` and the kernel
+      events.
 
 ## R2d: server-to-client requests
 
