@@ -56,7 +56,7 @@ Steps in one group can usually run in parallel; a step lists what it needs.
 | 24 | C3 The parity quirks, fixed in the Rust server | C++ fixes | R2g | 3–5 days | [C3](specs/C3-parity-quirks.md) |
 | 25 | R3 The loader in Rust | Rust | R2g | 4–6 weeks | [R3](specs/R3-loader.md) |
 | 26 | R4 monika in Rust | Rust | R3, S1–S3 | 6–10 weeks | [R4](specs/R4-monika.md) |
-| 27 | R5 Remove the C++ code | Rust | R2g, R3, R4 | 1 week | [R5](specs/R5-remove-cpp.md) |
+| 27 | R5 Remove the C++ code (file by file as each replacement passes its gates: [plan](../rust/REMOVAL.md)) | Rust | R2g, R3, R4 | 1 week | [R5](specs/R5-remove-cpp.md) |
 | — | G4 Seamless windows (research) | GUI | G2, Nexus | 3–6 weeks spike | [G4](specs/G4-seamless-windows.md) |
 | — | A1 arm64 | Platform | R4 | 4–8 weeks | [A1](specs/A1-arm64.md) |
 

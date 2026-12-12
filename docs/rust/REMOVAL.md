@@ -1,0 +1,129 @@
+# Removing the C and C++ code, file by file
+
+The port replaces C and C++ in slices (ARCHITECTURE.md §9), so the old code
+goes in slices too: a file is deleted when, and only when, its Rust
+replacement has passed the gates below. Nothing is removed in one sweep at
+the end. R5 ([spec](../goals/specs/R5-remove-cpp.md)) is the last of these
+removals, not a separate project.
+
+This file is the plan and the tracker: the rules, then one row per group of
+files with its current state. Update the row in the same commit that moves a
+group to its next state.
+
+## States
+
+Every C/C++ file (or group of files that only make sense together) is in
+one state:
+
+| State | Meaning |
+|---|---|
+| **C** | Only the C/C++ implementation exists. |
+| **R0** | A Rust implementation exists and is tested on its own, but nothing in the product uses it. |
+| **R1** | The product can use the Rust implementation, behind a build option or switch that is **off** by default. |
+| **R2** | The Rust implementation is the **default**; the C/C++ one is still built and can be switched back on. |
+| **R3** | The C/C++ files are deleted. |
+
+A group moves one state at a time, each move its own commit (or PR), and
+each guarded by a gate.
+
+## Gates
+
+### C → R0 (a replacement exists)
+
+- The Rust code covers everything the C/C++ files do for their callers (or
+  the row says what it leaves out, and why that is no loss).
+- Unit tests, and a **differential test** against the C/C++ implementation
+  on the same inputs: output compared byte for byte or field by field (as
+  `hpkg`'s 33-package parity, `hyclone-convert`'s 400-case fixture).
+- Parsers of untrusted input are fuzzed (`fuzz/`), with the hostile-input
+  seeds (`write_fuzz_seeds`).
+- The antipattern gates pass (docs/rust/ANTIPATTERNS.md): every `unsafe`
+  documented, no lossy casts, no panics on input.
+
+### R0 → R1 (wired in, off by default)
+
+- A build option or runtime switch selects the Rust code (as
+  `HYCLONE_RUST_HPKG`, `HYCLONE_RUST_SERVER`), and CI builds and tests
+  **both** settings.
+- Where the boundary is C ABI, it is checked at compile time against the C
+  header (constants, layout and signatures, as `hyclone-server-ffi` since
+  antipattern passes 20 and 21).
+- The end-to-end tests pass with the switch on: guest `bash`, the
+  `system_servers.sh` test (G1), the security suite for anything the server
+  does, and the prefix comparison for anything that writes files (the same
+  tree with either implementation).
+
+### R1 → R2 (Rust by default)
+
+- CI has run both settings green for at least two weeks of pushes, or ten
+  runs, whichever is longer.
+- No open finding in ANTIPATTERNS.md or a C3 parity quirk is about this
+  group, or each is recorded as accepted.
+- The switch is flipped in its own commit, which says how to switch back.
+
+### R2 → R3 (delete)
+
+- One release (or four weeks) on the default with no switch-back needed.
+- **Nothing else needs the files**: no other C/C++ file includes or calls
+  them (`grep`, and the build without them), no test or tool compiles them.
+- **The differential tests are frozen first**: wherever a Rust test compares
+  against output the C/C++ code produces at test time, that output is saved
+  as a golden fixture (as `hpkg/tests/fixtures/tipster.dump`) before the
+  C/C++ goes, so the comparison keeps its meaning. The `xtask` dumpers that
+  compile the C/C++ code (`xtask/cpp/`) are removed in the same commit.
+
+## The removal commit
+
+One commit per group, containing:
+
+1. The deleted `.c`/`.cpp`/`.h` files.
+2. Their `CMakeLists.txt` entries, and the build option or switch with its
+   fallback code (both settings collapse to the Rust one).
+3. The FFI facade, if this group was its last user (and its `extern "C"`
+   functions, header, and the `xtask bindgen` generation for them).
+4. Golden fixtures for the frozen differential tests, and the `xtask` C++
+   dumpers removed.
+5. The docs: this file's row (state R3, with the commit), ARCHITECTURE.md's
+   record, GOALS.md if a step completes, and any spec naming the files.
+6. CI and the local gates green: `cargo fmt --check`, clippy with `-D
+   warnings`, `cargo test --workspace`, ctest, the guest end-to-end tests.
+
+## What stays until the end
+
+Some C/C++ must outlive its own replacement, because other C/C++ still
+depends on it:
+
+- **`shared_headers/`**: the guest-facing ABI headers. monika and the loader
+  (C++) include them, and `xtask bindgen` generates `haiku-abi` from them.
+  They stay while any C/C++ is built (R4), then become `haiku-abi`'s own
+  source of truth or are replaced by Rust definitions checked against the
+  system's headers.
+- **`servercall_defs.h`**: the protocol's numbering. While any C++ speaks
+  the protocol, `hyclone-proto` generates its table from this header; at
+  the end (R5) the direction flips and the Rust table becomes the source.
+- **`tests/security/peer_auth_test.cpp`**: a test client, not product code;
+  it tests whichever server runs. Rewrite it in Rust when the C++ server is
+  gone, or keep it as a language-neutral client.
+- **The guest objects** (built from the system's own sources) are not
+  HyClone's C++ and are never removed by this plan.
+
+## The files
+
+State as of 2026-12-12. Lines are `.c`/`.cpp` only.
+
+| Group | Files | Lines | Rust replacement | State | Next gate | Milestone |
+|---|---|---|---|---|---|---|
+| Package reader | `libhpkg/src/{AttributeIterator,HpkStringTable}.cpp`, `Heap/*`, `Compat/ByteSource.cpp`, `Model/{Attribute,AttributeId}.cpp` and their headers | ~1100 | `crates/hpkg` (parity on 33 packages, fuzzed) through `hyclone-server-ffi` | **R1** (`HYCLONE_RUST_HPKG`, off) | R1→R2: CI green on both settings; then C2 flips the default | C2 |
+| Package extraction front end | `libhpkg/src/HpkgFileExtractor.cpp`, `FileHelper.cpp`, `Helpers/StringHelpers.cpp`, `Model/{FileAttributesValues,PkgUrl,PkgVersion}.cpp` | ~500 | `HpkgFileExtractorRust.cpp` (the C++ side of the FFI) for the extractor; the rest moves with `hpkgvfs` | **C** (with an R1 twin) | Removed with the reader (R3) for the parser parts; the rest with R2e | C2, R2e |
+| FFI facade | `libhpkg/src/HpkgFileExtractorRust.cpp`, `crates/hyclone-server-ffi` | ~200 | — (it *is* the bridge) | bridge | Deleted when no C++ calls the Rust reader: with the C++ server (R2g) | R2g |
+| Value conversions | `monika/linux/errno_conversion.cpp`, `fcntl_conversion.cpp` (+ headers) | ~300 | `crates/hyclone-convert` (400-case parity fixture) | **R0** (monika cannot call Rust yet) | R0→R1: needs monika in Rust or a `no_std` C ABI shim | R4 |
+| Kernel objects | `hyclone_server/port.cpp`, `hsemaphore.cpp`, `server_workers.cpp`, `id_map.h`, the thread/team records in `process.cpp` | ~2500 | `crates/hyclone-kernel` | **R0** (the Rust server does not serve these calls yet) | R0→R1: R2a's servercalls, then `HYCLONE_RUST_SERVER` | R2a, R2g |
+| Peer authentication, runtime dir | `hyclone_server/sys/linux/{server_peer,server_runtime}.cpp`, parts of `server_main.cpp`, `process.cpp` | ~800 | `crates/hyclone-auth`, `hyclone-server-core` (security suite passes) | **R0** | With the whole server (R2g) | R2g |
+| Rest of the server | `hyclone_server/**` not listed above (VFS, `fs/*`, messaging, notifications, node monitor, debugger, areas, images, …) | ~10000 | R2b–R2f | **C** | Each R2x step brings its files to R0 | R2b–R2f, R2g |
+| `hpkgvfs_analyze` | `hpkgvfs_analyze/**` | ~1700 | part of R2e (the VFS) | **C** | R2e | R2e |
+| Loader | `haiku_loader/**` | ~5200 | R3 | **C** | R3 | R3 |
+| monika | `monika/**` (and its `.S` files) | ~7700 | R4 | **C** | R4 | R4 |
+| `xtask` C++ dumpers | `xtask/cpp/*` | ~160 | — (test tools) | tool | Removed with the code they dump, after its goldens are frozen | with each group |
+
+When a step completes a group's move, change its **State** and **Next gate**
+here in the same commit.
