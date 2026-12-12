@@ -68,6 +68,79 @@ pub(crate) fn make_dir(dir: BorrowedFd<'_>, name: &[u8], mode: u32) -> io::Resul
     }
 }
 
+/// How [`open_file_at`] opens a file in a directory, never following a
+/// final symlink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenAt {
+    /// An existing file, read-only.
+    Read,
+    /// A new file, read-write, mode 0600; an existing name is an error
+    /// (`O_EXCL`), so nothing already there is ever truncated.
+    CreateNew,
+}
+
+/// `openat(dir, name, …)` for a regular file, close-on-exec, without
+/// following a final symlink.
+pub(crate) fn open_file_at(dir: BorrowedFd<'_>, name: &[u8], how: OpenAt) -> io::Result<OwnedFd> {
+    let name = cstring(name)?;
+    let flags = libc::O_CLOEXEC
+        | libc::O_NOFOLLOW
+        | match how {
+            OpenAt::Read => libc::O_RDONLY,
+            OpenAt::CreateNew => libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+        };
+    let mode: libc::c_uint = 0o600;
+    // SAFETY: `name` is NUL-terminated and outlives the call; `dir` is a
+    // valid descriptor; the mode is passed as the variadic third argument,
+    // as openat expects with O_CREAT (and ignores without it).
+    let fd = check(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode) })?;
+    // SAFETY: openat returned a new descriptor this function now owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Whether this process may open the file behind `fd` for reading, and for
+/// writing too if `write`: `faccessat` on its `/proc/self/fd` link with the
+/// effective ids. It checks what an `open` through that link would, without
+/// opening the file (no side effects of opening a device or a FIFO).
+pub(crate) fn may_open(fd: BorrowedFd<'_>, write: bool) -> bool {
+    let Ok(path) = cstring(format!("/proc/self/fd/{}", fd.as_raw_fd()).as_bytes()) else {
+        return false;
+    };
+    let mode = if write {
+        libc::R_OK | libc::W_OK
+    } else {
+        libc::R_OK
+    };
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0 }
+}
+
+/// The next stretch of data in `fd` at or after `from`, skipping holes
+/// (`SEEK_DATA`, `SEEK_HOLE`): `(start, end)`, or `None` past the last.
+pub(crate) fn next_data(fd: BorrowedFd<'_>, from: u64) -> io::Result<Option<(u64, u64)>> {
+    let from =
+        libc::off_t::try_from(from).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: lseek on a valid descriptor has no memory effects.
+    let start = unsafe { libc::lseek(fd.as_raw_fd(), from, libc::SEEK_DATA) };
+    if start < 0 {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(libc::ENXIO) {
+            Ok(None)
+        } else {
+            Err(error)
+        };
+    }
+    // SAFETY: as above.
+    let end = unsafe { libc::lseek(fd.as_raw_fd(), start, libc::SEEK_HOLE) };
+    if end < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let unsigned = |offset: libc::off_t| {
+        u64::try_from(offset).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+    };
+    Ok(Some((unsigned(start)?, unsigned(end)?)))
+}
+
 /// The owner and permission bits of an open file.
 pub(crate) fn owner_and_mode(fd: BorrowedFd<'_>) -> io::Result<(u32, u32)> {
     let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();

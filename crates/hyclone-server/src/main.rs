@@ -10,7 +10,7 @@
 
 use std::{process::ExitCode, sync::Arc, thread};
 
-use hyclone_server_core::{RuntimeDir, Server, default_path};
+use hyclone_server_core::{RuntimeDir, SHM, Server, default_path};
 
 fn main() -> ExitCode {
     let foreground = std::env::args().skip(1).any(|a| a == "--foreground");
@@ -27,10 +27,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(e) = runtime.prepare_shm() {
-        eprintln!("hyclone_server: {e}");
-        return ExitCode::FAILURE;
-    }
+    let shm = match runtime.prepare_shm() {
+        Ok(shm) => shm,
+        Err(e) => {
+            eprintln!("hyclone_server: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let listener = match runtime.listen() {
         Ok(listener) => listener,
         Err(e) => {
@@ -44,7 +47,7 @@ fn main() -> ExitCode {
         "HyClone server (Rust) listening in {}",
         runtime.path().display()
     );
-    let server = Arc::new(Server::new(workers));
+    let server = Arc::new(Server::new(workers).with_shared_memory(shm, &runtime.path().join(SHM)));
     server.serve(&listener);
     ExitCode::SUCCESS
 }

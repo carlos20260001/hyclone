@@ -98,6 +98,15 @@ impl ProcessHandle {
         self.pidfd.send_signal(signal)
     }
 
+    /// A copy of the process's descriptor `fd` ([`PidFd::get_fd`]).
+    ///
+    /// # Errors
+    ///
+    /// The process has exited, has no such descriptor, or may not be traced.
+    pub fn duplicate_fd(&self, fd: i32) -> Result<std::os::fd::OwnedFd, AuthError> {
+        self.pidfd.get_fd(fd)
+    }
+
     /// Reads a value from the process.
     ///
     /// # Errors

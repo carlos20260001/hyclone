@@ -956,3 +956,81 @@ are exactly the differences listed above.
 **Not done yet:** the security and deadlock phases in
 docs/rust/HARDENING.md.
 
+## 19. Phase R2b: areas
+
+On 2026-12-12 the Rust server began answering the 13 area and memory
+servercalls of `area.cpp` (`register_area`, `share_area`,
+`get_shared_area_path`, `transfer_area`, `get_area_info`,
+`get_next_area_info`, `unregister_area`, `set_area_protection`,
+`resize_area`, `area_for`, `unmap_memory`, `set_memory_protection`,
+`set_memory_lock`) and the shared files of `server_memory.cpp`.
+
+- **What the server does:** a guest maps memory itself and registers the
+  range; the server keeps records (`hyclone_kernel::Areas`: by id, by
+  team, and the files behind shared areas, counted by device and inode).
+  A cloneable area is shared through a file the server creates in
+  `<runtime dir>/shm/`, named after the area (`O_CREAT|O_EXCL|O_NOFOLLOW`
+  on the directory's descriptor); the guest maps it by the path the server
+  writes back, and a clone maps the same path (`get_shared_area_path`).
+  An area mapped from the guest's own file is shared with its descriptor,
+  which the server copies with `pidfd_getfd` and holds. No descriptor is
+  passed to a client: the protocol passes paths, as the C++ server does.
+- **Registry and locks:** `Server::areas` is the third registry. Order:
+  teams → areas; the areas lock is never held with the objects lock, nor
+  across guest memory I/O, file creation, copy or removal. A call that
+  creates an area registers it under the teams lock, so a team being
+  removed cannot miss it. No area call blocks (none gives its worker slot
+  back).
+- **Ownership:** a team's areas go with it (`Server::remove_team_locked`);
+  a file goes with its last area, removed or closed after the locks are
+  released (`area::Released`). `fork` records the child's copies of the
+  parent's areas under the teams lock and copies the shared, privately
+  mapped areas' files after it.
+- **ABI:** `haiku-abi` binds `haiku_area_info`; the server reads and
+  writes it as `AreaInfoAbi`, with its two padding gaps as fields, layout
+  asserted at compile time.
+
+Tests: 11 socket-level tests (`tests/areas.rs`: every call and its errors,
+a shared file mapped twice and seen from both mappings, a descriptor-backed
+share, a clone holding the file, a team's areas and files going with it, a
+forked child's copies), 12 kernel unit tests (splits, limits, reference
+counts, fork copies) and 1 unit test for the sparse copy. The security
+suite passes.
+
+**Differences from the C++ server**, all deliberate:
+
+- Bounds before anything is created: at most 65536 areas per team (the
+  host's `vm.max_map_count` is about 65530), 2²⁰ in total, and 4096 held
+  guest descriptors; beyond them `B_NO_MEMORY`, before anything changes. A
+  range whose end does not fit in an address is `B_BAD_VALUE`.
+- `set_memory_protection` over the tail or middle of an area registers the
+  changed piece; the C++ loop stops one piece short and drops it.
+- `share_area` only shares the caller's own areas (the C++ server lets a
+  team point another team's area at a fresh, empty file). Sharing an area
+  that already has a file releases the old file's reference (the C++
+  server leaks it).
+- `get_shared_area_path` of another team's area needs `B_CLONEABLE_AREA`,
+  else `B_NOT_ALLOWED`, as the system's `clone_area`; the guest library
+  makes the same check itself (returning `B_BAD_VALUE`) right after.
+- A guest's descriptor is copied with `pidfd_getfd`, not reopened through
+  `/proc/<pid>/fd`: no `open` of a device or FIFO in the server and no
+  reused-PID window. Writability, which decides as in the C++ server, is
+  asked with `faccessat` on the copy.
+- A forked child's file copy keeps the source's holes (a large sparse area
+  costs nothing to copy) and is created with `O_EXCL` (the C++ server
+  truncates whatever has the name). The copy runs with no lock held.
+- A stored area name always ends in NUL.
+- `transfer_area` checks its arguments as the C++ server does, then
+  answers `B_NOT_SUPPORTED`: the transfer is a request to the target
+  thread, which needs server-to-client requests (R2d).
+
+**Kept for parity:** `get_area_info` and `get_next_area_info` describe any
+team's areas; sharing by path twice fails with `B_NO_MEMORY` (the file is
+already there); a file-backed area's path query is `B_ENTRY_NOT_FOUND`; a
+forked child's copies of areas that were not privately mapped are
+unshared; `set_memory_lock` sets the lock of every overlapping area whole.
+
+**Not done yet:** the differential harness against the C++ server (S4's
+area tests on both servers); `transfer_area` (R2d); the messaging area's
+memory (`MemoryService::AcquireMemory`, used by `server_messaging.cpp`,
+R2f); areas across `exec` (R2c).

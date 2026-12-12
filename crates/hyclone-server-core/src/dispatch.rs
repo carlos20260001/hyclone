@@ -7,6 +7,7 @@ use hyclone_kernel::{GuestIds, Status, TeamId, Teams, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
+    area,
     ipc::{self, Orphans},
     server::{Connection, Server},
     thread_info::ThreadInfo,
@@ -58,7 +59,9 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 ServercallId::GetServerPid => i64::from(std::process::id()),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
-                call => match ipc::dispatch(server, context.pid, call, request.args) {
+                call => match ipc::dispatch(server, context.pid, call, request.args)
+                    .or_else(|| area::dispatch(server, context.pid, call, request.args))
+                {
                     Some(result) => value(result),
                     None => i64::from(HAIKU_POSIX_ENOSYS),
                 },
@@ -218,8 +221,15 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
         .map(|ids| {
             teams.add_team(TeamId(child), ids);
         });
+    // The child's areas are recorded with the child (teams → areas); the
+    // files it gets copies of are copied once the lock is released.
+    let copies = match result {
+        Ok(()) => area::fork_locked(server, context.pid, child),
+        Err(_) => Vec::new(),
+    };
     drop(teams);
     drop(orphans);
+    area::finish_fork(server, child, copies);
     result
 }
 

@@ -197,17 +197,96 @@ Port done 2026-12-12 (ARCHITECTURE.md §18). Phases open.
 
 ## R2b: areas and shared memory
 
-**S:** area sizes and counts bounded before any `memfd`/`mmap`; a clone
-checks the source team's protection flags as the system does; descriptors
-passed to clients over the socket (`SCM_RIGHTS`) are only ever the
-area's own, sealed against growth when the area is fixed-size;
-`resize_area` cannot shrink memory another team has mapped without the
-system's semantics; no host file is ever mapped as an area.
+Port done 2026-12-12 (ARCHITECTURE.md §19). Phases partly done.
 
-**D:** the area registry becomes the third registry: the lock order
-gains it explicitly (teams → objects → areas, or areas as its own
-leaf), with debug lock ranks (tooling 4). No lock across `mmap` or
-`ftruncate` of large sizes.
+**S items**
+
+- [x] Inventory (`area.rs` module documentation): 13 calls. Guest-controlled:
+      every id, address, size, protection, lock, mapping, offset, buffer
+      address and capacity, the descriptor number of `share_area`, the
+      area description of `register_area` (read whole, 88 bytes). What a
+      call can make the server do: allocate a record (`register_area`,
+      splits, `fork`), create and size a file in `shm/` (`share_area`),
+      copy one (`fork`), hold a guest's descriptor (`share_area` with a
+      descriptor), remove files (any call that drops an area's last
+      reference). No call allocates by a guest size: paths are the
+      server's own, and the copy buffer is a fixed 64 KiB.
+- [x] Bounds before allocation: 65536 areas per team, 2²⁰ in total, 4096
+      held descriptors, each checked before the record or file is made
+      (splits are counted whole first; `B_NO_MEMORY` with nothing
+      changed). An area's end must fit in an address. A shared file's
+      size is the area's, set with `ftruncate` (sparse: no memory until
+      the guest writes through its own mapping, which counts against the
+      guest).
+- [x] Sparse copies: a forked child's copy keeps holes
+      (`SEEK_DATA`/`SEEK_HOLE`), so a huge, mostly empty cloneable area
+      cannot make the server write gigabytes of zeros (test
+      `a_copy_keeps_data_and_holes`).
+- [x] Permissions compared with the C++ server: only the owner may
+      unregister, resize, protect, unmap, lock, share or transfer its
+      areas (C++: the same, except `share_area`, which took any team's
+      area: now refused). `get_shared_area_path` of another team's area
+      needs `B_CLONEABLE_AREA` (C++: any). `get_area_info` and
+      `get_next_area_info` describe any team's areas (parity; the system
+      allows it too).
+- [x] No host file mapped as an area by the server: the server never
+      maps memory. It only opens files it created in `shm/` (by name,
+      `O_NOFOLLOW`, relative to the directory's descriptor; names are area
+      ids), and the guest's own descriptors through `pidfd_getfd`, which
+      the kernel allows only for a process the server may trace. Nothing
+      is opened by a guest-supplied path.
+- [x] Descriptors to clients: none are passed (`SCM_RIGHTS` is not used;
+      the protocol passes paths). The R2b plan's sealing item does not
+      apply while that holds.
+- [x] No panic on guest input: no indexing or unchecked arithmetic on
+      guest values (ranges use checked or saturating arithmetic; pieces
+      are cut inside ranges already checked to overlap).
+- [ ] `resize_area` and shrinking memory other teams map: the server only
+      records the new size (parity); the guest resizes its own mapping.
+      The shared file keeps its size, so a clone never loses pages it
+      mapped. Decide whether the file should follow (the system resizes
+      the area's cache for every mapping).
+- [ ] Per-team total of shared bytes: the files live in the user's tmpfs
+      and count against it, as the C++ server's; no per-team cap yet.
+- [ ] Squatting `shm/` names: a guest (same user) can create a file named
+      after a future area id in `shm/`, making that area's `share_area`
+      fail with `B_NO_MEMORY` (O_EXCL). Parity with the C++ server; the
+      system has no such namespace. Could be closed with an `O_TMPFILE` +
+      `linkat` or a random name.
+- [ ] Fuzz target for the 13 calls (tooling item 5).
+- [ ] Differential tests against the C++ server (S4's area tests).
+- [ ] `unsafe` audit by a second reader: `sys::open_file_at`,
+      `sys::may_open`, `sys::next_data`, `PidFd::get_fd`.
+
+**D items**
+
+- [x] Lock inventory and order (`area.rs` module documentation): one new
+      mutex, `Server::areas`. Order teams → areas; never held with the
+      objects lock (`remove_team_locked` takes and releases them one after
+      the other); not held across guest memory I/O, file creation,
+      `ftruncate`, copy or unlink (`share_area` looks the area up, creates
+      the file unlocked, writes the path, then looks the area up again;
+      removals run when `Released` drops, after the locks).
+- [x] No blocking call: no area call waits on another call, so no worker
+      slot is given back and no one-slot test is needed. `fork`'s file
+      copy holds its slot while it copies (bounded by the data the guest
+      wrote).
+- [x] Teardown: a team removed while it registers an area cannot leave
+      the area behind (registration under the teams lock); one removed
+      while `share_area` creates a file has the file removed when the area
+      is not found again (`share_new_file`); a forked child removed before
+      its copies are attached has them removed (`finish_fork`). Tested:
+      `a_team_that_leaves_takes_its_areas_and_files` and the kernel tests.
+- [ ] Debug lock ranks (tooling 4): not built yet. With three registries
+      and the areas lock a leaf, a rank check would assert teams (1) →
+      objects (2) and teams (1) → areas (2), objects and areas never
+      together.
+- [ ] Stress harness with watchdog (tooling 2 and 3), with area calls in
+      the mix.
+- [ ] Independent audit of `area.rs` and `hyclone-kernel/src/area.rs`
+      (a subagent working from the code alone).
+- [ ] Walks under the areas lock are O(team's areas) (`area_for`,
+      `next_by_address`, splits); bounded by the per-team limit.
 
 ## R2c: images, teams, threads
 

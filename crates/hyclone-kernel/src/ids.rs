@@ -48,6 +48,12 @@ impl<T> IdTable<T> {
         self.objects.get(&id)
     }
 
+    /// The object with `id`, to change it.
+    #[must_use]
+    pub fn get_mut(&mut self, id: i32) -> Option<&mut T> {
+        self.objects.get_mut(&id)
+    }
+
     /// Removes and returns the object with `id`.
     pub fn remove(&mut self, id: i32) -> Option<T> {
         self.objects.remove(&id)
