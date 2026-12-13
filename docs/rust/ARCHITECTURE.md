@@ -1373,3 +1373,44 @@ size and times must stay untouched, `/dev/fd` and `/proc/self/root`
 (magic links), symlink and bind cycles, hidden names, `..` after symlinks
 and in a chroot, mounts and unmounts — and 7 unit tests (paths, the inode
 hash bit for bit, the user map, entry ref eviction).
+
+### 22.3 Slice 2: the servercalls
+
+`hyclone-server-core/src/fs_calls.rs` answers `read_fs_info`,
+`next_device`, `mount`, `unmount`, `read_stat`, `write_stat`,
+`transform_dirent`, `register_fd`, `register_fd1`,
+`register_parent_dir_fd`, `register_dup_fd`, `unregister_fd`, `setcwd`,
+`getcwd`, `change_root`, `get_root`, `normalize_path`, `vchroot_expandat`,
+`register_entry_ref`, `register_entry_ref_child` and `get_entry_ref`,
+through one delegating dispatch arm. The server binary mounts the standard
+volumes of `$HPREFIX` (or `~/.hprefix`); without a prefix these calls are
+`ENOSYS`.
+
+- **I/O contexts:** each team's root, working directory and descriptor
+  paths (`Server::io`), created under the teams lock, removed with the team
+  (`remove_team_locked`), copied to a forked child (`fork`), kept across
+  `exec` as in the C++ server. Order: teams → io, a leaf; never held across
+  guest memory, the VFS or a wait. No call blocks.
+- **ABI:** `StatAbi` and `FsInfoAbi` mirror `haiku_stat` and
+  `haiku_fs_info` with their padding as fields, every offset asserted
+  against `haiku-abi`; the dirent header's offsets are written out (bindgen
+  cannot bind its flexible array).
+- **Bounds:** paths, names and mount arguments at most 4096 bytes
+  (`B_NAME_TOO_LONG`, checked before reading), a stat at most 128 bytes, a
+  dirent 27–512 bytes (`B_BAD_VALUE`), 65 536 descriptors per team
+  (`B_NO_MEMORY`).
+
+**Differences from the C++ server**, all deliberate: `vchroot_expandat` of
+a hidden name or an unmounted path writes nothing (the C++ server writes
+the VFS path as the host path); `transform_dirent` writes back at most the
+size the guest gave, and hashes a bind mount's inode as `read_stat` does;
+the unchecked sizes above; `setcwd`/`change_root` without `respectChroot`
+store the path normalized; with no prefix the server still starts.
+
+Tests: 7 socket-level tests (`tests/vfs.rs`) over a temporary prefix —
+translation and stat, symlink and `..` escapes (absolute, relative, a
+magic link through `/SystemRoot/proc/self/root`, a cycle) with a host file
+that must stay untouched, descriptors, `fchdir`, `chroot`, entry refs and
+dirents, devices and a bind mount through `mount`/`unmount`, hostile
+lengths and addresses, a team's context going with it — and a unit test
+for the fork copy and removal. The security suite passes.

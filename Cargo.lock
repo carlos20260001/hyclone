@@ -58,6 +58,7 @@ dependencies = [
  "haiku-abi",
  "hyclone-proto",
  "hyclone-server-core",
+ "hyclone-vfs",
  "libc",
 ]
 
@@ -69,6 +70,7 @@ dependencies = [
  "hyclone-auth",
  "hyclone-kernel",
  "hyclone-proto",
+ "hyclone-vfs",
  "libc",
  "thiserror",
 ]

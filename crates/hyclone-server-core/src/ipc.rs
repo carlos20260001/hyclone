@@ -165,6 +165,7 @@ impl Server {
     /// fork can come between the team's removal and its objects' and areas'.
     pub(crate) fn remove_team_locked(&self, teams: &mut Teams, pid: i32) -> Orphans {
         teams.remove_team(TeamId(pid));
+        crate::fs_calls::team_removed_locked(self, pid);
         self.orphan_objects(pid)
     }
 

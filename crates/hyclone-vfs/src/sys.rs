@@ -63,6 +63,12 @@ fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     }
 }
 
+/// The user and group this process runs as.
+pub(crate) fn current_user() -> (u32, u32) {
+    // SAFETY: getuid and getgid have no preconditions and cannot fail.
+    unsafe { (libc::getuid(), libc::getgid()) }
+}
+
 /// Whether `name` is one plain component: not empty, `.` or `..`, and
 /// without `/` or NUL.
 pub(crate) fn is_component(name: &[u8]) -> bool {

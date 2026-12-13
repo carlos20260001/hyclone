@@ -72,6 +72,13 @@ pub struct UserMap {
 }
 
 impl UserMap {
+    /// The map for a server running as this process's user and group.
+    #[must_use]
+    pub fn of_this_process() -> Self {
+        let (uid, gid) = crate::sys::current_user();
+        Self { uid, gid }
+    }
+
     /// The guest's view of a host user.
     #[must_use]
     pub fn guest_uid(self, host: u32) -> u32 {
