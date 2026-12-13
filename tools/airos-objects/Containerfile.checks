@@ -44,14 +44,12 @@ RUN cargo +1.99.1 install --locked --version ${CARGO_FUZZ_VERSION} \
 # vendored to /opt/std-vendor, in versioned directories so they can sit
 # beside the workspace's own vendor/ (tools/run-checks.sh merges the two).
 ENV MIRI_SYSROOT=/opt/miri/sysroot
-RUN XDG_CACHE_HOME=/opt/miri-build cargo +${NIGHTLY} miri setup \
-    && mkdir -p /opt/miri \
-    && mv /opt/miri-build/miri/${NIGHTLY}-x86_64-unknown-linux-gnu ${MIRI_SYSROOT} \
-    && rm -rf /opt/miri-build \
+# (With MIRI_SYSROOT set, `cargo miri setup` builds into it.)
+RUN cargo +${NIGHTLY} miri setup \
     && cd "$(rustc +${NIGHTLY} --print sysroot)/lib/rustlib/src/rust/library" \
     && cargo +${NIGHTLY} vendor --locked --versioned-dirs /opt/std-vendor > /dev/null
 
- rebuilds only this layer. cargo-deny looks
+# Last, so a new database pin rebuilds only this layer. cargo-deny looks
 # for it under deny.toml's db-path, in a directory named after the
 # database URL, and takes a lock file beside it (so the parent is
 # writable). The checks run as the invoking user, hence safe.directory.
