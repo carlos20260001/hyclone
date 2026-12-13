@@ -4,16 +4,18 @@
 //! (`hyclone-proto`), so the C++ loader and monika can use it unchanged.
 //!
 //! Ported so far: the runtime directory and socket (with the fork's phase 1
-//! checks), peer authentication, `connect`, `disconnect`, `request_ack`'s
-//! claim check, `get_server_pid`, `fork`, `get_thread_info`, the port and
-//! semaphore calls (R2a, `ipc`), the area calls (R2b, `area`), and the
-//! image, team and thread calls (R2c, `image`, `team_calls`). Every other
-//! call returns `ENOSYS`.
+//! checks), peer authentication, `connect`, `disconnect`, `get_server_pid`,
+//! `fork`, `get_thread_info`, the port and semaphore calls (R2a, `ipc`),
+//! the area calls (R2b, `area`), the image, team and thread calls (R2c,
+//! `image`, `team_calls`), and requests to guest threads with
+//! `request_ack`, `request_read` and `request_reply` (R2d, `requests`).
+//! Every other call returns `ENOSYS`.
 
 mod area;
 mod dispatch;
 mod image;
 mod ipc;
+mod requests;
 mod runtime;
 mod server;
 mod sys;
@@ -22,6 +24,7 @@ mod thread_info;
 
 pub use image::APP_LOAD_TIMEOUT;
 pub use ipc::MAX_MESSAGE_SIZE;
+pub use requests::{REQUEST_TIMEOUT, request_signal};
 pub use runtime::{RuntimeDir, SHM, SOCKET, default_path};
 pub use server::{MAX_CONNECTIONS, Server};
 pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE};

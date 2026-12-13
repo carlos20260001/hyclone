@@ -230,3 +230,37 @@ fn a_sweep_forgets_the_dead_and_keeps_the_living() {
     // Below the next sweep's size, nothing is looked at.
     assert!(registry.sweep().is_empty());
 }
+
+/// A thread signal reaches only the process's own live threads: this
+/// thread, or another thread of this process, but not another process's
+/// thread, nor a thread that has ended.
+#[test]
+fn thread_signals_go_only_to_the_processs_own_threads() {
+    let registry = Registry::new();
+    let me = this_process(&registry).pid();
+    let handle = registry.handle(me).unwrap();
+    // Signal 0 only checks.
+    handle.signal_thread(gettid(), 0).unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let other = std::thread::spawn(move || {
+        tx.send(gettid()).unwrap();
+        done_rx.recv().unwrap();
+    });
+    let other_tid = rx.recv().unwrap();
+    handle.signal_thread(other_tid, 0).unwrap();
+    done_tx.send(()).unwrap();
+    other.join().unwrap();
+    // Joined: the thread has ended.
+    assert!(handle.signal_thread(other_tid, 0).is_err());
+
+    let child = Child::fork();
+    assert!(matches!(
+        handle.signal_thread(child.pid, 0),
+        Err(AuthError::Refused(_))
+    ));
+    child.finish();
+    assert!(handle.signal_thread(0, 0).is_err());
+    assert!(handle.signal_thread(-1, 0).is_err());
+}

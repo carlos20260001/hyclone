@@ -50,9 +50,11 @@
 //! - A forked child's copy of a shared file is made without filling its
 //!   holes, so a large sparse area costs no memory to copy, and is created
 //!   with `O_EXCL` (the C++ server truncates whatever has that name).
-//! - `transfer_area` checks its arguments as the C++ server does, then
-//!   answers `B_NOT_SUPPORTED`: it needs a request to the target thread,
-//!   which arrives with server-to-client requests (R2d).
+//! - `transfer_area` (R2d) gives the caller the area the target cloned
+//!   and its address, after checking that the area the target names is
+//!   one of the target's team. The C++ server returns the target's answer
+//!   before ever writing the address (its success test is `status !=
+//!   B_OK` on an area id), and would look up any team's area.
 
 use std::{
     fs::File,
@@ -70,7 +72,7 @@ use std::{
 
 use haiku_abi::{
     B_32_BIT_FULL_LOCK, B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_FULL_LOCK, B_LAZY_LOCK,
-    B_NAME_TOO_LONG, B_NO_LOCK, B_NO_MEMORY, B_NOT_SUPPORTED,
+    B_NAME_TOO_LONG, B_NO_LOCK, B_NO_MEMORY,
 };
 use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
 use hyclone_kernel::{
@@ -264,7 +266,7 @@ pub(crate) fn dispatch(
             done(get_shared_area_path(server, pid, int(a1), (a2, size(a3))))
         }
         ServercallId::TransferArea => {
-            done(transfer_area(server, pid, (int(a1), int(a4)), a2, int(a5)))
+            transfer_area(server, pid, (int(a1), int(a4)), (a2, uint(a3)), int(a5))
         }
         ServercallId::GetAreaInfo => done(get_area_info(server, pid, int(a1), a2)),
         ServercallId::GetNextAreaInfo => {
@@ -505,15 +507,56 @@ fn get_shared_area_path(
         .map_err(|_| Status::BAD_ADDRESS)
 }
 
-/// `transfer_area`: checks its arguments as the C++ server does; the
-/// transfer itself needs a request to `target` (R2d).
+/// The arguments of a transfer request, as the loader reads them
+/// (`TransferAreaRequestArgs` in `requests.h`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TransferAreaRequest {
+    /// `REQUEST_ID_transfer_area`.
+    id: u32,
+    /// The shared area to clone.
+    transferred: i32,
+    /// The area whose name and protection the clone takes.
+    base: i32,
+    /// Where to put the clone.
+    address_spec: u32,
+    /// The address the caller asked for.
+    address: u64,
+}
+
+/// `REQUEST_ID_transfer_area`.
+const REQUEST_ID_TRANSFER_AREA: u32 = 0;
+
+const _: () = {
+    assert!(size_of::<TransferAreaRequest>() == 24);
+    assert!(offset_of!(TransferAreaRequest, address) == 16);
+};
+
+impl TransferAreaRequest {
+    /// The request's bytes, in the order the loader reads them.
+    fn to_bytes(self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(size_of::<Self>());
+        bytes.extend_from_slice(&self.id.to_ne_bytes());
+        bytes.extend_from_slice(&self.transferred.to_ne_bytes());
+        bytes.extend_from_slice(&self.base.to_ne_bytes());
+        bytes.extend_from_slice(&self.address_spec.to_ne_bytes());
+        bytes.extend_from_slice(&self.address.to_ne_bytes());
+        bytes
+    }
+}
+
+/// `transfer_area`: asks thread `target` (a team id names its main thread)
+/// to clone the caller's shared area `id`, named and protected as `base`,
+/// at the address in the caller's `*address` (with `address_spec`). On
+/// success the caller's `*address` gets the clone's address, and the reply
+/// is its id; the target's error otherwise.
 fn transfer_area(
     server: &Server,
     pid: i32,
     (id, base): (i32, i32),
-    address: i64,
+    (address, address_spec): (i64, u32),
     target: i32,
-) -> Result<(), Status> {
+) -> Result<i64, Status> {
     {
         let areas = server.areas();
         let area = areas.get_own(pid, id).ok_or(Status::BAD_VALUE)?;
@@ -522,13 +565,39 @@ fn transfer_area(
             return Err(Status::BAD_VALUE);
         }
     }
-    let _: u64 = caller(server, pid)?
+    let process = caller(server, pid)?;
+    let wanted: u64 = process
         .read(RemotePtr::new(size(address)))
         .map_err(|_| Status::BAD_ADDRESS)?;
-    if server.teams().thread(ThreadId(target)).is_none() {
-        return Err(Status::BAD_VALUE);
+    let target_team = server
+        .teams()
+        .thread(ThreadId(target))
+        .map(|thread| thread.team())
+        .ok_or(Status::BAD_VALUE)?;
+    let request = TransferAreaRequest {
+        id: REQUEST_ID_TRANSFER_AREA,
+        transferred: id,
+        base,
+        address_spec,
+        address: wanted,
+    };
+    let answer = crate::requests::send(server, target, request.to_bytes())?;
+    // The answer is the target's word: an area id, or an error status.
+    let clone = i32::try_from(answer).map_err(|_| Status::BAD_VALUE)?;
+    if clone < 0 {
+        return Err(Status::new(clone).unwrap_or(Status::BAD_VALUE));
     }
-    Err(Status::from_code(B_NOT_SUPPORTED))
+    let at = {
+        let areas = server.areas();
+        let area = areas
+            .get_own(target_team.0, clone)
+            .ok_or(Status::BAD_VALUE)?;
+        u64::try_from(area.info.address).map_err(|_| Status::BAD_VALUE)?
+    };
+    process
+        .write(RemotePtr::new(size(address)), &at)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    Ok(i64::from(clone))
 }
 
 fn get_area_info(server: &Server, pid: i32, id: i32, address: i64) -> Result<(), Status> {

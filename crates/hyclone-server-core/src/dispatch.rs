@@ -9,6 +9,7 @@ use hyclone_proto::{Request, ServercallId};
 use crate::{
     area,
     ipc::{self, Orphans},
+    requests,
     server::{Connection, Server},
     team_calls,
     thread_info::ThreadInfo,
@@ -41,12 +42,15 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
         Some(ServercallId::Connect) => reply(connect(server, connection, peer, a1, a2)),
         Some(ServercallId::RequestAck) => {
             // As for connect, the claimed process and thread must be the
-            // peer's. No request is ever pending yet (requests are not ported),
-            // so a valid claim still finds nothing to acknowledge.
+            // peer's.
+            let (Ok(pid), Ok(tid)) = (i32::try_from(a1), i32::try_from(a2)) else {
+                return i64::from(B_NOT_ALLOWED);
+            };
             if !claim_is_peers(peer, a1, a2) {
+                eprintln!("Connection {connection} claimed pid {pid} tid {tid}: refused");
                 return i64::from(B_NOT_ALLOWED);
             }
-            i64::from(B_BAD_VALUE)
+            value(requests::acknowledge(server, connection, (pid, tid)))
         }
         Some(call) => {
             let Some(context) = context(server, connection) else {
@@ -58,6 +62,10 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     i64::from(B_OK)
                 }
                 ServercallId::GetServerPid => i64::from(std::process::id()),
+                ServercallId::RequestRead => {
+                    reply(requests::read(server, connection, context.pid, a1))
+                }
+                ServercallId::RequestReply => reply(requests::reply(server, connection, a1)),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
                 call => match ipc::dispatch(server, context.pid, call, request.args)
@@ -182,6 +190,7 @@ fn sweep_dead(server: &Server, teams: &mut Teams) -> Vec<Orphans> {
 /// too, and the server stops holding the process. A connection whose team
 /// was replaced (its process died and the pid was reused) touches nothing.
 pub(crate) fn disconnect(server: &Server, connection: u64) {
+    requests::forget(server, connection);
     let mut teams = server.teams();
     let Some(Connection {
         pid,
