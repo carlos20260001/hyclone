@@ -259,6 +259,10 @@ pub enum DecompressBlockError {
         expected_len: usize,
         remaining_bytes: usize,
     },
+    DecompressedSizeTooLarge {
+        max: usize,
+        at_least: usize,
+    },
     DecompressLiteralsError(DecompressLiteralsError),
     LiteralsSectionParseError(LiteralsSectionParseError),
     SequencesHeaderParseError(SequencesHeaderParseError),
@@ -294,6 +298,9 @@ impl core::fmt::Display for DecompressBlockError {
                 write!(f,
                     "Malformed section header. Says literals would be this long: {expected_len} but there are only {remaining_bytes} bytes left",
                 )
+            }
+            DecompressBlockError::DecompressedSizeTooLarge { max, at_least } => {
+                write!(f, "Malformed block wanted to generate {at_least} bytes of decompressed content, maximun is: {max}")
             }
             DecompressBlockError::DecompressLiteralsError(e) => write!(f, "{e:?}"),
             DecompressBlockError::LiteralsSectionParseError(e) => write!(f, "{e:?}"),
@@ -417,6 +424,7 @@ impl core::fmt::Display for DecodeBufferError {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum DictionaryDecodeError {
+    NotEnoughBytes,
     BadMagicNum { got: [u8; 4] },
     FSETableError(FSETableError),
     HuffmanTableError(HuffmanTableError),
@@ -436,6 +444,10 @@ impl std::error::Error for DictionaryDecodeError {
 impl core::fmt::Display for DictionaryDecodeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            DictionaryDecodeError::NotEnoughBytes => write!(
+                f,
+                "The raw bytes did not contain a full valid zstd dictionary"
+            ),
             DictionaryDecodeError::BadMagicNum { got } => {
                 write!(
                     f,
@@ -467,7 +479,7 @@ impl From<HuffmanTableError> for DictionaryDecodeError {
 pub enum FrameDecoderError {
     ReadFrameHeaderError(ReadFrameHeaderError),
     FrameHeaderError(FrameHeaderError),
-    WindowSizeTooBig { requested: u64 },
+    WindowSizeTooBig { requested: u64, max: u64 },
     DictionaryDecodeError(DictionaryDecodeError),
     FailedToReadBlockHeader(BlockHeaderReadError),
     FailedToReadBlockBody(DecodeBlockContentError),
@@ -506,12 +518,10 @@ impl core::fmt::Display for FrameDecoderError {
             FrameDecoderError::FrameHeaderError(e) => {
                 write!(f, "{e:?}")
             }
-            FrameDecoderError::WindowSizeTooBig { requested } => {
+            FrameDecoderError::WindowSizeTooBig { requested, max } => {
                 write!(
                     f,
-                    "Specified window_size is too big; Requested: {}, Max: {}",
-                    requested,
-                    crate::common::MAX_WINDOW_SIZE,
+                    "Specified window_size is too big; Requested: {requested}, Max: {max}",
                 )
             }
             FrameDecoderError::DictionaryDecodeError(e) => {
@@ -680,6 +690,7 @@ impl From<HuffmanTableError> for DecompressLiteralsError {
 pub enum ExecuteSequencesError {
     DecodebufferError(DecodeBufferError),
     NotEnoughBytesForSequence { wanted: usize, have: usize },
+    TooManyBytesGenerated { max: usize, decoded: usize },
     ZeroOffset,
 }
 
@@ -693,6 +704,12 @@ impl core::fmt::Display for ExecuteSequencesError {
                 write!(
                     f,
                     "Sequence wants to copy up to byte {wanted}. Bytes in literalsbuffer: {have}"
+                )
+            }
+            ExecuteSequencesError::TooManyBytesGenerated { max, decoded } => {
+                write!(
+                    f,
+                    "Executing sequences produced more decoded bytes than allowed for one block: {decoded}, maximum is: {max}"
                 )
             }
             ExecuteSequencesError::ZeroOffset => {

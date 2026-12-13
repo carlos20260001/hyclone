@@ -38,7 +38,7 @@ hyclone-proto = { path = "crates/hyclone-proto" }
 libc = { version = "0.2", default-features = false }
 # Pure-Rust decompression for hpkg heaps (no C code to vendor and compile).
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
-ruzstd = { version = "0.8", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 thiserror = "2"
 
 [workspace.lints.rust]

@@ -13,7 +13,7 @@
 edition = "2018"
 rust-version = "1.87"
 name = "ruzstd"
-version = "0.8.3"
+version = "0.9.1"
 authors = ["Moritz Borcherding <moritz.borcherding@web.de>"]
 build = false
 exclude = [
@@ -51,7 +51,6 @@ dict_builder = [
 fuzz_exports = []
 hash = ["dep:twox-hash"]
 rustc-dep-of-std = [
-    "dep:compiler_builtins",
     "dep:core",
     "dep:alloc",
 ]
@@ -60,6 +59,10 @@ std = []
 [lib]
 name = "ruzstd"
 path = "src/lib.rs"
+
+[[example]]
+name = "compression_ratio"
+path = "examples/compression_ratio.rs"
 
 [[bench]]
 name = "decode_all"
@@ -70,10 +73,6 @@ harness = false
 version = "1.0.0"
 optional = true
 package = "rustc-std-workspace-alloc"
-
-[dependencies.compiler_builtins]
-version = "0.1.2"
-optional = true
 
 [dependencies.core]
 version = "1.0.0"

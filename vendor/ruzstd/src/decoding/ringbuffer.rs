@@ -47,6 +47,8 @@ impl RingBuffer {
     /// Return the amount of available space (in bytes) of the buffer.
     pub fn free(&self) -> usize {
         let (x, y) = self.free_slice_lengths();
+
+        // We always keep one free slot as a sentinel
         (x + y).saturating_sub(1)
     }
 
@@ -74,11 +76,20 @@ impl RingBuffer {
         // SAFETY: if we were succesfully able to construct this layout when we allocated then it's also valid do so now
         let current_layout = unsafe { Layout::array::<u8>(self.cap).unwrap_unchecked() };
 
-        // Always have at least 1 unused element as the sentinel.
-        let new_cap = usize::max(
-            self.cap.next_power_of_two(),
-            (self.cap + amount).next_power_of_two(),
-        ) + 1;
+        // We always need at least 1 unused element as the sentinel, so add 1 to the required capacity
+        let required = self.cap + amount;
+
+        // We still grow exponentionally but only when the demand exceeds 2^k + 2 blocks
+        // This is where the demand commonly settles when we have reached the window size (commonly a 2^k)
+        // And the user code is regularly collecting chunks of decoded data
+        const SLACK: usize = 2 * crate::common::MAX_BLOCK_SIZE as usize;
+        let new_cap = if required <= SLACK {
+            usize::max(self.cap.next_power_of_two(), required.next_power_of_two()) + 1
+        } else {
+            (required - SLACK).next_power_of_two() + SLACK + 1
+        };
+
+        vprintln!("Reallocate ringbuffer to fit: {} KB", new_cap / 1024);
 
         // Check that the capacity isn't bigger than isize::MAX, which is the max allowed by LLVM, or that
         // we are on a >= 64 bit system which will never allow that much memory to be allocated
@@ -195,17 +206,12 @@ impl RingBuffer {
     /// by the buffer.
     // SAFETY: other code relies on this pointing to initialized halves of the buffer only
     fn data_slice_lengths(&self) -> (usize, usize) {
-        let len_after_head;
-        let len_to_tail;
-
         // TODO can we do this branchless?
-        if self.tail >= self.head {
-            len_after_head = self.tail - self.head;
-            len_to_tail = 0;
+        let (len_after_head, len_to_tail) = if self.tail >= self.head {
+            (self.tail - self.head, 0)
         } else {
-            len_after_head = self.cap - self.head;
-            len_to_tail = self.tail;
-        }
+            (self.cap - self.head, self.tail)
+        };
         (len_after_head, len_to_tail)
     }
 
@@ -235,17 +241,12 @@ impl RingBuffer {
     // at the beginning/end of the buffer. Everything else must be initialized
     /// Returns the size of the two unoccupied sections of memory used by the buffer.
     fn free_slice_lengths(&self) -> (usize, usize) {
-        let len_to_head;
-        let len_after_tail;
-
         // TODO can we do this branchless?
-        if self.tail < self.head {
-            len_after_tail = self.head - self.tail;
-            len_to_head = 0;
+        let (len_after_tail, len_to_head) = if self.tail < self.head {
+            (self.head - self.tail, 0)
         } else {
-            len_after_tail = self.cap - self.tail;
-            len_to_head = self.head;
-        }
+            (self.cap - self.tail, self.head)
+        };
         (len_to_head, len_after_tail)
     }
 

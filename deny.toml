@@ -1,0 +1,37 @@
+# cargo-deny policy for the workspace (docs/rust/ANTIPATTERNS.md, "Tools in
+# use"). Run offline in the checks image (tools/airos-objects/Containerfile.checks):
+#
+#   cargo deny --offline check --disable-fetch
+#
+# The advisory database is the one the image pins; nothing is fetched.
+
+[graph]
+all-features = true
+
+[advisories]
+# The RustSec database as the checks image holds it.
+db-path = "/opt/advisory-dbs"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+# Unmaintained or unsound crates fail too, not only vulnerable ones.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# The licences the vendored crates use today; a new one is a reviewed
+# change here.
+allow = ["MIT", "Apache-2.0", "0BSD", "Zlib", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies inside the workspace have no version.
+allow-wildcard-paths = true
+
+[sources]
+# Crates only from crates.io (through vendor/), never from a git URL or
+# another registry.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

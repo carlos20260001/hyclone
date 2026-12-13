@@ -664,6 +664,49 @@ across lock scopes.**
   layouts asserted field by field, the other new `unsafe` blocks' SAFETY
   comments, `unwrap` in tests only.
 
+## Tools in use
+
+Added 2026-12-13, run in the checks image
+(`tools/airos-objects/Containerfile.checks`, on top of the build image,
+offline like every build). Each tool's origin was checked before it was
+added, so that nothing in the chain is a look-alike or a hijacked package:
+
+1. **crates.io owners** (`/api/v1/crates/<name>/owners`) are the project's
+   known maintainers or its organisation's publishing team.
+2. **The repository** the crate names exists under that organisation on
+   GitHub, is active and not archived, and its `Cargo.toml` publishes
+   exactly that crate name (the crates.io `repository` field is
+   self-declared, so it is checked from the other side).
+3. **Pinned versions**, installed with `cargo install --locked` (the
+   tool's own lock file; every crate checked against the crates.io index
+   checksums) or, for toolchains, by rustup from `static.rust-lang.org`
+   (SHA-256 checked against the release manifest).
+
+| Tool | What for | Source and owner checked | Pin |
+|---|---|---|---|
+| Miri | undefined behaviour in `unsafe` code, on the pure crates | `rust-lang/miri`, the Rust project; rustup component | `nightly-2026-12-12` |
+| ThreadSanitizer | data races in the server's socket tests | rustc itself (`-Zsanitizer=thread`), with `rust-src` | same nightly |
+| cargo-deny | known vulnerabilities (RustSec), licences, crate sources, wildcards | `EmbarkStudios/cargo-deny`; crates.io owner `embark-studios` | 0.22.3 |
+| RustSec advisory database | what cargo-deny checks against | `rustsec/advisory-db`, the Rust Secure Code working group (`cargo-audit` owners include `github:rustsec:working-group`) | commit `9af89d8` (2026-12-11) |
+| cargo-fuzz / libfuzzer-sys | fuzzing (already in `fuzz/`) | `rust-fuzz/cargo-fuzz`, `rust-fuzz/libfuzzer`; owners include `github:rust-fuzz:publishers` | as vendored |
+| loom | model checking of the kernel objects' locking | `tokio-rs/loom`; owners `carllerche`, `github:tokio-rs:core`. Its dependencies: `tracing`, `tracing-subscriber` (`github:tokio-rs:publish-tracing`), `cfg-if` (`rust-lang-owner`), `scoped-tls` (`alexcrichton`), `generator` (`Xudong-Huang`, its author; ~98 M downloads) | 0.7.3, a test-only dependency under `cfg(loom)` |
+
+`cargo-audit` (`rustsec/rustsec`) was checked too, and left out: cargo-deny
+covers the same advisory check, and one tool is less to trust.
+
+Run with `tools/run-checks.sh deny|miri|tsan|all`. Status on 2026-12-13:
+
+- **cargo-deny:** runs. Its first run found **RUSTSEC-2026-0344**: the
+  zstd decoder `ruzstd` 0.8.3, which `hpkg` uses on untrusted packages,
+  could be made to allocate gigabytes by an input under 128 KB. Upgraded
+  to 0.9.1 (the same author; no new dependencies). The 62 packages at
+  hand (prefix and system packages, zlib and zstd) give dumps identical
+  to 0.8.3's, which were identical to the C++ reader's. Now: advisories,
+  bans, licences and sources all pass.
+- **Miri, ThreadSanitizer:** the image now prepares what they need
+  offline; their first runs are not done yet.
+- **Fuzz target for the dispatcher, loom:** not started.
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked

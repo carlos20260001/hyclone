@@ -1,0 +1,66 @@
+# Checks image: the build image plus the analysis tools of
+# docs/rust/ANTIPATTERNS.md "Tools in use". Built on top of
+# hyclone-objects-env, which it leaves unchanged; the checks run in it with
+# --network=none like every build.
+#
+#   podman build -t hyclone-checks-env -f tools/airos-objects/Containerfile.checks tools/airos-objects
+#
+# Every tool comes from its upstream project at a pinned version, and its
+# origin was checked before it was added (crates.io owners, the GitHub
+# organisation publishing that crate name; ANTIPATTERNS.md "Tools in use"):
+#
+# - nightly Rust with Miri and the standard library sources (for
+#   ThreadSanitizer): rustup, from static.rust-lang.org; rustup checks each
+#   download's SHA-256 against the release manifest.
+# - cargo-deny (EmbarkStudios/cargo-deny): `cargo install --locked`, so the
+#   tool's own lock file is used and every crate is checked against the
+#   crates.io index checksums.
+# - the RustSec advisory database (rustsec/advisory-db), at a pinned commit:
+#   cargo-deny reads it offline. Moving the pin is a reviewed change here.
+# - cargo-fuzz (rust-fuzz/cargo-fuzz): `cargo install --locked`, as
+#   cargo-deny. The fuzz targets themselves fetch `libfuzzer-sys`
+#   (rust-fuzz/libfuzzer) through fuzz/Cargo.lock.
+ARG BASE=localhost/hyclone-objects-env:latest
+FROM ${BASE}
+
+ARG NIGHTLY=nightly-2026-12-12
+ARG CARGO_DENY_VERSION=0.22.3
+ARG ADVISORY_DB_COMMIT=9af89d8dc6de67777f9d58b78106c8add835ea2b
+
+RUN rustup toolchain install ${NIGHTLY} --profile minimal \
+        --component miri,rust-src,llvm-tools \
+    && cargo +1.99.1 install --locked --version ${CARGO_DENY_VERSION} \
+        --root /opt/checks cargo-deny
+
+ARG CARGO_FUZZ_VERSION=0.13.2
+RUN cargo +1.99.1 install --locked --version ${CARGO_FUZZ_VERSION} \
+        --root /opt/checks cargo-fuzz
+
+# Miri and ThreadSanitizer both build the standard library themselves, and
+# need its crates.io dependencies, which the offline checks cannot fetch.
+# Done once here, from the Rust project's own lock file for that library
+# (checksums checked): Miri's standard library is built and kept in
+# MIRI_SYSROOT, and the sources for `-Zbuild-std` (ThreadSanitizer) are
+# vendored to /opt/std-vendor, in versioned directories so they can sit
+# beside the workspace's own vendor/ (tools/run-checks.sh merges the two).
+ENV MIRI_SYSROOT=/opt/miri/sysroot
+RUN XDG_CACHE_HOME=/opt/miri-build cargo +${NIGHTLY} miri setup \
+    && mkdir -p /opt/miri \
+    && mv /opt/miri-build/miri/${NIGHTLY}-x86_64-unknown-linux-gnu ${MIRI_SYSROOT} \
+    && rm -rf /opt/miri-build \
+    && cd "$(rustc +${NIGHTLY} --print sysroot)/lib/rustlib/src/rust/library" \
+    && cargo +${NIGHTLY} vendor --locked --versioned-dirs /opt/std-vendor > /dev/null
+
+ rebuilds only this layer. cargo-deny looks
+# for it under deny.toml's db-path, in a directory named after the
+# database URL, and takes a lock file beside it (so the parent is
+# writable). The checks run as the invoking user, hence safe.directory.
+ARG ADVISORY_DB_DIR=/opt/advisory-dbs/advisory-db-3157b0e258782691
+RUN git clone --quiet https://github.com/rustsec/advisory-db ${ADVISORY_DB_DIR} \
+    && git -C ${ADVISORY_DB_DIR} checkout --quiet --detach ${ADVISORY_DB_COMMIT} \
+    && git -C ${ADVISORY_DB_DIR} log -1 --format='advisory-db %H %cs' \
+    && chmod 1777 /opt/advisory-dbs \
+    && git config --system --add safe.directory ${ADVISORY_DB_DIR}
+
+ENV PATH=/opt/checks/bin:${PATH} \
+    HYCLONE_NIGHTLY=${NIGHTLY}
