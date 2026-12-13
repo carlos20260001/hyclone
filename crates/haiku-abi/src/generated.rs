@@ -60,6 +60,11 @@ pub const HAIKU_O_NOFOLLOW: i32 = 524288;
 pub const HAIKU_O_DIRECT: i32 = 1048576;
 pub const HAIKU_O_DIRECTORY: i32 = 2097152;
 pub const HAIKU_O_CLOFORK: i32 = 4194304;
+pub const HAIKU_AT_FDCWD: i32 = -1;
+pub const HAIKU_AT_SYMLINK_NOFOLLOW: i32 = 1;
+pub const HAIKU_AT_SYMLINK_FOLLOW: i32 = 2;
+pub const HAIKU_AT_REMOVEDIR: i32 = 4;
+pub const HAIKU_AT_EACCESS: i32 = 8;
 pub const HAIKU_POSIX_FADV_NORMAL: i32 = 0;
 pub const HAIKU_POSIX_FADV_SEQUENTIAL: i32 = 1;
 pub const HAIKU_POSIX_FADV_RANDOM: i32 = 2;
@@ -91,6 +96,59 @@ pub const B_SYSTEM_TIMEBASE: i32 = 0;
 pub const B_FIRST_REAL_TIME_PRIORITY: i32 = 100;
 pub const B_CURRENT_TEAM: i32 = 0;
 pub const B_SYSTEM_TEAM: i32 = 1;
+pub const HAIKU_S_ATTR_DIR: i32 = 134217728;
+pub const HAIKU_S_ATTR: i32 = 268435456;
+pub const HAIKU_S_INDEX_DIR: i32 = 536870912;
+pub const HAIKU_S_STR_INDEX: i32 = 16777216;
+pub const HAIKU_S_INT_INDEX: i32 = 33554432;
+pub const HAIKU_S_UINT_INDEX: i32 = 67108864;
+pub const HAIKU_S_LONG_LONG_INDEX: i32 = 2097152;
+pub const HAIKU_S_ULONG_LONG_INDEX: i32 = 4194304;
+pub const HAIKU_S_FLOAT_INDEX: i32 = 8388608;
+pub const HAIKU_S_DOUBLE_INDEX: i32 = 262144;
+pub const HAIKU_S_ALLOW_DUPS: i32 = 524288;
+pub const HAIKU_S_LINK_SELF_HEALING: i32 = 262144;
+pub const HAIKU_S_LINK_AUTO_DELETE: i32 = 524288;
+pub const HAIKU_S_IFMT: i32 = 61440;
+pub const HAIKU_S_IFSOCK: i32 = 49152;
+pub const HAIKU_S_IFLNK: i32 = 40960;
+pub const HAIKU_S_IFREG: i32 = 32768;
+pub const HAIKU_S_IFBLK: i32 = 24576;
+pub const HAIKU_S_IFDIR: i32 = 16384;
+pub const HAIKU_S_IFCHR: i32 = 8192;
+pub const HAIKU_S_IFIFO: i32 = 4096;
+pub const HAIKU_S_IUMSK: i32 = 4095;
+pub const HAIKU_S_ISUID: i32 = 2048;
+pub const HAIKU_S_ISGID: i32 = 1024;
+pub const HAIKU_S_ISVTX: i32 = 512;
+pub const HAIKU_S_IRWXU: i32 = 448;
+pub const HAIKU_S_IRUSR: i32 = 256;
+pub const HAIKU_S_IWUSR: i32 = 128;
+pub const HAIKU_S_IXUSR: i32 = 64;
+pub const HAIKU_S_IRWXG: i32 = 56;
+pub const HAIKU_S_IRGRP: i32 = 32;
+pub const HAIKU_S_IWGRP: i32 = 16;
+pub const HAIKU_S_IXGRP: i32 = 8;
+pub const HAIKU_S_IRWXO: i32 = 7;
+pub const HAIKU_S_IROTH: i32 = 4;
+pub const HAIKU_S_IWOTH: i32 = 2;
+pub const HAIKU_S_IXOTH: i32 = 1;
+pub const HAIKU_S_IREAD: i32 = 256;
+pub const HAIKU_S_IWRITE: i32 = 128;
+pub const HAIKU_S_IEXEC: i32 = 64;
+pub const HAIKU_UTIME_NOW: i32 = 1000000000;
+pub const HAIKU_UTIME_OMIT: i32 = 1000000001;
+pub const B_FS_IS_READONLY: i32 = 1;
+pub const B_FS_IS_REMOVABLE: i32 = 2;
+pub const B_FS_IS_PERSISTENT: i32 = 4;
+pub const B_FS_IS_SHARED: i32 = 8;
+pub const B_FS_HAS_MIME: i32 = 65536;
+pub const B_FS_HAS_ATTR: i32 = 131072;
+pub const B_FS_HAS_QUERY: i32 = 262144;
+pub const B_FS_HAS_SELF_HEALING_LINKS: i32 = 524288;
+pub const B_FS_HAS_ALIASES: i32 = 1048576;
+pub const B_FS_SUPPORTS_NODE_MONITORING: i32 = 2097152;
+pub const B_FS_SUPPORTS_MONITOR_CHILDREN: i32 = 4194304;
 pub type int32 = core::ffi::c_int;
 pub type uint32 = core::ffi::c_uint;
 pub type int64 = i64;
@@ -98,6 +156,9 @@ pub type uint64 = u64;
 pub type status_t = int32;
 pub type haiku_dev_t = int32;
 pub type haiku_ino_t = int64;
+pub type haiku_nlink_t = int32;
+pub type haiku_blksize_t = int32;
+pub type haiku_blkcnt_t = int64;
 pub type area_id = int32;
 pub type image_id = int32;
 pub type port_id = int32;
@@ -109,6 +170,8 @@ pub type haiku_gid_t = uint32;
 pub type haiku_uid_t = uint32;
 pub type haiku_sigset_t = uint64;
 pub type bigtime_t = uint64;
+pub type haiku_time_t = int64;
+pub type haiku_off_t = int64;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct team_usage_info {
@@ -1094,4 +1157,137 @@ const _: () = {
         [::core::mem::offset_of!(user_thread, defer_signals) - 16usize];
     ["Offset of field: user_thread::pending_signals"]
         [::core::mem::offset_of!(user_thread, pending_signals) - 24usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_timespec {
+    pub tv_sec: haiku_time_t,
+    pub tv_nsec: core::ffi::c_long,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_timespec"][::core::mem::size_of::<haiku_timespec>() - 16usize];
+    ["Alignment of haiku_timespec"][::core::mem::align_of::<haiku_timespec>() - 8usize];
+    ["Offset of field: haiku_timespec::tv_sec"]
+        [::core::mem::offset_of!(haiku_timespec, tv_sec) - 0usize];
+    ["Offset of field: haiku_timespec::tv_nsec"]
+        [::core::mem::offset_of!(haiku_timespec, tv_nsec) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_stat {
+    pub st_dev: haiku_dev_t,
+    pub st_ino: haiku_ino_t,
+    pub st_mode: haiku_mode_t,
+    pub st_nlink: haiku_nlink_t,
+    pub st_uid: haiku_uid_t,
+    pub st_gid: haiku_gid_t,
+    pub st_size: haiku_off_t,
+    pub st_rdev: haiku_dev_t,
+    pub st_blksize: haiku_blksize_t,
+    pub st_atim: haiku_timespec,
+    pub st_mtim: haiku_timespec,
+    pub st_ctim: haiku_timespec,
+    pub st_crtim: haiku_timespec,
+    pub st_type: uint32,
+    pub st_blocks: haiku_blkcnt_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_stat"][::core::mem::size_of::<haiku_stat>() - 128usize];
+    ["Alignment of haiku_stat"][::core::mem::align_of::<haiku_stat>() - 8usize];
+    ["Offset of field: haiku_stat::st_dev"][::core::mem::offset_of!(haiku_stat, st_dev) - 0usize];
+    ["Offset of field: haiku_stat::st_ino"][::core::mem::offset_of!(haiku_stat, st_ino) - 8usize];
+    ["Offset of field: haiku_stat::st_mode"]
+        [::core::mem::offset_of!(haiku_stat, st_mode) - 16usize];
+    ["Offset of field: haiku_stat::st_nlink"]
+        [::core::mem::offset_of!(haiku_stat, st_nlink) - 20usize];
+    ["Offset of field: haiku_stat::st_uid"][::core::mem::offset_of!(haiku_stat, st_uid) - 24usize];
+    ["Offset of field: haiku_stat::st_gid"][::core::mem::offset_of!(haiku_stat, st_gid) - 28usize];
+    ["Offset of field: haiku_stat::st_size"]
+        [::core::mem::offset_of!(haiku_stat, st_size) - 32usize];
+    ["Offset of field: haiku_stat::st_rdev"]
+        [::core::mem::offset_of!(haiku_stat, st_rdev) - 40usize];
+    ["Offset of field: haiku_stat::st_blksize"]
+        [::core::mem::offset_of!(haiku_stat, st_blksize) - 44usize];
+    ["Offset of field: haiku_stat::st_atim"]
+        [::core::mem::offset_of!(haiku_stat, st_atim) - 48usize];
+    ["Offset of field: haiku_stat::st_mtim"]
+        [::core::mem::offset_of!(haiku_stat, st_mtim) - 64usize];
+    ["Offset of field: haiku_stat::st_ctim"]
+        [::core::mem::offset_of!(haiku_stat, st_ctim) - 80usize];
+    ["Offset of field: haiku_stat::st_crtim"]
+        [::core::mem::offset_of!(haiku_stat, st_crtim) - 96usize];
+    ["Offset of field: haiku_stat::st_type"]
+        [::core::mem::offset_of!(haiku_stat, st_type) - 112usize];
+    ["Offset of field: haiku_stat::st_blocks"]
+        [::core::mem::offset_of!(haiku_stat, st_blocks) - 120usize];
+};
+pub const B_STAT_MODE: _bindgen_ty_5 = 1;
+pub const B_STAT_UID: _bindgen_ty_5 = 2;
+pub const B_STAT_GID: _bindgen_ty_5 = 4;
+pub const B_STAT_SIZE: _bindgen_ty_5 = 8;
+pub const B_STAT_ACCESS_TIME: _bindgen_ty_5 = 16;
+pub const B_STAT_MODIFICATION_TIME: _bindgen_ty_5 = 32;
+pub const B_STAT_CREATION_TIME: _bindgen_ty_5 = 64;
+pub const B_STAT_CHANGE_TIME: _bindgen_ty_5 = 128;
+pub const B_STAT_INTERIM_UPDATE: _bindgen_ty_5 = 4096;
+pub type _bindgen_ty_5 = core::ffi::c_uint;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_fs_info {
+    pub dev: haiku_dev_t,
+    pub root: haiku_ino_t,
+    pub flags: uint32,
+    pub block_size: haiku_off_t,
+    pub io_size: haiku_off_t,
+    pub total_blocks: haiku_off_t,
+    pub free_blocks: haiku_off_t,
+    pub total_nodes: haiku_off_t,
+    pub free_nodes: haiku_off_t,
+    pub device_name: [core::ffi::c_char; 128usize],
+    pub volume_name: [core::ffi::c_char; 256usize],
+    pub fsh_name: [core::ffi::c_char; 32usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_fs_info"][::core::mem::size_of::<haiku_fs_info>() - 488usize];
+    ["Alignment of haiku_fs_info"][::core::mem::align_of::<haiku_fs_info>() - 8usize];
+    ["Offset of field: haiku_fs_info::dev"][::core::mem::offset_of!(haiku_fs_info, dev) - 0usize];
+    ["Offset of field: haiku_fs_info::root"][::core::mem::offset_of!(haiku_fs_info, root) - 8usize];
+    ["Offset of field: haiku_fs_info::flags"]
+        [::core::mem::offset_of!(haiku_fs_info, flags) - 16usize];
+    ["Offset of field: haiku_fs_info::block_size"]
+        [::core::mem::offset_of!(haiku_fs_info, block_size) - 24usize];
+    ["Offset of field: haiku_fs_info::io_size"]
+        [::core::mem::offset_of!(haiku_fs_info, io_size) - 32usize];
+    ["Offset of field: haiku_fs_info::total_blocks"]
+        [::core::mem::offset_of!(haiku_fs_info, total_blocks) - 40usize];
+    ["Offset of field: haiku_fs_info::free_blocks"]
+        [::core::mem::offset_of!(haiku_fs_info, free_blocks) - 48usize];
+    ["Offset of field: haiku_fs_info::total_nodes"]
+        [::core::mem::offset_of!(haiku_fs_info, total_nodes) - 56usize];
+    ["Offset of field: haiku_fs_info::free_nodes"]
+        [::core::mem::offset_of!(haiku_fs_info, free_nodes) - 64usize];
+    ["Offset of field: haiku_fs_info::device_name"]
+        [::core::mem::offset_of!(haiku_fs_info, device_name) - 72usize];
+    ["Offset of field: haiku_fs_info::volume_name"]
+        [::core::mem::offset_of!(haiku_fs_info, volume_name) - 200usize];
+    ["Offset of field: haiku_fs_info::fsh_name"]
+        [::core::mem::offset_of!(haiku_fs_info, fsh_name) - 456usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct haiku_attr_info {
+    pub type_: uint32,
+    pub size: haiku_off_t,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of haiku_attr_info"][::core::mem::size_of::<haiku_attr_info>() - 16usize];
+    ["Alignment of haiku_attr_info"][::core::mem::align_of::<haiku_attr_info>() - 8usize];
+    ["Offset of field: haiku_attr_info::type_"]
+        [::core::mem::offset_of!(haiku_attr_info, type_) - 0usize];
+    ["Offset of field: haiku_attr_info::size"]
+        [::core::mem::offset_of!(haiku_attr_info, size) - 8usize];
 };

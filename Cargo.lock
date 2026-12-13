@@ -81,6 +81,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyclone-vfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-abi",
+ "hyclone-convert",
+ "hyclone-kernel",
+ "libc",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1277,3 +1277,99 @@ treats any status other than `B_OK` as failure, so after a successful
 transfer it keeps its source area (both servers return the new id); a
 fix belongs to monika (R4) or a deliberate change of the reply. The run
 with the C++ loader itself comes with the switch tests (R2g).
+
+(SYSCALL-INVENTORY.md, S3). The differential harness is still to be
+written, as for R2a.
+
+
+## 22. Phase R2e: the file systems
+
+R2e (docs/goals/specs/R2e-vfs.md) ports the C++ server's file-system
+layer: `server_vfs.cpp`, `server_filesystem.cpp`, the per-process
+descriptor, working-directory and root records of `process.cpp`,
+`entry_ref.cpp`, `fs/*` and `hpkgvfs_analyze/src/lib`.
+
+### 22.1 The C++ structure, and the plan
+
+**How it works (verified in the C++ code).** Guests do their own file I/O
+on *host* paths. The server keeps the guest's tree and translates:
+`vchroot_expandat` turns a guest path into the host path the guest then
+opens; `register_fd` and friends record the guest path behind each
+descriptor, the working directory and the `chroot` root, so later relative
+paths can be resolved; `read_stat`/`write_stat`/`transform_dirent` give the
+VFS's device and inode numbers; packagefs volumes are *extracted* to the
+host (`hpkgvfs` merges the packages' trees and writes them out) and their
+attributes emulated as files. The server itself touches host files for
+stat changes, attributes, extraction and prefix set-up.
+
+| C++ | Rust |
+|---|---|
+| `VfsService` (mount table, `_DoWork` resolution loop, entry refs) | `hyclone-vfs`: `Vfs`, `VfsPath`, `refs` |
+| `HostfsDevice` and its subclasses rootfs, devfs, systemfs, ramfs | `hyclone-vfs::host::HostTree` behind a mount, with what it hides |
+| `BindfsDevice` | a bind mount, crossed by the resolution loop |
+| `PackagefsDevice`, `hpkgvfs::{Entry, Package}` | a packagefs mount; the crate `hpkgvfs` (pure tree merging over `hpkg`) and the extraction writer in `hyclone-vfs` |
+| `Process::{_fds, _cwd, _root, ReadDirFd}` | a per-team I/O context in `hyclone-server-core`; `Vfs::lookup` |
+| `server_hserver_call_*` for files, attributes, mounts, entry refs | `hyclone-server-core::fs_calls`, one delegating dispatch arm |
+
+**Slices**, each with its tests and its own commit:
+
+1. `hyclone-vfs`: paths, mounts, descriptor-based resolution, rootfs,
+   devfs, systemfs, bindfs, ramfs, stat reading and writing, the standard
+   prefix set-up.
+2. The servercalls: descriptors, working directory and root, path
+   translation, stat, entry refs, `fs_info`, devices, mounts, dirents;
+   per-team clean-up; socket tests.
+3. `hpkgvfs` and packagefs: the merged tree, extraction through `*at()`
+   calls, emulated attributes and their calls, the package ioctls.
+4. Docs: HARDENING.md, REMOVAL.md, the spec's status.
+
+### 22.2 Slice 1: `hyclone-vfs`
+
+- **Paths** are bytes (`VfsPath`): absolute, lexically normal, at most
+  4096 bytes. A normal path has no `..`, so joining its components under a
+  host root cannot leave it.
+- **Resolution** (`Vfs::resolve`): the longest mounted prefix decides the
+  mount; a bind mount rewrites the path; a host tree is walked from the
+  descriptor of its root, one `openat2` per component with
+  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` and
+  `O_PATH|O_NOFOLLOW`. A symlink stops the walk; the VFS reads it and goes
+  on with the target as a VFS path (absolute targets from the caller's
+  root, as the C++ server). The node found is changed through its own
+  descriptor (`/proc/self/fd/N` for `chmod`, `truncate`, `utimensat`;
+  `AT_EMPTY_PATH` for `fchownat`; a symlink's times by name in its
+  directory with `AT_SYMLINK_NOFOLLOW`), never by its name again.
+- **Locks** (written in the crate documentation before the code): the
+  mount table (`RwLock`) and the entry refs (`Mutex`), never held together,
+  across host or guest I/O, or while a server lock is taken.
+
+**Differences from the C++ server**, all deliberate:
+
+- At most 40 symlinks and bind mounts per resolution (`B_LINK_LIMIT`); the
+  C++ loop has no bound, so a symlink cycle hangs a worker and a bind of a
+  directory into itself overflows the stack.
+- `..` stops at the caller's `chroot` root (as on the system); the C++
+  `ReadDirFd` resolves `..` before clamping, so `/../x` in a chroot leaves
+  it. Symlinks inside the chroot can still lead out of it, as in the C++
+  server: the vchroot is not a security boundary (the guest runs as the
+  user), only the prefix is the server's.
+- The server never follows a magic link: the C++ `server_read_stat` used
+  `stat` (following) for `/proc/<pid>/fd/*`.
+- Entry refs are bounded (64 MiB of paths, oldest forgotten first).
+- Device ids count up and are not reused; mounting on a mount point in use
+  is `B_BUSY` (the C++ server replaced the entry and kept the old device
+  listed); unmounting `/` is `B_BUSY`.
+- `bindfs` with the argument `source` and nothing after it is
+  `B_BAD_VALUE` (the C++ `substr` throws and the server aborts).
+- A symlink's mode cannot be set (`ENOTSUP`, as `lchmod` on Linux); the
+  size of anything but a regular file is refused instead of following a
+  symlink with `truncate`.
+- With no home directory for user 0 in the prefix's `passwd`, the home is
+  `/boot/home` (the C++ server does not start).
+
+Tests: 10 tests over a temporary prefix (`hyclone-vfs/tests/resolution.rs`)
+— absolute and relative symlinks that would leave the prefix, a symlinked
+directory pointing outside, a final symlink to a host file whose mode,
+size and times must stay untouched, `/dev/fd` and `/proc/self/root`
+(magic links), symlink and bind cycles, hidden names, `..` after symlinks
+and in a chroot, mounts and unmounts — and 7 unit tests (paths, the inode
+hash bit for bit, the user map, entry ref eviction).
