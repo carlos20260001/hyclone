@@ -180,7 +180,7 @@ pub(crate) fn acknowledge(
             return Err(Status::BAD_VALUE);
         }
         let team = teams.team(TeamId(pid)).ok_or(Status::BAD_VALUE)?;
-        (Arc::clone(&thread.events), team.incarnation)
+        (Arc::clone(&thread.events), team.incarnation())
     };
     let (ticket, length) = events.acknowledge_request()?;
     {

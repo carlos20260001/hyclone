@@ -51,15 +51,15 @@ pub struct GuestIds {
 #[derive(Debug, Clone)]
 pub struct Team {
     /// The team id (Linux pid).
-    pub id: TeamId,
+    id: TeamId,
     /// The guest's ids.
     pub ids: GuestIds,
     /// The team's registered threads.
-    pub threads: BTreeSet<ThreadId>,
+    threads: BTreeSet<ThreadId>,
     /// Which lifetime of this id the team is: a number no other team has
     /// had, so a team that reuses a dead one's pid is told apart from it
     /// (a stale disconnect must not end the new team).
-    pub incarnation: u64,
+    incarnation: u64,
     /// The images its loader registered, by id. Ids are the team's own
     /// (a forked child keeps its parent's), start at 1, and are not
     /// reused until they wrap.
@@ -69,6 +69,28 @@ pub struct Team {
     /// Its fork unlock and exec hand-off. Shared, so a call can wait on it
     /// without the teams lock.
     pub events: Arc<TeamEvents>,
+}
+
+impl Team {
+    /// The team id (Linux pid). Fixed: [`Teams`] files the team under it.
+    #[must_use]
+    pub fn id(&self) -> TeamId {
+        self.id
+    }
+
+    /// The team's registered threads. Changed only through [`Teams`], which
+    /// keeps them filed both here and by thread id.
+    #[must_use]
+    pub fn threads(&self) -> &BTreeSet<ThreadId> {
+        &self.threads
+    }
+
+    /// Which lifetime of its id the team is. Fixed: a disconnect compares it
+    /// to tell a stale connection from the team's own.
+    #[must_use]
+    pub fn incarnation(&self) -> u64 {
+        self.incarnation
+    }
 }
 
 /// A thread of a team. Its id is the Linux thread id.

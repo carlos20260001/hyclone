@@ -26,11 +26,15 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 28.**
+Goal: at least 100 passes. **Passes done: 29.**
 
 ## Open findings
 
-None.
+| Id | Where | What | Plan |
+|---|---|---|---|
+| O6 | `hyclone-kernel/src/area.rs` (`MAX_HELD_FILES`, `MAX_AREAS`) | The caps are global: one team can fill them and deny `share_area` to all others; nothing checks them against `RLIMIT_NOFILE` (a soft limit of 1024 would run out first, and `accept` would fail). | Per-team share of each cap; raise or check `RLIMIT_NOFILE` at start-up. With HARDENING R2b totals. |
+| O7 | `team_calls::forked_locked` | Every guest `fork` clones the parent's whole image table (up to 16 384 images, ~16 MiB) under the teams lock. | `Arc<IdTable<Image>>`, copied on write (`Arc::make_mut` on register and unregister). |
+| O8 | `hyclone-kernel` area and thread records | C++ sentinels and flags carried over: `Areas::area_for` returns -1 instead of `Option`; a user thread of 0 means "unregistered"; `set_exec(bool)`, `may_open(fd, write: bool)`, `Areas::share(.., writable: bool, ..)`. Two types are named `Released`. | Style; convert when the code is next touched. |
 
 (O1–O4 were fixed in pass 3; O5 with R2c: `get_thread_info` reports the stack the loader registered.)
 
@@ -610,6 +614,55 @@ New category: dead code that still costs an `unsafe` block.
   helper held one `unsafe` block around `openat`; removing the three
   leaves one `unsafe` block fewer to audit. Gates and the security suite
   pass unchanged.
+
+### Pass 29 — 2026-12-13
+
+Scope: the merged R2b (areas) and R2c (images, teams, threads), scanned by
+a subagent against the reference skill's maps (`cpp-rust-pattern-map`,
+`advanced-pattern-map`, `concurrency-porting`, `ffi-and-unsafe-boundaries`,
+`performance-traps`) and this tracker's categories, each finding re-read
+in the code. New category: **ordering lost when one C++ function is split
+across lock scopes.**
+
+- **fixed** (new category, a bug): `fork` let the child go
+  (`unlock_fork`, inside `forked_locked`, under the teams lock) before its
+  shared files were copied (`finish_fork`, after the lock). `Process::Fork`
+  unlocks last; the child's loader opens `shm/<area>` as soon as it runs,
+  so it could find no file (and keep sharing a private area with its
+  parent) or one still being copied. `unlock_forked` now runs after the
+  copies. The unit test checks the child is still locked after
+  `forked_locked`.
+- **fixed** (pass 14's category, handles adopted unchecked): `share_area`
+  with a descriptor held whatever `pidfd_getfd` copied: a socket, a pipe,
+  a pidfd. Held, a guest's own server socket would keep its connection
+  from seeing the guest die. Only a regular file is accepted now (test in
+  `a_descriptor_shares_an_area`, which fails without the check).
+- **fixed** (allocation sized by a guest): `get_team_info` read the target
+  team's whole `/proc/<pid>/maps` into memory and kept every library path.
+  The listing is streamed now, capped at 2²⁰ lines, and paths are kept as
+  hashes.
+- **fixed** (permissions): any team could take another team's app-load
+  notice, making the real parent's `B_WAIT_TILL_LOADED` spawn time out.
+  Only the poster's parent (or the poster) collects it now (test
+  `only_the_parent_takes_a_notification`).
+- **fixed** (pass 5's category, public fields that hold an invariant):
+  `Team::{id, threads, incarnation}` were `pub` while `Teams::team_mut`
+  hands out `&mut Team`; changing them would mis-file the team or defeat
+  the stale-disconnect fix. Private with getters now.
+- **fixed** (pass 20's category, written twice): `team_calls::handles`
+  repeated the 24 calls of `team_calls::dispatch`'s `match`. Removed;
+  `dispatch` returns `Option` as `ipc` and `area` do.
+- **fixed** (pass 17's category, comments that claim behaviour): the
+  `Orphans` doc said dropping it under the teams lock is safe; it now
+  unlinks possibly large files, so callers must drop it unlocked (all do).
+  The SAFETY comment on `sched_setscheduler` said a foreign tid only makes
+  the call fail; a same-user tid succeeds (the tid check is HARDENING R2c).
+- **open** O6, O7, O8 (above).
+- **fine**: no panics from guest input (every slice bounded), no lossy
+  casts, no index loops, no lock across a wait (pass 15 holds), the
+  documented lock order (teams → areas, areas never with objects), `Plain`
+  layouts asserted field by field, the other new `unsafe` blocks' SAFETY
+  comments, `unwrap` in tests only.
 
 ## Tools considered
 

@@ -140,9 +140,9 @@ impl Objects {
 
 /// What a removed team owned, taken out of the registries. Dropping it
 /// deletes the objects, waking their waiters with a bad-id error, and
-/// removes or closes the files no area uses any more; callers
-/// drop it after releasing their locks (dropping it under the teams lock
-/// is also safe: an object's lock nests inside it and is never held long).
+/// removes or closes the files no area uses any more. Callers must drop it
+/// after releasing their locks: removing a large shared-memory file can
+/// take a while, and must not hold up every other call.
 #[derive(Debug)]
 pub(crate) struct Orphans(Vec<Arc<Port>>, Vec<Arc<Semaphore>>, area::Released);
 

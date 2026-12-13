@@ -42,7 +42,7 @@ fn ids_from_status(status: &str) -> Option<Ids> {
 /// The parent process id: field 4 of `/proc/<pid>/stat`. The command name in
 /// field 2 may contain spaces and parentheses, so parsing starts after the
 /// last `)`.
-pub(crate) fn parent(pid: i32) -> Option<i32> {
+pub fn parent(pid: i32) -> Option<i32> {
     parent_from_stat(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 

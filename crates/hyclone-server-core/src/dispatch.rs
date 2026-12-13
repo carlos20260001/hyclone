@@ -68,11 +68,9 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 ServercallId::RequestReply => reply(requests::reply(server, connection, a1)),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
-                call if team_calls::handles(call) => {
-                    team_calls::dispatch(server, connection, call, request.args)
-                }
                 call => match ipc::dispatch(server, context.pid, call, request.args)
                     .or_else(|| area::dispatch(server, context.pid, call, request.args))
+                    .or_else(|| team_calls::dispatch(server, connection, call, request.args))
                 {
                     Some(result) => value(result),
                     None => i64::from(HAIKU_POSIX_ENOSYS),
@@ -147,7 +145,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     teams.add_team(TeamId(pid), ids);
     let incarnation = teams
         .team(TeamId(pid))
-        .map(|team| team.incarnation)
+        .map(|team| team.incarnation())
         .ok_or(Status::NOT_ALLOWED)?;
     if !teams.add_thread(TeamId(pid), ThreadId(tid)) {
         // Known already: this thread connected before (a new image after
@@ -203,7 +201,7 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
     else {
         return;
     };
-    let current = teams.team(TeamId(pid)).map(|team| team.incarnation);
+    let current = teams.team(TeamId(pid)).map(|team| team.incarnation());
     if !primary || current != Some(incarnation) {
         return;
     }
@@ -246,6 +244,8 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
     drop(teams);
     drop(orphans);
     area::finish_fork(server, child, copies);
+    // Only now: the child opens its areas' files as soon as it runs.
+    team_calls::unlock_forked(server, child);
     result
 }
 
@@ -283,7 +283,7 @@ mod tests {
         let mut teams = server.teams();
         teams.add_team(TeamId(pid), GuestIds::default());
         teams.add_thread(TeamId(pid), ThreadId(pid));
-        teams.team(TeamId(pid)).unwrap().incarnation
+        teams.team(TeamId(pid)).unwrap().incarnation()
     }
 
     /// The audit's high finding (docs/rust/HARDENING.md, R2a): a connection
