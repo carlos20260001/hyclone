@@ -803,6 +803,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "fills a limit of thousands of entries: counting, not memory safety; too slow under Miri"
+    )]
     fn a_team_has_at_most_its_limit() {
         let mut areas = Areas::<u32>::new();
         for i in 0..MAX_AREAS_PER_TEAM {
@@ -909,6 +913,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "fills a limit of thousands of entries: counting, not memory safety; too slow under Miri"
+    )]
     fn held_descriptors_are_bounded() {
         let mut areas = Areas::<usize>::new();
         let a = areas.register(1, info(0x1000, 0x1000), 0).unwrap();

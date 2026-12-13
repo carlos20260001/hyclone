@@ -703,8 +703,16 @@ Run with `tools/run-checks.sh deny|miri|tsan|all`. Status on 2026-12-13:
   hand (prefix and system packages, zlib and zstd) give dumps identical
   to 0.8.3's, which were identical to the C++ reader's. Now: advisories,
   bans, licences and sources all pass.
-- **Miri, ThreadSanitizer:** the image now prepares what they need
-  offline; their first runs are not done yet.
+- **Miri:** first run clean (2026-12-13): no undefined behaviour and no
+  data race in `haiku-abi` (3 tests), `hyclone-convert` (3, including the
+  400-case fixture) and `hyclone-kernel` (41). Two kernel tests that fill
+  a limit of thousands of entries are skipped under Miri only
+  (`cfg_attr(miri, ignore)`): they test counting, not memory, and take
+  over ten minutes interpreted. The server crates are not run under Miri:
+  their tests use `process_vm_readv`, pidfds and sockets, which it cannot
+  execute; ThreadSanitizer covers them.
+- **ThreadSanitizer:** the image prepares what it needs offline; first run
+  not done yet.
 - **Fuzz target for the dispatcher, loom:** not started.
 
 ## Tools considered
