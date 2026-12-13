@@ -254,7 +254,11 @@ Port done 2026-12-12 (ARCHITECTURE.md §19). Phases partly done.
       system has no such namespace. Could be closed with an `O_TMPFILE` +
       `linkat` or a random name.
 - [ ] Fuzz target for the 13 calls (tooling item 5).
-- [ ] Differential tests against the C++ server (S4's area tests).
+- [x] Differential tests against the C++ server: the socket-level
+      harness (`tests/differential_areas.rs`, ARCHITECTURE.md §19), 127
+      steps, every difference a documented one (2026-12-13). It found a
+      C++ bug now listed in §19 (`transfer_area` never refuses an
+      unreadable address). S4's guest area tests wait for S4.
 - [ ] `unsafe` audit by a second reader: `sys::open_file_at`,
       `sys::may_open`, `sys::next_data`, `PidFd::get_fd`.
 
@@ -345,6 +349,11 @@ thread id and a status the server writes into that thread's team),
 - [ ] `kill_team`/`kill_thread`: no servercall in either server; when S3
       adds them, only the caller's own teams under the system's rules.
 - [ ] Fuzz target for the 24 calls (tooling item 5).
+- [x] Differential tests against the C++ server: the socket-level
+      harness (`tests/differential_teams.rs`, ARCHITECTURE.md §20), 129
+      steps over the 24 calls, wake-ups across connections and the
+      `exec` and `fork` hand-offs, every difference a documented one
+      (2026-12-13).
 - [ ] Pending guest writes across `exec` (antipattern pass 26,
       accepted): the server could drop them when it learns of an `exec`.
 

@@ -2,8 +2,9 @@
 
 - **Status:** in progress (2026-12-12): every area servercall ported and
   tested (ARCHITECTURE.md §19); `transfer_area` stops after its argument
-  checks until requests exist (R2d); the differential harness (S4's area
-  tests against both servers) is not written yet.
+  checks until requests exist (R2d). The socket-level differential
+  harness agrees with the C++ server except the documented differences
+  (2026-12-13, ARCHITECTURE.md §19); S4's guest area tests wait for S4.
 - **Needs:** R2a.
 
 ## Goal
