@@ -32,7 +32,7 @@ use crate::{
     path::VfsPath,
     stat::{FsInfo, UserMap},
     sys::{self, Unlink},
-    vfs::{Hidden, Vfs},
+    vfs::{ATTRIBUTES, Hidden, INSTALLED_PACKAGES, Vfs},
 };
 
 /// The links the system's kernel creates in its root file system at boot,
@@ -66,7 +66,7 @@ fn flags(bits: &[i32]) -> u32 {
 
 /// Opens (creating) the directory `components` below `dir`, one component
 /// at a time, never through a symlink.
-fn make_dirs(dir: BorrowedFd<'_>, components: &[&[u8]]) -> io::Result<OwnedFd> {
+pub(crate) fn make_dirs(dir: BorrowedFd<'_>, components: &[&[u8]]) -> io::Result<OwnedFd> {
     let mut current = dir.try_clone_to_owned()?;
     for name in components {
         match sys::mkdir_at(current.as_fd(), name, 0o755) {
@@ -138,6 +138,20 @@ fn root_links(prefix: BorrowedFd<'_>) {
     }
 }
 
+/// A packagefs volume's own directories (the C++ `PackagefsDevice`
+/// constructor): the attributes, the extracted packages, and `packages`,
+/// made with the volume's root writable for the moment.
+fn package_state(prefix: BorrowedFd<'_>, volume: &[&[u8]]) -> io::Result<()> {
+    let root = make_dirs(prefix, volume)?;
+    let mode = sys::fstat(root.as_fd())?.st_mode & 0o7777;
+    let _ = sys::chmod_node(root.as_fd(), mode | 0o200);
+    let made = [ATTRIBUTES, INSTALLED_PACKAGES, b"packages"]
+        .iter()
+        .try_for_each(|name| make_dirs(root.as_fd(), &[name]).map(drop));
+    let _ = sys::chmod_node(root.as_fd(), mode);
+    made
+}
+
 /// `server_setup_prefix`: the host's network settings copied in, and
 /// `etc/shadow` made to exist.
 fn prepare_system(prefix: BorrowedFd<'_>) -> io::Result<()> {
@@ -200,6 +214,11 @@ impl Vfs {
         let config_components: Vec<&[u8]> = config.components().collect();
         make_dirs(prefix_fd.as_fd(), &config_components)?;
         root_links(prefix_fd.as_fd());
+        for volume in [vec![&b"boot"[..], b"system"], config_components.clone()] {
+            if let Err(e) = package_state(prefix_fd.as_fd(), &volume) {
+                eprintln!("packagefs: cannot prepare its state directories: {e}");
+            }
+        }
 
         let root = VfsPath::root();
         let path = |p: &[u8]| VfsPath::parse(p).map_err(to_io);

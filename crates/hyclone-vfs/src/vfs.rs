@@ -567,18 +567,33 @@ impl Vfs {
 
     /// The device and inode of the entry `name` of the directory `dir`, for
     /// a directory listing (`transform_dirent`); the entry is remembered as
-    /// an entry ref unless it is `.` or `..`.
+    /// an entry ref unless it is `.` or `..`. In a packagefs attribute
+    /// directory, only attribute files are listed, under their attribute
+    /// names (returned as the third value).
     ///
     /// # Errors
     ///
-    /// The entry is hidden or gone: guests skip it.
-    pub fn dirent(&self, root: &VfsPath, dir: &VfsPath, name: &[u8]) -> Result<(i32, i64), Status> {
+    /// The entry is hidden, gone, or not an attribute: guests skip it.
+    pub fn dirent(
+        &self,
+        root: &VfsPath,
+        dir: &VfsPath,
+        name: &[u8],
+    ) -> Result<(i32, i64, Option<Vec<u8>>), Status> {
         let path = dir.join(name)?;
+        if self.is_attribute_directory(dir) {
+            if name.first() != Some(&b'a') || name == b"." || name == b".." {
+                return Err(Status::from_code(B_BAD_VALUE));
+            }
+            let stat = self.read_stat(root, path, false)?;
+            let shown = crate::attrs::decode_attribute_file(name);
+            return Ok((stat.dev, stat.ino, Some(shown)));
+        }
         let stat = self.read_stat(root, path.clone(), false)?;
         if name != b"." && name != b".." {
             self.register_ref(ref_key(stat.dev, stat.ino), path);
         }
-        Ok((stat.dev, stat.ino))
+        Ok((stat.dev, stat.ino, None))
     }
 
     /// Remembers `path` for an entry ref.

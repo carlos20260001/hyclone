@@ -47,12 +47,12 @@ use std::{collections::HashMap, mem::offset_of};
 
 use haiku_abi::{
     B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY, HAIKU_AT_FDCWD,
-    HAIKU_POSIX_EBADF,
+    HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
 };
 use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
 use hyclone_kernel::{Status, TeamId};
 use hyclone_proto::ServercallId;
-use hyclone_vfs::{FsInfo, MAX_PATH, Stat, StatChange, Vfs, VfsPath, ref_key};
+use hyclone_vfs::{FsInfo, MAX_ATTR_SIZE, MAX_PATH, Stat, StatChange, Vfs, VfsPath, ref_key};
 
 use crate::{
     ipc::{caller, int, size, uint, write},
@@ -438,6 +438,36 @@ pub(crate) fn dispatch(
             (int(a1), a2, size(a3), flag(a4)),
             (a5, size(a6)),
         ),
+        ServercallId::GetAttrPath => done(get_attr_path(
+            server,
+            pid,
+            (int(a1), a2, a3),
+            (uint(a4), int(a5)),
+            a6,
+        )),
+        ServercallId::RegisterAttrFd => done(register_attr_fd(
+            server,
+            pid,
+            (int(a1), int(a2)),
+            (a3, a4),
+            flag(a5),
+        )),
+        ServercallId::StatAttr => done(stat_attr(server, pid, int(a1), (a2, size(a3)), a4)),
+        ServercallId::ReadAttr => read_attr(
+            server,
+            pid,
+            (int(a1), a2, size(a3)),
+            ull(a4),
+            (a5, size(a6)),
+        ),
+        ServercallId::WriteAttr => write_attr(
+            server,
+            pid,
+            (int(a1), a2, uint(a3)),
+            ull(a4),
+            (a5, size(a6)),
+        ),
+        ServercallId::RemoveAttr => done(remove_attr(server, pid, int(a1), (a2, size(a3)))),
         ServercallId::RegisterEntryRef => {
             done(register_entry_ref(server, pid, (ull(a1), ull(a2)), int(a3)))
         }
@@ -643,7 +673,21 @@ fn transform_dirent(
         .iter()
         .position(|&b| b == 0)
         .map_or(name, |end| name.get(..end).unwrap_or_default());
-    let (dev, ino) = server.vfs()?.dirent(&root, &dir, name)?;
+    let name_length = name.len();
+    let (dev, ino, shown) = server.vfs()?.dirent(&root, &dir, name)?;
+    let mut shrink = 0usize;
+    if let Some(shown) = shown {
+        // An attribute's name, never longer than its file's: written over
+        // it, the record shortened by the difference (as the C++ server).
+        let shown = shown.get(..name_length).unwrap_or(&shown);
+        shrink = name_length - shown.len();
+        if let Some(slot) = entry.get_mut(dirent::NAME..dirent::NAME + shown.len() + 1)
+            && let Some((last, rest)) = slot.split_last_mut()
+        {
+            rest.copy_from_slice(shown);
+            *last = 0;
+        }
+    }
     let mut put = |offset: usize, bytes: &[u8]| {
         if let Some(slot) = entry.get_mut(offset..offset + bytes.len()) {
             slot.copy_from_slice(bytes);
@@ -655,7 +699,13 @@ fn transform_dirent(
         .get(dirent::RECLEN..dirent::RECLEN + 2)
         .and_then(|b| <[u8; 2]>::try_from(b).ok())
         .map_or(0, u16::from_ne_bytes);
-    let reclen = usize::from(reclen).min(length);
+    let reclen = usize::from(reclen).saturating_sub(shrink).min(length);
+    if let (Ok(short), Some(slot)) = (
+        u16::try_from(reclen),
+        entry.get_mut(dirent::RECLEN..dirent::RECLEN + 2),
+    ) {
+        slot.copy_from_slice(&short.to_ne_bytes());
+    }
     process
         .write_bytes(size(address), entry.get(..reclen).unwrap_or_default())
         .map_err(|_| Status::BAD_ADDRESS)?;
@@ -861,6 +911,140 @@ fn get_entry_ref(
     let (buffer, capacity) = read_pair(&process, path_pair)?;
     write_c_string(&process, buffer, capacity, text.as_bytes(), BUFFER_OVERFLOW)?;
     i64::try_from(text.as_bytes().len() + 1).map_err(|_| Status::BAD_VALUE)
+}
+
+/// `haiku_attr_info` as read from and written to guests.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct AttrInfoAbi {
+    kind: u32,
+    padding: u32,
+    size: i64,
+}
+
+const _: () = {
+    use haiku_abi::haiku_attr_info as C;
+    assert!(size_of::<AttrInfoAbi>() == size_of::<C>());
+    assert!(offset_of!(AttrInfoAbi, kind) == offset_of!(C, type_));
+    assert!(offset_of!(AttrInfoAbi, size) == offset_of!(C, size));
+};
+
+// SAFETY: integers, with the C layout's padding gap as a field (the asserts
+// above pin it): no padding, every bit pattern valid.
+unsafe impl Plain for AttrInfoAbi {}
+
+fn get_attr_path(
+    server: &Server,
+    pid: i32,
+    (fd, path, name): (i32, i64, i64),
+    (kind, open_mode): (u32, i32),
+    host_pair: i64,
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let input = read_pair_string(&process, path)?;
+    let name = read_pair_string(&process, name)?;
+    let create = open_mode & HAIKU_O_CREAT != 0;
+    // The system never follows a link when opening an attribute.
+    let (root, path) = guest_path(server, pid, fd, &input, false)?;
+    let vfs = server.vfs()?;
+    let attribute = vfs.attribute_path(&root, path, &name, kind, create)?;
+    let host = vfs.host_path(&root, attribute, false)?;
+    if !host.exists && !create {
+        return Err(ENTRY_NOT_FOUND);
+    }
+    let (buffer, capacity) = read_pair(&process, host_pair)?;
+    write_c_string(&process, buffer, capacity, &host.path, NAME_TOO_LONG)
+}
+
+fn register_attr_fd(
+    server: &Server,
+    pid: i32,
+    (fd, parent): (i32, i32),
+    (path, name): (i64, i64),
+    follow: bool,
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let input = read_pair_string(&process, path)?;
+    let name = read_pair_string(&process, name)?;
+    let (root, path) = guest_path(server, pid, parent, &input, follow)?;
+    let attribute = server.vfs()?.attribute_path(&root, path, &name, 0, false)?;
+    server.with_io(pid, |io| io.register(fd, attribute))?
+}
+
+fn stat_attr(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    (name, length): (i64, usize),
+    address: i64,
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let name = read_string(&process, name, length)?;
+    let given: AttrInfoAbi = process
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let path = fd_path(server, pid, fd)?;
+    let info = server.vfs()?.stat_attribute(path, &name)?;
+    let out = AttrInfoAbi {
+        // Without a type file the C++ server leaves the guest's value.
+        kind: info.kind.unwrap_or(given.kind),
+        padding: given.padding,
+        size: info.size,
+    };
+    write(&process, address, &out)
+}
+
+fn read_attr(
+    server: &Server,
+    pid: i32,
+    (fd, name, length): (i32, i64, usize),
+    position: u64,
+    (buffer, capacity): (i64, usize),
+) -> Result<i64, Status> {
+    let process = caller(server, pid)?;
+    let name = read_string(&process, name, length)?;
+    let path = fd_path(server, pid, fd)?;
+    let data = server
+        .vfs()?
+        .read_attribute(path, &name, position, capacity)?;
+    process
+        .write_bytes(size(buffer), &data)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    i64::try_from(data.len()).map_err(|_| Status::BAD_VALUE)
+}
+
+fn write_attr(
+    server: &Server,
+    pid: i32,
+    (fd, name, kind): (i32, i64, u32),
+    position: u64,
+    (buffer, length): (i64, usize),
+) -> Result<i64, Status> {
+    if length > MAX_ATTR_SIZE {
+        return Err(Status::from_code(B_NO_MEMORY));
+    }
+    let process = caller(server, pid)?;
+    let path = fd_path(server, pid, fd)?;
+    let name = read_pair_string(&process, name)?;
+    let mut data = vec![0u8; length];
+    process
+        .read_bytes(size(buffer), &mut data)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let written = server
+        .vfs()?
+        .write_attribute(path, &name, kind, position, &data)?;
+    i64::try_from(written).map_err(|_| Status::BAD_VALUE)
+}
+
+fn remove_attr(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    (name, length): (i64, usize),
+) -> Result<(), Status> {
+    let name = read_string(&caller(server, pid)?, name, length)?;
+    let path = fd_path(server, pid, fd)?;
+    server.vfs()?.remove_attribute(path, &name)
 }
 
 #[cfg(test)]

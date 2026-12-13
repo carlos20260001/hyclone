@@ -41,6 +41,7 @@
 //! mount or unmount in between is seen by the next step, as in the C++
 //! server, which held one recursive lock for the whole call.
 
+mod attrs;
 mod host;
 mod path;
 mod refs;
@@ -49,6 +50,7 @@ mod stat;
 mod sys;
 mod vfs;
 
+pub use attrs::{AttrInfo, MAX_ATTR_SIZE, decode_attribute_file};
 pub use path::{MAX_PATH, VfsPath};
 pub use refs::{MAX_REF_BYTES, RefKey, ref_key};
 pub use stat::{FsInfo, Stat, StatChange, UserMap, host_inode};

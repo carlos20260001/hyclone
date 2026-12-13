@@ -12,7 +12,7 @@ use std::{
         fs::{MetadataExt, PermissionsExt, symlink},
         net::UnixStream,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -23,8 +23,8 @@ use std::{
 
 use haiku_abi::{
     B_BAD_ADDRESS, B_BAD_VALUE, B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_LINK_LIMIT,
-    B_NAME_TOO_LONG, B_STAT_MODE, HAIKU_AT_FDCWD, HAIKU_POSIX_EBADF, HAIKU_POSIX_ENOTSUP,
-    haiku_fs_info, haiku_stat,
+    B_NAME_TOO_LONG, B_NO_MEMORY, B_STAT_MODE, B_UNSUPPORTED, HAIKU_AT_FDCWD, HAIKU_POSIX_EBADF,
+    HAIKU_POSIX_ENOTSUP, haiku_fs_info, haiku_stat,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{MAX_DIRENT, RuntimeDir, Server};
@@ -661,4 +661,149 @@ fn a_teams_context_goes_with_it() {
         assert!(Instant::now() < deadline, "the old context stayed");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn packagefs_attributes() {
+    let h = Harness::new();
+    let mut c = h.client();
+    assert_eq!(c.set_cwd_raw("/"), 0);
+    let system = h.host("boot/system");
+    fs::write(system.join("file"), b"x").unwrap();
+    assert_eq!(c.register_fd(40, HAIKU_AT_FDCWD, "/boot/system/file"), 0);
+    let name = b"BEOS:TYPE";
+    let pair = [address(name), word(name.len())];
+    let value = b"text/plain\0";
+    // Written, then read back, and stated.
+    assert_eq!(
+        c.call(
+            Call::WriteAttr,
+            &[
+                40,
+                address(&pair),
+                0x4d494d53,
+                0,
+                address(value),
+                word(value.len())
+            ]
+        ),
+        word(value.len())
+    );
+    let mut out = [0u8; 64];
+    assert_eq!(
+        c.call(
+            Call::ReadAttr,
+            &[
+                40,
+                address(name),
+                word(name.len()),
+                0,
+                address_mut(&mut out),
+                64
+            ]
+        ),
+        word(value.len())
+    );
+    assert_eq!(&out[..value.len()], value);
+    // At an offset, the rest only.
+    let mut out = [0u8; 64];
+    assert_eq!(
+        c.call(
+            Call::ReadAttr,
+            &[
+                40,
+                address(name),
+                word(name.len()),
+                5,
+                address_mut(&mut out),
+                64
+            ]
+        ),
+        word(value.len() - 5)
+    );
+    let mut info = [0u64; 2];
+    assert_eq!(
+        c.call(
+            Call::StatAttr,
+            &[40, address(name), word(name.len()), address_mut(&mut info)]
+        ),
+        0
+    );
+    assert_eq!(info[0] & 0xffff_ffff, 0x4d494d53);
+    assert_eq!(info[1], u64::try_from(value.len()).unwrap());
+    // The file lives in the emulated attribute tree, under the C++ name.
+    let stored = system.join(".hyclone.pkgfsattrs/ffile/aBEOS:TYPE");
+    assert_eq!(fs::read(&stored).unwrap(), value);
+    // get_attr_path gives the guest that host path.
+    let path = b"/boot/system/file";
+    let path_pair = [address(path), word(path.len())];
+    let mut host = [0u8; 4096];
+    let host_pair = [address_mut(&mut host), 4096];
+    assert_eq!(
+        c.call(
+            Call::GetAttrPath,
+            &[
+                err(HAIKU_AT_FDCWD),
+                address(&path_pair),
+                address(&pair),
+                0,
+                0,
+                address(&host_pair)
+            ]
+        ),
+        0
+    );
+    assert_eq!(Path::new(OsStr::from_bytes(c_bytes(&host))), stored);
+    // A listing of the attribute directory shows attribute names.
+    let empty = [0i64, 0];
+    assert_eq!(
+        c.call(
+            Call::RegisterAttrFd,
+            &[
+                41,
+                err(HAIKU_AT_FDCWD),
+                address(&path_pair),
+                address(&empty),
+                0
+            ]
+        ),
+        0
+    );
+    let mut entry = [0u8; 64];
+    let file = b"aa_db";
+    fs::write(system.join(".hyclone.pkgfsattrs/ffile/aa_db"), b"").unwrap();
+    entry[26..26 + file.len()].copy_from_slice(file);
+    entry[24..26].copy_from_slice(&40u16.to_ne_bytes());
+    assert_eq!(
+        c.call(Call::TransformDirent, &[41, address_mut(&mut entry), 64]),
+        38
+    );
+    assert_eq!(c_bytes(&entry[26..]), b"a.b");
+    let mut entry = [0u8; 64];
+    entry[26..36].copy_from_slice(b"tBEOS:TYPE");
+    assert!(c.call(Call::TransformDirent, &[41, address_mut(&mut entry), 64]) < 0);
+    // Removed.
+    assert_eq!(
+        c.call(Call::RemoveAttr, &[40, address(name), word(name.len())]),
+        0
+    );
+    assert!(!stored.exists());
+    assert_eq!(
+        c.call(Call::RemoveAttr, &[40, address(name), word(name.len())]),
+        err(B_ENTRY_NOT_FOUND)
+    );
+    // Too large; and none off packagefs.
+    assert_eq!(
+        c.call(Call::WriteAttr, &[40, address(&pair), 0, 0, 0x10, 1 << 40]),
+        err(B_NO_MEMORY)
+    );
+    fs::write(h.host("plain"), b"x").unwrap();
+    assert_eq!(c.register_fd(42, HAIKU_AT_FDCWD, "/plain"), 0);
+    assert_eq!(
+        c.call(
+            Call::WriteAttr,
+            &[42, address(&pair), 0, 0, address(value), word(value.len())]
+        ),
+        err(B_UNSUPPORTED)
+    );
 }

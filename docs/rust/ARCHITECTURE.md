@@ -1414,3 +1414,54 @@ that must stay untouched, descriptors, `fchdir`, `chroot`, entry refs and
 dirents, devices and a bind mount through `mount`/`unmount`, hostile
 lengths and addresses, a team's context going with it — and a unit test
 for the fork copy and removal. The security suite passes.
+
+### 22.4 Slice 3a: emulated attributes
+
+`get_attr_path`, `register_attr_fd`, `stat_attr`, `read_attr`,
+`write_attr` and `remove_attr` (`hyclone-vfs/src/attrs.rs`). On packagefs
+volumes an attribute is the file `.hyclone.pkgfsattrs/f<a>/f<b>/a<name>`
+of the volume's host root, its type the 4-byte file `t<name>`, and a
+listing of an attribute directory shows attribute names
+(`transform_dirent`). Other volumes have no attributes (`B_UNSUPPORTED`,
+as the C++ defaults); bind mounts pass them on. The set-up makes each
+packagefs volume's `.hyclone.pkgfsattrs`, `.hpkgvfsPackages` and
+`packages` directories, as the C++ constructor.
+
+**Kept for parity:** the C++ name encoding, whose `switch` falls through
+so `_` is stored as `_u_` (and lists as `__`), so attributes the C++
+server wrote are found; the root's attributes under `f.`; the type left
+as the guest passed it when no type file exists.
+
+**Differences**, deliberate: attributes are at most 16 MiB
+(`B_NO_MEMORY`, checked before reading the guest's buffer); a write at a
+position writes there (the C++ stream in append mode always wrote at the
+end); `read_attr` writes back the bytes read, not the whole buffer; every
+attribute file is reached and created through descriptors with no
+symlink followed.
+
+Tests: one socket test (write, read at an offset, stat, the stored file
+and its host path, a listing showing names, removal, the size bound, and
+no attributes off packagefs) and a unit test for the encoding.
+
+### 22.5 What remains of R2e
+
+- **`hpkgvfs` and package extraction.** The merged tree of the active
+  packages (`Entry::Merge`, precedence, writable files, shine-through
+  directories, removal of a package's files), written to the packagefs
+  host roots with `*at()` calls and `O_NOFOLLOW`, with C1's correct
+  times; the packages' attributes through the emulation above; replacing
+  `lib/libroot.so`. Today the Rust server serves whatever an earlier C++
+  run extracted into the prefix, and extracts nothing.
+- **`ioctl`** (still `ENOSYS`): packagefs's
+  `PACKAGE_FS_OPERATION_GET_VOLUME_INFO`, `GET_PACKAGE_INFOS` and
+  `CHANGE_ACTIVATION` (the last needs the extraction); `B_BAD_VALUE` for
+  the rest.
+- **packagefs `mount`** (`B_DEVICE_NOT_FOUND` today) and its clean-up on
+  `unmount`.
+- **ramfs at run time:** the binary does not give the VFS a ramfs
+  directory yet, so `launch_daemon`'s `/var/shared_memory` mount fails.
+- **Node monitoring** (`AddMonitor`/`RemoveMonitor`, inotify) belongs to
+  R2f; the mount notifications are marked where they go.
+- **`get_extended_team_info`** (R2c left it for the working directory).
+- The differential harness against the C++ server, the fuzz target for
+  these calls, and the extracted-tree comparison of the spec.
