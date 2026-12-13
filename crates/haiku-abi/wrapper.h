@@ -11,3 +11,6 @@
 #include "haiku_image.h"
 #include "haiku_team.h"
 #include "user_thread_defs.h"
+#include "haiku_stat.h"
+#include "haiku_fs_info.h"
+#include "haiku_fs_attr.h"

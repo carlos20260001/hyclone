@@ -8,11 +8,13 @@
 //! `fork`, `get_thread_info`, the port and semaphore calls (R2a, `ipc`),
 //! the area calls (R2b, `area`), the image, team and thread calls (R2c,
 //! `image`, `team_calls`), and requests to guest threads with
-//! `request_ack`, `request_read` and `request_reply` (R2d, `requests`).
-//! Every other call returns `ENOSYS`.
+//! `request_ack`, `request_read` and `request_reply` (R2d, `requests`),
+//! and the file-system calls over `hyclone-vfs` (R2e, `fs_calls`). Every
+//! other call returns `ENOSYS`.
 
 mod area;
 mod dispatch;
+mod fs_calls;
 mod image;
 mod ipc;
 mod requests;
@@ -22,6 +24,7 @@ mod sys;
 mod team_calls;
 mod thread_info;
 
+pub use fs_calls::{MAX_DIRENT, MAX_FDS};
 pub use image::APP_LOAD_TIMEOUT;
 pub use ipc::MAX_MESSAGE_SIZE;
 pub use requests::{REQUEST_TIMEOUT, request_signal};

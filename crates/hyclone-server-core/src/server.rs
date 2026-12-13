@@ -21,10 +21,12 @@ use std::{
 use hyclone_auth::{Peer, Registry};
 use hyclone_kernel::{Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
+use hyclone_vfs::Vfs;
 
 use crate::{
     area::{AreaTable, SharedMemory},
     dispatch,
+    fs_calls::IoContexts,
     image::AppLoads,
     ipc::Objects,
     requests::Requests,
@@ -89,6 +91,12 @@ pub struct Server {
     pub(crate) requests: Requests,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
+    /// The guest's file system tree (R2e); without one, the file-system
+    /// calls are `ENOSYS`.
+    pub(crate) vfs: Option<Arc<Vfs>>,
+    /// Each team's root, working directory and descriptors (see
+    /// `fs_calls`). Lock order: `teams` before `io`; a leaf.
+    pub(crate) io: Mutex<IoContexts>,
     next_connection: AtomicU64,
     active: AtomicUsize,
     max_connections: usize,
@@ -109,6 +117,8 @@ impl Server {
             requests: Requests::default(),
             workers: Workers::new(workers),
             owner: crate::sys::user(),
+            vfs: None,
+            io: Mutex::new(IoContexts::new()),
             next_connection: AtomicU64::new(1),
             active: AtomicUsize::new(0),
             max_connections: MAX_CONNECTIONS,
@@ -131,6 +141,17 @@ impl Server {
     pub fn with_shared_memory(mut self, dir: OwnedFd, path: &Path) -> Self {
         self.shm = Some(Arc::new(SharedMemory::new(dir, path)));
         self
+    }
+
+    /// The same server, serving the guest file system tree `vfs`.
+    #[must_use]
+    pub fn with_vfs(mut self, vfs: Vfs) -> Self {
+        self.vfs = Some(Arc::new(vfs));
+        self
+    }
+
+    pub(crate) fn io(&self) -> MutexGuard<'_, IoContexts> {
+        self.io.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn teams(&self) -> MutexGuard<'_, Teams> {

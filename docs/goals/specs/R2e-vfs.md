@@ -1,6 +1,10 @@
 # R2e: VFS, `hpkgvfs`, `packagefs`
 
-- **Status:** not started.
+- **Status:** in progress (2026-12-13). Done: `hyclone-vfs` (resolution,
+  rootfs, devfs, systemfs, bindfs, ramfs, stat, entry refs, emulated
+  attributes) and the file-system servercalls (ARCHITECTURE.md §22).
+  Not done: `hpkgvfs`, package extraction, the package ioctls, packagefs
+  `mount` (§22.5).
 - **Needs:** R2c.
 
 ## Goal

@@ -1,0 +1,1091 @@
+//! The file-system servercalls (R2e, docs/goals/specs/R2e-vfs.md): the
+//! calls of the C++ server's `server_filesystem.cpp`, `entry_ref.cpp` and
+//! the descriptor, working-directory and root calls of `process.cpp`, over
+//! [`hyclone_vfs::Vfs`].
+//!
+//! Each team has an I/O context ([`IoContext`]): its `chroot` root, its
+//! working directory and the VFS path behind each descriptor it registered
+//! (the C++ `Process::{_root, _cwd, _fds}`). A guest path is resolved
+//! against them ([`Vfs::lookup`], the C++ `ReadDirFd`).
+//!
+//! # Locks
+//!
+//! `Server::io` (the I/O contexts) is a leaf after the teams lock: a context
+//! is created and removed under the teams lock (so a team being removed
+//! cannot get one back), and read or changed with no other lock held. Order:
+//! **teams → io**. The io lock is never held across guest memory I/O, a VFS
+//! call (host file I/O), or a wait; a call copies the root, working
+//! directory or descriptor path it needs out, and releases it. The VFS's own
+//! locks are below everything (crate `hyclone-vfs`). No file-system call
+//! blocks on another call, so none gives its worker slot back.
+//!
+//! # Bounds
+//!
+//! Every guest length is checked before anything is allocated: paths and
+//! names at most [`MAX_PATH`] bytes (`B_NAME_TOO_LONG`), mount arguments the
+//! same, a dirent at most [`MAX_DIRENT`] bytes, a stat at most the
+//! structure's size (`B_BAD_VALUE`; the C++ server copies whatever size the
+//! guest names out of a 128-byte structure). A team registers at most
+//! [`MAX_FDS`] descriptors (`B_NO_MEMORY`).
+//!
+//! # Where this differs from the C++ server
+//!
+//! Besides `hyclone-vfs`'s (ARCHITECTURE.md §22):
+//!
+//! - `vchroot_expandat` of a hidden name or a path no mount holds returns
+//!   its error without writing anything; the C++ server writes the *VFS*
+//!   path as if it were the host path.
+//! - `transform_dirent` writes back at most the size the guest gave (the C++
+//!   server writes `d_reclen` bytes, a value the guest chose, from a buffer
+//!   of the size it gave). Through a bind mount the dirent's inode is hashed
+//!   as `read_stat`'s is (the C++ check `status == B_OK` never held, so the
+//!   two disagreed).
+//! - `setcwd` and `change_root` without `respectChroot` store the path
+//!   normalized.
+
+use std::{collections::HashMap, mem::offset_of};
+
+use haiku_abi::{
+    B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY, HAIKU_AT_FDCWD,
+    HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
+};
+use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
+use hyclone_kernel::{Status, TeamId};
+use hyclone_proto::ServercallId;
+use hyclone_vfs::{FsInfo, MAX_ATTR_SIZE, MAX_PATH, Stat, StatChange, Vfs, VfsPath, ref_key};
+
+use crate::{
+    ipc::{caller, int, size, uint, write},
+    server::Server,
+};
+
+/// The most descriptors a team registers.
+pub const MAX_FDS: usize = 65_536;
+
+/// The largest dirent `transform_dirent` takes: the header and a 255-byte
+/// name with its NUL, rounded up.
+pub const MAX_DIRENT: usize = 512;
+
+/// `B_ENTRY_NOT_FOUND`.
+const ENTRY_NOT_FOUND: Status = Status::from_code(B_ENTRY_NOT_FOUND);
+/// `EBADF`, as guests see it.
+const BAD_FD: Status = Status::from_code(HAIKU_POSIX_EBADF);
+/// `B_BUFFER_OVERFLOW`.
+const BUFFER_OVERFLOW: Status = Status::from_code(B_BUFFER_OVERFLOW);
+/// `B_NAME_TOO_LONG`.
+const NAME_TOO_LONG: Status = Status::from_code(B_NAME_TOO_LONG);
+
+/// A team's root, working directory and descriptors.
+#[derive(Debug, Clone)]
+pub(crate) struct IoContext {
+    root: VfsPath,
+    cwd: Option<VfsPath>,
+    fds: HashMap<i32, VfsPath>,
+}
+
+impl Default for IoContext {
+    fn default() -> Self {
+        Self {
+            root: VfsPath::root(),
+            cwd: None,
+            fds: HashMap::new(),
+        }
+    }
+}
+
+impl IoContext {
+    fn register(&mut self, fd: i32, path: VfsPath) -> Result<(), Status> {
+        if self.fds.len() >= MAX_FDS && !self.fds.contains_key(&fd) {
+            return Err(Status::from_code(B_NO_MEMORY));
+        }
+        self.fds.insert(fd, path);
+        Ok(())
+    }
+}
+
+/// The I/O contexts, by team.
+pub(crate) type IoContexts = HashMap<i32, IoContext>;
+
+impl Server {
+    /// Runs `f` on team `pid`'s I/O context, creating it if the team exists.
+    fn with_io<T>(&self, pid: i32, f: impl FnOnce(&mut IoContext) -> T) -> Result<T, Status> {
+        let teams = self.teams();
+        if teams.team(TeamId(pid)).is_none() {
+            return Err(Status::BAD_VALUE);
+        }
+        let mut io = self.io();
+        drop(teams);
+        Ok(f(io.entry(pid).or_default()))
+    }
+
+    fn vfs(&self) -> Result<&Vfs, Status> {
+        self.vfs.as_deref().ok_or(Status::NOT_IMPLEMENTED)
+    }
+}
+
+/// Removes team `pid`'s I/O context; the caller holds the teams lock.
+pub(crate) fn team_removed_locked(server: &Server, pid: i32) {
+    server.io().remove(&pid);
+}
+
+/// Gives a forked child a copy of its parent's I/O context (descriptors,
+/// working directory, root), as `Process::Fork`; the caller holds the
+/// teams lock.
+pub(crate) fn forked_locked(server: &Server, parent: i32, child: i32) {
+    let mut io = server.io();
+    if let Some(context) = io.get(&parent).cloned() {
+        io.insert(child, context);
+    }
+}
+
+/// `haiku_stat` as read from and written to guests.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct StatAbi {
+    dev: i32,
+    padding0: u32,
+    ino: i64,
+    mode: u32,
+    nlink: i32,
+    uid: u32,
+    gid: u32,
+    size: i64,
+    rdev: i32,
+    blksize: i32,
+    atim: [i64; 2],
+    mtim: [i64; 2],
+    ctim: [i64; 2],
+    crtim: [i64; 2],
+    kind: u32,
+    padding1: u32,
+    blocks: i64,
+}
+
+const _: () = {
+    use haiku_abi::haiku_stat as C;
+    assert!(size_of::<StatAbi>() == size_of::<C>());
+    assert!(offset_of!(StatAbi, dev) == offset_of!(C, st_dev));
+    assert!(offset_of!(StatAbi, ino) == offset_of!(C, st_ino));
+    assert!(offset_of!(StatAbi, mode) == offset_of!(C, st_mode));
+    assert!(offset_of!(StatAbi, nlink) == offset_of!(C, st_nlink));
+    assert!(offset_of!(StatAbi, uid) == offset_of!(C, st_uid));
+    assert!(offset_of!(StatAbi, gid) == offset_of!(C, st_gid));
+    assert!(offset_of!(StatAbi, size) == offset_of!(C, st_size));
+    assert!(offset_of!(StatAbi, rdev) == offset_of!(C, st_rdev));
+    assert!(offset_of!(StatAbi, blksize) == offset_of!(C, st_blksize));
+    assert!(offset_of!(StatAbi, atim) == offset_of!(C, st_atim));
+    assert!(offset_of!(StatAbi, mtim) == offset_of!(C, st_mtim));
+    assert!(offset_of!(StatAbi, ctim) == offset_of!(C, st_ctim));
+    assert!(offset_of!(StatAbi, crtim) == offset_of!(C, st_crtim));
+    assert!(offset_of!(StatAbi, kind) == offset_of!(C, st_type));
+    assert!(offset_of!(StatAbi, blocks) == offset_of!(C, st_blocks));
+    assert!(size_of::<haiku_abi::haiku_timespec>() == size_of::<[i64; 2]>());
+};
+
+// SAFETY: integers and integer arrays, with the C layout's two padding
+// gaps as fields (the asserts above pin it): no padding, every bit pattern
+// valid.
+unsafe impl Plain for StatAbi {}
+
+impl StatAbi {
+    fn new(stat: &Stat) -> Self {
+        let time = |(sec, nsec): (i64, i64)| [sec, nsec];
+        Self {
+            dev: stat.dev,
+            padding0: 0,
+            ino: stat.ino,
+            mode: stat.mode,
+            nlink: stat.nlink,
+            uid: stat.uid,
+            gid: stat.gid,
+            size: stat.size,
+            rdev: stat.rdev,
+            blksize: stat.blksize,
+            atim: time(stat.atime),
+            mtim: time(stat.mtime),
+            ctim: time(stat.ctime),
+            crtim: time(stat.crtime),
+            kind: stat.kind,
+            padding1: 0,
+            blocks: stat.blocks,
+        }
+    }
+
+    fn stat(&self) -> Stat {
+        let time = |[sec, nsec]: [i64; 2]| (sec, nsec);
+        Stat {
+            dev: self.dev,
+            ino: self.ino,
+            mode: self.mode,
+            nlink: self.nlink,
+            uid: self.uid,
+            gid: self.gid,
+            size: self.size,
+            rdev: self.rdev,
+            blksize: self.blksize,
+            atime: time(self.atim),
+            mtime: time(self.mtim),
+            ctime: time(self.ctim),
+            crtime: time(self.crtim),
+            kind: self.kind,
+            blocks: self.blocks,
+        }
+    }
+}
+
+/// `haiku_fs_info` as written to guests.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct FsInfoAbi {
+    dev: i32,
+    padding0: u32,
+    root: i64,
+    flags: u32,
+    padding1: u32,
+    block_size: i64,
+    io_size: i64,
+    total_blocks: i64,
+    free_blocks: i64,
+    total_nodes: i64,
+    free_nodes: i64,
+    device_name: [u8; 128],
+    volume_name: [u8; 256],
+    fsh_name: [u8; 32],
+}
+
+const _: () = {
+    use haiku_abi::haiku_fs_info as C;
+    assert!(size_of::<FsInfoAbi>() == size_of::<C>());
+    assert!(offset_of!(FsInfoAbi, dev) == offset_of!(C, dev));
+    assert!(offset_of!(FsInfoAbi, root) == offset_of!(C, root));
+    assert!(offset_of!(FsInfoAbi, flags) == offset_of!(C, flags));
+    assert!(offset_of!(FsInfoAbi, block_size) == offset_of!(C, block_size));
+    assert!(offset_of!(FsInfoAbi, io_size) == offset_of!(C, io_size));
+    assert!(offset_of!(FsInfoAbi, total_blocks) == offset_of!(C, total_blocks));
+    assert!(offset_of!(FsInfoAbi, free_blocks) == offset_of!(C, free_blocks));
+    assert!(offset_of!(FsInfoAbi, total_nodes) == offset_of!(C, total_nodes));
+    assert!(offset_of!(FsInfoAbi, free_nodes) == offset_of!(C, free_nodes));
+    assert!(offset_of!(FsInfoAbi, device_name) == offset_of!(C, device_name));
+    assert!(offset_of!(FsInfoAbi, volume_name) == offset_of!(C, volume_name));
+    assert!(offset_of!(FsInfoAbi, fsh_name) == offset_of!(C, fsh_name));
+};
+
+// SAFETY: integers and byte arrays, with the C layout's two padding gaps
+// as fields (the asserts above pin it): no padding, every bit pattern
+// valid.
+unsafe impl Plain for FsInfoAbi {}
+
+/// `bytes` in a NUL-terminated array of `N` (cut to `N - 1`).
+fn c_array<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    let mut array = [0u8; N];
+    let length = bytes.len().min(N.saturating_sub(1));
+    for (to, from) in array.iter_mut().zip(bytes.iter().take(length)) {
+        *to = *from;
+    }
+    array
+}
+
+impl FsInfoAbi {
+    fn new(info: &FsInfo) -> Self {
+        Self {
+            dev: info.dev,
+            padding0: 0,
+            root: info.root,
+            flags: info.flags,
+            padding1: 0,
+            block_size: info.block_size,
+            io_size: info.io_size,
+            total_blocks: info.total_blocks,
+            free_blocks: info.free_blocks,
+            total_nodes: info.total_nodes,
+            free_nodes: info.free_nodes,
+            device_name: c_array(&info.device_name),
+            volume_name: c_array(&info.volume_name),
+            fsh_name: c_array(&info.fsh_name),
+        }
+    }
+}
+
+/// `haiku_dirent`'s header, as `haiku_dirent.h` lays it out (bindgen
+/// cannot bind its flexible array): `d_dev` at 0, `d_pdev` at 4, `d_ino`
+/// at 8, `d_pino` at 16, `d_reclen` at 24, `d_name` from 26.
+mod dirent {
+    pub(super) const DEV: usize = 0;
+    pub(super) const INO: usize = 8;
+    pub(super) const RECLEN: usize = 24;
+    pub(super) const NAME: usize = 26;
+}
+
+/// Reads `length` bytes at `address`, refusing more than [`MAX_PATH`]
+/// before allocating.
+fn read_string(process: &ProcessHandle, address: i64, length: usize) -> Result<Vec<u8>, Status> {
+    if length > MAX_PATH {
+        return Err(NAME_TOO_LONG);
+    }
+    let mut bytes = vec![0; length];
+    process
+        .read_bytes(size(address), &mut bytes)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    Ok(bytes)
+}
+
+/// Reads a `std::pair<const char*, size_t>` at `address`: the address and
+/// size of a string.
+fn read_pair(process: &ProcessHandle, address: i64) -> Result<(i64, usize), Status> {
+    let [pointer, length]: [u64; 2] = process
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let pointer = i64::from_ne_bytes(pointer.to_ne_bytes());
+    let length = usize::try_from(length).unwrap_or(usize::MAX);
+    Ok((pointer, length))
+}
+
+/// Reads the string a pair at `address` describes.
+fn read_pair_string(process: &ProcessHandle, address: i64) -> Result<Vec<u8>, Status> {
+    let (pointer, length) = read_pair(process, address)?;
+    read_string(process, pointer, length)
+}
+
+/// Writes `bytes` and a NUL at `address`, if they fit in `capacity` bytes
+/// (else `overflow`).
+fn write_c_string(
+    process: &ProcessHandle,
+    address: i64,
+    capacity: usize,
+    bytes: &[u8],
+    overflow: Status,
+) -> Result<(), Status> {
+    if bytes.len() >= capacity {
+        return Err(overflow);
+    }
+    let mut text = Vec::with_capacity(bytes.len() + 1);
+    text.extend_from_slice(bytes);
+    text.push(0);
+    process
+        .write_bytes(size(address), &text)
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// Runs one file-system call, or `None` if `call` is not one or the server
+/// has no VFS.
+pub(crate) fn dispatch(
+    server: &Server,
+    pid: i32,
+    call: ServercallId,
+    args: [i64; 6],
+) -> Option<Result<i64, Status>> {
+    server.vfs.as_ref()?;
+    let [a1, a2, a3, a4, a5, a6] = args;
+    let done = |r: Result<(), Status>| r.map(|()| 0);
+    let flag = |word: i64| word & 0xff != 0;
+    let ull = |word: i64| word.cast_unsigned();
+    Some(match call {
+        ServercallId::ReadFsInfo => done(read_fs_info(server, pid, int(a1), a2)),
+        ServercallId::NextDevice => next_device(server, pid, a1),
+        ServercallId::Mount => mount(server, pid, (a1, a2, a3), a5, size(a6)),
+        ServercallId::Unmount => done(unmount(server, pid, a1, size(a2))),
+        ServercallId::ReadStat => done(read_stat(
+            server,
+            pid,
+            (int(a1), a2, size(a3), flag(a4)),
+            a5,
+            size(a6),
+        )),
+        ServercallId::WriteStat => done(write_stat(
+            server,
+            pid,
+            (int(a1), a2, size(a3), flag(a4)),
+            a5,
+            uint(a6),
+        )),
+        ServercallId::TransformDirent => transform_dirent(server, pid, int(a1), a2, size(a3)),
+        ServercallId::RegisterFd => done(register_fd(
+            server,
+            pid,
+            int(a1),
+            (int(a2), a3, size(a4), flag(a5)),
+        )),
+        ServercallId::RegisterFd1 => done(register_fd1(
+            server,
+            pid,
+            int(a1),
+            (ull(a2), ull(a3)),
+            (a4, size(a5)),
+        )),
+        ServercallId::RegisterParentDirFd => done(register_parent_dir_fd(
+            server,
+            pid,
+            (int(a1), int(a2)),
+            (a3, size(a4)),
+        )),
+        ServercallId::RegisterDupFd => done(register_dup_fd(server, pid, int(a1), int(a2))),
+        ServercallId::UnregisterFd => done(server.with_io(pid, |io| {
+            io.fds.remove(&int(a1));
+        })),
+        ServercallId::Setcwd => done(setcwd(server, pid, (int(a1), a2, size(a3)), flag(a4))),
+        ServercallId::Getcwd => done(getcwd(server, pid, (a1, size(a2)), flag(a3))),
+        ServercallId::ChangeRoot => done(change_root(server, pid, (a1, size(a2)), flag(a3))),
+        ServercallId::GetRoot => done(get_root(server, pid, (a1, size(a2)))),
+        ServercallId::NormalizePath => done(normalize_path(
+            server,
+            pid,
+            (a1, size(a2), flag(a3)),
+            (a4, size(a5)),
+        )),
+        ServercallId::VchrootExpandat => vchroot_expandat(
+            server,
+            pid,
+            (int(a1), a2, size(a3), flag(a4)),
+            (a5, size(a6)),
+        ),
+        ServercallId::GetAttrPath => done(get_attr_path(
+            server,
+            pid,
+            (int(a1), a2, a3),
+            (uint(a4), int(a5)),
+            a6,
+        )),
+        ServercallId::RegisterAttrFd => done(register_attr_fd(
+            server,
+            pid,
+            (int(a1), int(a2)),
+            (a3, a4),
+            flag(a5),
+        )),
+        ServercallId::StatAttr => done(stat_attr(server, pid, int(a1), (a2, size(a3)), a4)),
+        ServercallId::ReadAttr => read_attr(
+            server,
+            pid,
+            (int(a1), a2, size(a3)),
+            ull(a4),
+            (a5, size(a6)),
+        ),
+        ServercallId::WriteAttr => write_attr(
+            server,
+            pid,
+            (int(a1), a2, uint(a3)),
+            ull(a4),
+            (a5, size(a6)),
+        ),
+        ServercallId::RemoveAttr => done(remove_attr(server, pid, int(a1), (a2, size(a3)))),
+        ServercallId::RegisterEntryRef => {
+            done(register_entry_ref(server, pid, (ull(a1), ull(a2)), int(a3)))
+        }
+        ServercallId::RegisterEntryRefChild => done(register_entry_ref_child(
+            server,
+            pid,
+            ((ull(a1), ull(a2)), (ull(a3), ull(a4))),
+            (a5, size(a6)),
+        )),
+        ServercallId::GetEntryRef => {
+            get_entry_ref(server, pid, (ull(a1), ull(a2)), (a3, a4), flag(a5))
+        }
+        _ => return None,
+    })
+}
+
+/// What a guest path is relative to, and its root, from the I/O context.
+fn path_base(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    input: &[u8],
+) -> Result<(VfsPath, VfsPath), Status> {
+    server.with_io(pid, |io| {
+        let base = if input.first() == Some(&b'/') {
+            io.root.clone()
+        } else if fd == HAIKU_AT_FDCWD {
+            // The C++ server logs this ("tried to access a VFS function
+            // before registering its cwd") and refuses it.
+            io.cwd.clone().ok_or(BAD_FD)?
+        } else {
+            io.fds.get(&fd).cloned().ok_or(BAD_FD)?
+        };
+        Ok((io.root.clone(), base))
+    })?
+}
+
+/// The VFS path a guest names with `input` relative to `fd` (the C++
+/// `ReadDirFd`), and the caller's root.
+fn guest_path(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    input: &[u8],
+    follow: bool,
+) -> Result<(VfsPath, VfsPath), Status> {
+    let (root, base) = path_base(server, pid, fd, input)?;
+    let path = server.vfs()?.lookup(&root, &base, input, follow)?;
+    Ok((root, path))
+}
+
+/// The caller's root.
+fn root_of(server: &Server, pid: i32) -> Result<VfsPath, Status> {
+    server.with_io(pid, |io| io.root.clone())
+}
+
+/// The path behind descriptor `fd`.
+fn fd_path(server: &Server, pid: i32, fd: i32) -> Result<VfsPath, Status> {
+    server.with_io(pid, |io| io.fds.get(&fd).cloned().ok_or(BAD_FD))?
+}
+
+/// Remembers `path` as an entry ref if it exists.
+fn remember(server: &Server, root: &VfsPath, path: &VfsPath) -> Result<(), Status> {
+    let vfs = server.vfs()?;
+    let stat = vfs.read_stat(root, path.clone(), true)?;
+    vfs.register_ref(ref_key(stat.dev, stat.ino), path.clone());
+    Ok(())
+}
+
+fn read_fs_info(server: &Server, pid: i32, dev: i32, address: i64) -> Result<(), Status> {
+    let info = server.vfs()?.fs_info(dev).ok_or(Status::BAD_VALUE)?;
+    write(&caller(server, pid)?, address, &FsInfoAbi::new(&info))
+}
+
+fn next_device(server: &Server, pid: i32, address: i64) -> Result<i64, Status> {
+    let process = caller(server, pid)?;
+    let cookie: i32 = process
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    if cookie == -1 {
+        return Err(Status::BAD_VALUE);
+    }
+    let (id, next) = server.vfs()?.next_device(cookie).ok_or(Status::BAD_VALUE)?;
+    write(&process, address, &next)?;
+    Ok(i64::from(id))
+}
+
+fn mount(
+    server: &Server,
+    pid: i32,
+    (path, device, fs): (i64, i64, i64),
+    args: i64,
+    args_size: usize,
+) -> Result<i64, Status> {
+    let process = caller(server, pid)?;
+    let path = read_pair_string(&process, path)?;
+    // The device is read (an error if unreadable) and, as in the C++
+    // server, unused.
+    read_pair_string(&process, device)?;
+    let fs = read_pair_string(&process, fs)?;
+    let args = read_string(&process, args, args_size)?;
+    let (root, path) = guest_path(server, pid, HAIKU_AT_FDCWD, &path, true)?;
+    // The node monitor's B_DEVICE_MOUNTED would be sent here, with no lock
+    // held (R2f).
+    let mounted = server.vfs()?.mount(&root, path, &fs, &args)?;
+    Ok(i64::from(mounted.device))
+}
+
+fn unmount(server: &Server, pid: i32, path: i64, length: usize) -> Result<(), Status> {
+    let path = read_string(&caller(server, pid)?, path, length)?;
+    let (root, path) = guest_path(server, pid, HAIKU_AT_FDCWD, &path, true)?;
+    server.vfs()?.unmount(&root, path).map(drop)
+}
+
+fn read_stat(
+    server: &Server,
+    pid: i32,
+    (fd, path, length, follow): (i32, i64, usize, bool),
+    address: i64,
+    stat_size: usize,
+) -> Result<(), Status> {
+    if stat_size > size_of::<StatAbi>() {
+        return Err(Status::BAD_VALUE);
+    }
+    let process = caller(server, pid)?;
+    let input = read_string(&process, path, length)?;
+    let (root, path) = guest_path(server, pid, fd, &input, follow)?;
+    let stat = server.vfs()?.read_stat(&root, path, follow)?;
+    let abi = StatAbi::new(&stat);
+    // Only the size the guest asked for is written.
+    let mut bytes = [0u8; size_of::<StatAbi>()];
+    stat_bytes(&abi, &mut bytes);
+    process
+        .write_bytes(size(address), bytes.get(..stat_size).unwrap_or_default())
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// The bytes of a stat as the guest lays it out.
+fn stat_bytes(abi: &StatAbi, out: &mut [u8; size_of::<StatAbi>()]) {
+    let mut put = |offset: usize, bytes: &[u8]| {
+        if let Some(slot) = out.get_mut(offset..offset + bytes.len()) {
+            slot.copy_from_slice(bytes);
+        }
+    };
+    put(offset_of!(StatAbi, dev), &abi.dev.to_ne_bytes());
+    put(offset_of!(StatAbi, ino), &abi.ino.to_ne_bytes());
+    put(offset_of!(StatAbi, mode), &abi.mode.to_ne_bytes());
+    put(offset_of!(StatAbi, nlink), &abi.nlink.to_ne_bytes());
+    put(offset_of!(StatAbi, uid), &abi.uid.to_ne_bytes());
+    put(offset_of!(StatAbi, gid), &abi.gid.to_ne_bytes());
+    put(offset_of!(StatAbi, size), &abi.size.to_ne_bytes());
+    put(offset_of!(StatAbi, rdev), &abi.rdev.to_ne_bytes());
+    put(offset_of!(StatAbi, blksize), &abi.blksize.to_ne_bytes());
+    for (offset, [sec, nsec]) in [
+        (offset_of!(StatAbi, atim), abi.atim),
+        (offset_of!(StatAbi, mtim), abi.mtim),
+        (offset_of!(StatAbi, ctim), abi.ctim),
+        (offset_of!(StatAbi, crtim), abi.crtim),
+    ] {
+        put(offset, &sec.to_ne_bytes());
+        put(offset + 8, &nsec.to_ne_bytes());
+    }
+    put(offset_of!(StatAbi, kind), &abi.kind.to_ne_bytes());
+    put(offset_of!(StatAbi, blocks), &abi.blocks.to_ne_bytes());
+}
+
+fn write_stat(
+    server: &Server,
+    pid: i32,
+    (fd, path, length, follow): (i32, i64, usize, bool),
+    address: i64,
+    mask: u32,
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let input = read_string(&process, path, length)?;
+    let wanted: StatAbi = process
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let (root, path) = guest_path(server, pid, fd, &input, follow)?;
+    let change = StatChange::new(&wanted.stat(), mask);
+    server.vfs()?.write_stat(&root, path, follow, &change)
+}
+
+fn transform_dirent(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    address: i64,
+    length: usize,
+) -> Result<i64, Status> {
+    if !(dirent::NAME + 1..=MAX_DIRENT).contains(&length) {
+        return Err(Status::BAD_VALUE);
+    }
+    let process = caller(server, pid)?;
+    let mut entry = vec![0u8; length];
+    process
+        .read_bytes(size(address), &mut entry)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let dir = fd_path(server, pid, fd)?;
+    let root = root_of(server, pid)?;
+    let name = entry.get(dirent::NAME..).unwrap_or_default();
+    let name = name
+        .iter()
+        .position(|&b| b == 0)
+        .map_or(name, |end| name.get(..end).unwrap_or_default());
+    let name_length = name.len();
+    let (dev, ino, shown) = server.vfs()?.dirent(&root, &dir, name)?;
+    let mut shrink = 0usize;
+    if let Some(shown) = shown {
+        // An attribute's name, never longer than its file's: written over
+        // it, the record shortened by the difference (as the C++ server).
+        let shown = shown.get(..name_length).unwrap_or(&shown);
+        shrink = name_length - shown.len();
+        if let Some(slot) = entry.get_mut(dirent::NAME..dirent::NAME + shown.len() + 1)
+            && let Some((last, rest)) = slot.split_last_mut()
+        {
+            rest.copy_from_slice(shown);
+            *last = 0;
+        }
+    }
+    let mut put = |offset: usize, bytes: &[u8]| {
+        if let Some(slot) = entry.get_mut(offset..offset + bytes.len()) {
+            slot.copy_from_slice(bytes);
+        }
+    };
+    put(dirent::DEV, &dev.to_ne_bytes());
+    put(dirent::INO, &ino.to_ne_bytes());
+    let reclen = entry
+        .get(dirent::RECLEN..dirent::RECLEN + 2)
+        .and_then(|b| <[u8; 2]>::try_from(b).ok())
+        .map_or(0, u16::from_ne_bytes);
+    let reclen = usize::from(reclen).saturating_sub(shrink).min(length);
+    if let (Ok(short), Some(slot)) = (
+        u16::try_from(reclen),
+        entry.get_mut(dirent::RECLEN..dirent::RECLEN + 2),
+    ) {
+        slot.copy_from_slice(&short.to_ne_bytes());
+    }
+    process
+        .write_bytes(size(address), entry.get(..reclen).unwrap_or_default())
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    i64::try_from(reclen).map_err(|_| Status::BAD_VALUE)
+}
+
+fn register_fd(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    (parent, path, length, follow): (i32, i64, usize, bool),
+) -> Result<(), Status> {
+    let input = read_string(&caller(server, pid)?, path, length)?;
+    let (root, path) = guest_path(server, pid, parent, &input, follow)?;
+    server.with_io(pid, |io| io.register(fd, path.clone()))??;
+    remember(server, &root, &path)
+}
+
+fn register_fd1(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    key: (u64, u64),
+    (name, length): (i64, usize),
+) -> Result<(), Status> {
+    let mut path = server.vfs()?.entry_ref(key).ok_or(ENTRY_NOT_FOUND)?;
+    let name = read_string(&caller(server, pid)?, name, length)?;
+    if !name.is_empty() && name != b"." {
+        path = path.join(&name)?;
+    }
+    server.with_io(pid, |io| io.register(fd, path))?
+}
+
+fn register_parent_dir_fd(
+    server: &Server,
+    pid: i32,
+    (fd, original): (i32, i32),
+    (name, capacity): (i64, usize),
+) -> Result<(), Status> {
+    let path = fd_path(server, pid, original)?;
+    let parent = path.parent();
+    let leaf = path.file_name().unwrap_or_default();
+    write_c_string(&caller(server, pid)?, name, capacity, leaf, BUFFER_OVERFLOW)?;
+    server.with_io(pid, |io| io.register(fd, parent.clone()))??;
+    // As the C++ server, the stat's failure is not the call's.
+    let _ = remember(server, &root_of(server, pid)?, &parent);
+    Ok(())
+}
+
+fn register_dup_fd(server: &Server, pid: i32, fd: i32, old: i32) -> Result<(), Status> {
+    server.with_io(pid, |io| {
+        let path = io.fds.get(&old).cloned().ok_or(BAD_FD)?;
+        io.register(fd, path)
+    })?
+}
+
+fn setcwd(
+    server: &Server,
+    pid: i32,
+    (fd, path, length): (i32, i64, usize),
+    respect_chroot: bool,
+) -> Result<(), Status> {
+    let input = read_string(&caller(server, pid)?, path, length)?;
+    let cwd = if respect_chroot {
+        guest_path(server, pid, fd, &input, true)?.1
+    } else {
+        // Only the loader, at start-up.
+        if fd != HAIKU_AT_FDCWD {
+            return Err(Status::BAD_VALUE);
+        }
+        VfsPath::parse(&input)?
+    };
+    server.with_io(pid, |io| io.cwd = Some(cwd))
+}
+
+fn getcwd(
+    server: &Server,
+    pid: i32,
+    (buffer, capacity): (i64, usize),
+    respect_chroot: bool,
+) -> Result<(), Status> {
+    let (cwd, root) = server.with_io(pid, |io| (io.cwd.clone(), io.root.clone()))?;
+    let text = match (cwd, respect_chroot) {
+        (Some(cwd), true) => cwd.relative_to_root(&root).as_bytes().to_vec(),
+        (Some(cwd), false) => cwd.as_bytes().to_vec(),
+        (None, true) => b"/".to_vec(),
+        (None, false) => Vec::new(),
+    };
+    write_c_string(
+        &caller(server, pid)?,
+        buffer,
+        capacity,
+        &text,
+        BUFFER_OVERFLOW,
+    )
+}
+
+fn change_root(
+    server: &Server,
+    pid: i32,
+    (path, length): (i64, usize),
+    respect_chroot: bool,
+) -> Result<(), Status> {
+    let input = read_string(&caller(server, pid)?, path, length)?;
+    if respect_chroot {
+        let (_, root) = guest_path(server, pid, HAIKU_AT_FDCWD, &input, true)?;
+        server.with_io(pid, |io| {
+            io.root = root.clone();
+            io.cwd = Some(root);
+        })
+    } else {
+        let root = VfsPath::parse(&input)?;
+        server.with_io(pid, |io| io.root = root)
+    }
+}
+
+fn get_root(server: &Server, pid: i32, (buffer, capacity): (i64, usize)) -> Result<(), Status> {
+    let root = root_of(server, pid)?;
+    write_c_string(
+        &caller(server, pid)?,
+        buffer,
+        capacity,
+        root.as_bytes(),
+        BUFFER_OVERFLOW,
+    )
+}
+
+fn normalize_path(
+    server: &Server,
+    pid: i32,
+    (path, length, follow): (i64, usize, bool),
+    (buffer, capacity): (i64, usize),
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let input = read_string(&process, path, length)?;
+    let (root, path) = guest_path(server, pid, HAIKU_AT_FDCWD, &input, follow)?;
+    let shown = path.relative_to_root(&root);
+    write_c_string(
+        &process,
+        buffer,
+        capacity,
+        shown.as_bytes(),
+        BUFFER_OVERFLOW,
+    )
+}
+
+fn vchroot_expandat(
+    server: &Server,
+    pid: i32,
+    (fd, path, length, follow): (i32, i64, usize, bool),
+    (buffer, capacity): (i64, usize),
+) -> Result<i64, Status> {
+    let process = caller(server, pid)?;
+    let input = read_string(&process, path, length)?;
+    let (root, path) = guest_path(server, pid, fd, &input, follow)?;
+    let host = server.vfs()?.host_path(&root, path, follow)?;
+    write_c_string(&process, buffer, capacity, &host.path, NAME_TOO_LONG)?;
+    if host.exists {
+        Ok(0)
+    } else {
+        Err(ENTRY_NOT_FOUND)
+    }
+}
+
+fn register_entry_ref(server: &Server, pid: i32, key: (u64, u64), fd: i32) -> Result<(), Status> {
+    let path = fd_path(server, pid, fd)?;
+    server.vfs()?.register_ref(key, path);
+    Ok(())
+}
+
+fn register_entry_ref_child(
+    server: &Server,
+    pid: i32,
+    (parent, key): ((u64, u64), (u64, u64)),
+    (name, length): (i64, usize),
+) -> Result<(), Status> {
+    let name = read_string(&caller(server, pid)?, name, length)?;
+    let vfs = server.vfs()?;
+    let path = vfs.entry_ref(parent).ok_or(ENTRY_NOT_FOUND)?.join(&name)?;
+    vfs.register_ref(key, path);
+    Ok(())
+}
+
+fn get_entry_ref(
+    server: &Server,
+    pid: i32,
+    key: (u64, u64),
+    (name, path_pair): (i64, i64),
+    follow: bool,
+) -> Result<i64, Status> {
+    let process = caller(server, pid)?;
+    let name = read_pair_string(&process, name)?;
+    let root = root_of(server, pid)?;
+    let vfs = server.vfs()?;
+    let mut path = vfs.entry_ref(key).ok_or(ENTRY_NOT_FOUND)?;
+    if !name.is_empty() && name != b"." {
+        path = path.join(&name)?;
+        if follow {
+            path = vfs.real_path(&root, path);
+        }
+    }
+    let text = path.relative_to_root(&root);
+    let (buffer, capacity) = read_pair(&process, path_pair)?;
+    write_c_string(&process, buffer, capacity, text.as_bytes(), BUFFER_OVERFLOW)?;
+    i64::try_from(text.as_bytes().len() + 1).map_err(|_| Status::BAD_VALUE)
+}
+
+/// `haiku_attr_info` as read from and written to guests.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct AttrInfoAbi {
+    kind: u32,
+    padding: u32,
+    size: i64,
+}
+
+const _: () = {
+    use haiku_abi::haiku_attr_info as C;
+    assert!(size_of::<AttrInfoAbi>() == size_of::<C>());
+    assert!(offset_of!(AttrInfoAbi, kind) == offset_of!(C, type_));
+    assert!(offset_of!(AttrInfoAbi, size) == offset_of!(C, size));
+};
+
+// SAFETY: integers, with the C layout's padding gap as a field (the asserts
+// above pin it): no padding, every bit pattern valid.
+unsafe impl Plain for AttrInfoAbi {}
+
+fn get_attr_path(
+    server: &Server,
+    pid: i32,
+    (fd, path, name): (i32, i64, i64),
+    (kind, open_mode): (u32, i32),
+    host_pair: i64,
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let input = read_pair_string(&process, path)?;
+    let name = read_pair_string(&process, name)?;
+    let create = open_mode & HAIKU_O_CREAT != 0;
+    // The system never follows a link when opening an attribute.
+    let (root, path) = guest_path(server, pid, fd, &input, false)?;
+    let vfs = server.vfs()?;
+    let attribute = vfs.attribute_path(&root, path, &name, kind, create)?;
+    let host = vfs.host_path(&root, attribute, false)?;
+    if !host.exists && !create {
+        return Err(ENTRY_NOT_FOUND);
+    }
+    let (buffer, capacity) = read_pair(&process, host_pair)?;
+    write_c_string(&process, buffer, capacity, &host.path, NAME_TOO_LONG)
+}
+
+fn register_attr_fd(
+    server: &Server,
+    pid: i32,
+    (fd, parent): (i32, i32),
+    (path, name): (i64, i64),
+    follow: bool,
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let input = read_pair_string(&process, path)?;
+    let name = read_pair_string(&process, name)?;
+    let (root, path) = guest_path(server, pid, parent, &input, follow)?;
+    let attribute = server.vfs()?.attribute_path(&root, path, &name, 0, false)?;
+    server.with_io(pid, |io| io.register(fd, attribute))?
+}
+
+fn stat_attr(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    (name, length): (i64, usize),
+    address: i64,
+) -> Result<(), Status> {
+    let process = caller(server, pid)?;
+    let name = read_string(&process, name, length)?;
+    let given: AttrInfoAbi = process
+        .read(RemotePtr::new(size(address)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let path = fd_path(server, pid, fd)?;
+    let info = server.vfs()?.stat_attribute(path, &name)?;
+    let out = AttrInfoAbi {
+        // Without a type file the C++ server leaves the guest's value.
+        kind: info.kind.unwrap_or(given.kind),
+        padding: given.padding,
+        size: info.size,
+    };
+    write(&process, address, &out)
+}
+
+fn read_attr(
+    server: &Server,
+    pid: i32,
+    (fd, name, length): (i32, i64, usize),
+    position: u64,
+    (buffer, capacity): (i64, usize),
+) -> Result<i64, Status> {
+    let process = caller(server, pid)?;
+    let name = read_string(&process, name, length)?;
+    let path = fd_path(server, pid, fd)?;
+    let data = server
+        .vfs()?
+        .read_attribute(path, &name, position, capacity)?;
+    process
+        .write_bytes(size(buffer), &data)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    i64::try_from(data.len()).map_err(|_| Status::BAD_VALUE)
+}
+
+fn write_attr(
+    server: &Server,
+    pid: i32,
+    (fd, name, kind): (i32, i64, u32),
+    position: u64,
+    (buffer, length): (i64, usize),
+) -> Result<i64, Status> {
+    if length > MAX_ATTR_SIZE {
+        return Err(Status::from_code(B_NO_MEMORY));
+    }
+    let process = caller(server, pid)?;
+    let path = fd_path(server, pid, fd)?;
+    let name = read_pair_string(&process, name)?;
+    let mut data = vec![0u8; length];
+    process
+        .read_bytes(size(buffer), &mut data)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let written = server
+        .vfs()?
+        .write_attribute(path, &name, kind, position, &data)?;
+    i64::try_from(written).map_err(|_| Status::BAD_VALUE)
+}
+
+fn remove_attr(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    (name, length): (i64, usize),
+) -> Result<(), Status> {
+    let name = read_string(&caller(server, pid)?, name, length)?;
+    let path = fd_path(server, pid, fd)?;
+    server.vfs()?.remove_attribute(path, &name)
+}
+
+#[cfg(test)]
+mod tests {
+    use hyclone_kernel::{GuestIds, TeamId, ThreadId};
+    use hyclone_vfs::VfsPath;
+
+    use super::forked_locked;
+    use crate::server::Server;
+
+    #[test]
+    fn a_forked_child_gets_a_copy_and_a_removed_team_loses_its_own() {
+        let server = Server::new(1);
+        {
+            let mut teams = server.teams();
+            for pid in [40, 41] {
+                teams.add_team(TeamId(pid), GuestIds::default());
+                teams.add_thread(TeamId(pid), ThreadId(pid));
+            }
+        }
+        let cwd = VfsPath::parse(b"/boot").unwrap();
+        server
+            .with_io(40, |io| {
+                io.cwd = Some(cwd.clone());
+                io.register(3, cwd.clone())
+            })
+            .unwrap()
+            .unwrap();
+        forked_locked(&server, 40, 41);
+        let child = server.io().get(&41).cloned().unwrap();
+        assert_eq!(child.cwd, Some(cwd.clone()));
+        assert_eq!(child.fds.get(&3), Some(&cwd));
+        // The copy is the child's own.
+        server.with_io(41, |io| io.fds.clear()).unwrap();
+        assert!(server.io().get(&40).unwrap().fds.contains_key(&3));
+
+        let mut teams = server.teams();
+        drop(server.remove_team_locked(&mut teams, 40));
+        drop(teams);
+        assert!(server.io().get(&40).is_none());
+        // A removed team cannot get a context back.
+        assert!(server.with_io(40, |_| ()).is_err());
+    }
+}

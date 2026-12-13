@@ -168,6 +168,15 @@ fn bindgen(check: bool) -> Result<(), String> {
         .allowlist_type("user_thread")
         .allowlist_var("B_THREAD_.*")
         .allowlist_var("B_.*_PRIORITY")
+        // File-system structures the VFS calls read and write (R2e).
+        .allowlist_type("haiku_stat")
+        .allowlist_type("haiku_fs_info")
+        // Not haiku_dirent: its flexible array member makes bindgen emit
+        // unsafe accessors; the server mirrors its fixed header instead.
+        .allowlist_type("haiku_attr_info")
+        .allowlist_var("HAIKU_S_.*")
+        .allowlist_var("HAIKU_UTIME_.*")
+        .allowlist_var("HAIKU_AT_.*")
         .formatter(bindgen::Formatter::Rustfmt)
         .generate()
         .map_err(|e| format!("bindgen: {e}"))?;

@@ -58,6 +58,7 @@ dependencies = [
  "haiku-abi",
  "hyclone-proto",
  "hyclone-server-core",
+ "hyclone-vfs",
  "libc",
 ]
 
@@ -69,6 +70,7 @@ dependencies = [
  "hyclone-auth",
  "hyclone-kernel",
  "hyclone-proto",
+ "hyclone-vfs",
  "libc",
  "thiserror",
 ]
@@ -78,6 +80,16 @@ name = "hyclone-server-ffi"
 version = "0.1.0"
 dependencies = [
  "hpkg",
+]
+
+[[package]]
+name = "hyclone-vfs"
+version = "0.1.0"
+dependencies = [
+ "haiku-abi",
+ "hyclone-convert",
+ "hyclone-kernel",
+ "libc",
 ]
 
 [[package]]

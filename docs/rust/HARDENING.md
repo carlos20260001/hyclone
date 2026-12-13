@@ -460,18 +460,59 @@ Status (2026-12-13, ARCHITECTURE.md §21):
 
 ## R2e: VFS, `hpkgvfs`, `packagefs`
 
-**S:** the largest surface. Path resolution with `openat2` and
-`RESOLVE_BENEATH`/`RESOLVE_NO_MAGICLINKS` (no `..` or symlink escape from
-the prefix); `hostfs` limited to what the mount table grants (P2); no
-check-then-use races on paths (operate on descriptors); package input is
-the fuzzed `hpkg` reader; attribute sizes bounded; directory listings
-streamed, not collected whole.
+Port under way (ARCHITECTURE.md §22): resolution, the host-backed file
+systems, the file-system servercalls and the emulated attributes are
+ported; `hpkgvfs`, extraction and the package ioctls are not.
 
-**D:** the VFS / node-monitor deadlock found during G1 (fixed in the C++
-server) is the model case: the order between the VFS, a mount's lock and
-the node monitor is written down before the code, and the inotify thread
-never takes a VFS lock while holding its own. Stress test: concurrent
-renames, watches and lookups.
+**Inventory** (every argument guest-controlled): paths, names and mount
+arguments (address and length), descriptor numbers, the stat and
+attribute-info structures, a dirent and its size, attribute data, sizes
+and positions, buffer addresses and capacities. What they can make the
+server do: resolve paths (host `openat2` walks, `readlink`), stat, chmod,
+chown, truncate and set times of host files, create and write attribute
+files, mount host directories (`systemfs`) and bind VFS paths, and hold
+per-team records and entry refs.
+
+**S items**
+
+- [x] No escape from a mount: host trees walked from their root
+      descriptor with `openat2` (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`,
+      `RESOLVE_NO_MAGICLINKS`), one component of a normal path at a time;
+      symlinks followed in the VFS; nodes changed through their own
+      descriptors. Tested: absolute, relative and directory symlinks to a
+      host file outside the prefix, `..`, `/dev/fd`, `/proc/self/root`,
+      a final symlink whose target must stay untouched.
+- [x] Bounds before allocation: paths, names and mount arguments 4096
+      bytes, a stat 128 bytes, a dirent 512, attributes 16 MiB, 65 536
+      descriptors per team, entry refs 64 MiB; at most 40 symlinks and
+      binds per resolution (the C++ loop hangs or overflows its stack).
+- [x] No panic on guest input: slices with `get`, checked arithmetic.
+- [x] Per-team state goes with the team (tested); a removed team cannot
+      get a context back.
+- [ ] `systemfs` mounts any host directory a guest names, as the C++
+      server: the mount table is the grant. Decide whether to restrict it
+      (P2's mount table).
+- [ ] Any team may mount and unmount (parity), and unmount volumes in use.
+- [ ] Fuzz target for the file-system calls.
+- [ ] Hostile-client tests for `mount` of `systemfs` over `/` and for many
+      teams filling entry refs.
+
+**D items**
+
+- [x] Lock order written before the code (`hyclone-vfs` crate docs,
+      `fs_calls`): teams → io (leaf); the VFS's mount table and entry refs
+      below everything, never together, never across host or guest I/O.
+      The G1 deadlock (VFS lock held while sending a node-monitor message
+      that waits on a guest) cannot recur in this form: no VFS lock is held
+      across anything that waits, and mount notifications are to be sent
+      after `mount` returns.
+- [x] No file-system call blocks on another call.
+- [ ] Host I/O on a slow or hung file system (a FUSE mount under
+      `/SystemRoot`) holds a worker slot, like guest memory I/O (R2a's
+      accepted item).
+- [ ] Stress test: concurrent renames, mounts, lookups (and, with R2f,
+      watches) under the watchdog.
+- [ ] Independent audit of `hyclone-vfs` and `fs_calls`.
 
 ## R2f: messaging, notifications, node monitoring, debugger
 

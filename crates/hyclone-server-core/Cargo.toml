@@ -15,6 +15,7 @@ haiku-abi.workspace = true
 hyclone-auth.workspace = true
 hyclone-kernel.workspace = true
 hyclone-proto.workspace = true
+hyclone-vfs.workspace = true
 libc.workspace = true
 thiserror.workspace = true
 
