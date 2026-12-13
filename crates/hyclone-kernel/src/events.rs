@@ -1,7 +1,7 @@
 //! What a thread or a team can wait for in the server (R2c), ported from the
 //! C++ server's `Thread` (`thread.cpp`: suspension, `block_thread`,
-//! `send_data`/`receive_data`) and `Process` (`process.cpp`: the fork
-//! unlock and the exec hand-off).
+//! `send_data`/`receive_data`, and the server's requests to it, R2d) and
+//! `Process` (`process.cpp`: the fork unlock and the exec hand-off).
 //!
 //! Each [`ThreadEvents`] and [`TeamEvents`] has its own mutex, a leaf in the
 //! server's lock order (teams → objects → an object's state): it is taken
@@ -40,7 +40,34 @@ struct ThreadState {
     block_status: i32,
     /// The one message a thread can hold (`send_data`).
     mail: Option<Mail>,
+    /// The server's request to the thread, while one is out (R2d). At most
+    /// one at a time, as the C++ server's `RequestLock`: a second
+    /// requester waits for it to end.
+    request: Option<PendingRequest>,
+    /// The ticket of the next request.
+    next_ticket: u64,
 }
+
+/// The largest request the server sends a thread. The server builds every
+/// request itself; the bound keeps the size a guest's `request_ack` is told
+/// to allocate small whatever a future request becomes.
+pub const MAX_REQUEST_SIZE: usize = 256;
+
+/// A request out to a thread.
+#[derive(Debug)]
+struct PendingRequest {
+    ticket: RequestTicket,
+    /// The request's bytes, as `request_read` copies them into the guest.
+    args: Vec<u8>,
+    /// The answer, once given: the guest's reply word, or why there is
+    /// none (the connection that took the request ended without one).
+    answer: Option<Result<i64, Status>>,
+}
+
+/// Names one request, so that an answer meant for an earlier, abandoned
+/// request (one that timed out) cannot be taken for the current one's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestTicket(u64);
 
 /// One thread's waits: suspension, `block_thread` and its one-message
 /// mailbox.
@@ -96,6 +123,7 @@ impl ThreadEvents {
         state.gone = true;
         state.suspended = false;
         state.mail = None;
+        state.request = None;
         self.changed.notify_all();
     }
 
@@ -244,6 +272,138 @@ impl ThreadEvents {
     pub fn has_mail(&self) -> bool {
         self.lock().mail.is_some()
     }
+
+    /// Sends the thread a request (R2d, the C++ `Thread::SendRequest`) and
+    /// waits for its answer: waits for an earlier request to end, files
+    /// `args`, calls `notify` (which signals the thread) without the lock
+    /// held, then waits for [`ThreadEvents::answer_request`]. Every wait
+    /// gives the worker slot back, holds no lock, and ends at `timeout`,
+    /// or when the thread is removed.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_VALUE` for arguments above [`MAX_REQUEST_SIZE`];
+    /// `B_BAD_THREAD_ID` when the thread is, or becomes, gone;
+    /// `B_TIMED_OUT` when no answer came in time (the request is withdrawn:
+    /// a later `request_ack` finds nothing); what `notify` returns; the
+    /// error an abandoned answer carries.
+    pub fn request(
+        &self,
+        args: Vec<u8>,
+        timeout: Timeout,
+        workers: &Workers,
+        notify: impl FnOnce() -> Result<(), Status>,
+    ) -> Result<i64, Status> {
+        if args.len() > MAX_REQUEST_SIZE {
+            return Err(Status::BAD_VALUE);
+        }
+        let deadline = timeout.deadline();
+        let state = self.lock();
+        let mut state = wait(&self.state, &self.changed, state, deadline, workers, |s| {
+            s.gone || s.request.is_none()
+        });
+        if state.gone {
+            return Err(Status::BAD_THREAD_ID);
+        }
+        if state.request.is_some() {
+            return Err(Status::TIMED_OUT);
+        }
+        let ticket = RequestTicket(state.next_ticket);
+        state.next_ticket = state.next_ticket.wrapping_add(1);
+        state.request = Some(PendingRequest {
+            ticket,
+            args,
+            answer: None,
+        });
+        drop(state);
+
+        let notified = notify();
+        let state = self.lock();
+        let mut state = match notified {
+            Ok(()) => wait(&self.state, &self.changed, state, deadline, workers, |s| {
+                s.gone
+                    || s.request
+                        .as_ref()
+                        .is_none_or(|r| r.ticket != ticket || r.answer.is_some())
+            }),
+            Err(_) => state,
+        };
+        // Withdrawn whatever happened: answered, failed or timed out.
+        let request = state.request.take_if(|r| r.ticket == ticket);
+        // A requester waiting for this one to end may go on.
+        self.changed.notify_all();
+        notified?;
+        if state.gone {
+            return Err(Status::BAD_THREAD_ID);
+        }
+        match request {
+            Some(PendingRequest {
+                answer: Some(answer),
+                ..
+            }) => answer,
+            Some(_) => Err(Status::TIMED_OUT),
+            None => Err(Status::BAD_THREAD_ID),
+        }
+    }
+
+    /// `request_ack`: the thread takes its pending request. Returns the
+    /// request's ticket and size. (The C++ server lets a request be
+    /// acknowledged more than once; so does this. Only one answer counts.)
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_VALUE` when no request is pending, or it was answered.
+    pub fn acknowledge_request(&self) -> Result<(RequestTicket, usize), Status> {
+        let state = self.lock();
+        match &state.request {
+            Some(request) if request.answer.is_none() => Ok((request.ticket, request.args.len())),
+            _ => Err(Status::BAD_VALUE),
+        }
+    }
+
+    /// `request_read`: a copy of the bytes of the request `ticket`.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_VALUE` when that request is no longer pending.
+    pub fn request_args(&self, ticket: RequestTicket) -> Result<Vec<u8>, Status> {
+        let state = self.lock();
+        match &state.request {
+            Some(request) if request.ticket == ticket && request.answer.is_none() => {
+                Ok(request.args.clone())
+            }
+            _ => Err(Status::BAD_VALUE),
+        }
+    }
+
+    /// `request_reply`, or its absence: answers the request `ticket` and
+    /// wakes its requester.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_VALUE` when that request is no longer pending or has its
+    /// answer already.
+    pub fn answer_request(
+        &self,
+        ticket: RequestTicket,
+        answer: Result<i64, Status>,
+    ) -> Result<(), Status> {
+        let mut state = self.lock();
+        match &mut state.request {
+            Some(request) if request.ticket == ticket && request.answer.is_none() => {
+                request.answer = Some(answer);
+                self.changed.notify_all();
+                Ok(())
+            }
+            _ => Err(Status::BAD_VALUE),
+        }
+    }
+
+    /// Whether a request is out to the thread (for tests).
+    #[must_use]
+    pub fn has_request(&self) -> bool {
+        self.lock().request.is_some()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -340,7 +500,7 @@ impl TeamEvents {
 mod tests {
     use std::{sync::Arc, thread, time::Duration};
 
-    use super::{Mail, TeamEvents, ThreadEvents};
+    use super::{MAX_REQUEST_SIZE, Mail, TeamEvents, ThreadEvents};
     use crate::{Status, Timeout, Workers};
 
     fn mail(code: i32) -> Mail {
@@ -453,5 +613,153 @@ mod tests {
             workers.run(|| gone.wait_for_fork_unlock(&workers)),
             Err(Status::BAD_TEAM_ID)
         );
+    }
+
+    /// Waits until `events` has a request out.
+    fn wait_for_request(events: &ThreadEvents) {
+        for _ in 0..500 {
+            if events.has_request() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("no request came");
+    }
+
+    #[test]
+    fn a_request_is_answered_once_and_then_withdrawn() {
+        let events = Arc::new(ThreadEvents::new());
+        let workers = Workers::new(1);
+        assert_eq!(events.acknowledge_request(), Err(Status::BAD_VALUE));
+        let requester = {
+            let (events, workers) = (Arc::clone(&events), workers.clone());
+            thread::spawn(move || {
+                workers.run(|| {
+                    events.request(
+                        vec![1, 2, 3],
+                        Timeout::After(Duration::from_secs(10)),
+                        &workers,
+                        || Ok(()),
+                    )
+                })
+            })
+        };
+        wait_for_request(&events);
+        // One slot: the waiting requester has given it back.
+        let (ticket, size) = workers.run(|| events.acknowledge_request()).unwrap();
+        assert_eq!(size, 3);
+        assert_eq!(events.request_args(ticket), Ok(vec![1, 2, 3]));
+        workers
+            .run(|| events.answer_request(ticket, Ok(42)))
+            .unwrap();
+        assert_eq!(
+            events.answer_request(ticket, Ok(43)),
+            Err(Status::BAD_VALUE)
+        );
+        assert_eq!(requester.join().unwrap(), Ok(42));
+        assert!(!events.has_request());
+        assert_eq!(events.request_args(ticket), Err(Status::BAD_VALUE));
+    }
+
+    #[test]
+    fn an_unanswered_request_times_out_and_its_ticket_goes_stale() {
+        let events = Arc::new(ThreadEvents::new());
+        let workers = Workers::new(1);
+        let ticket = std::sync::Mutex::new(None);
+        let result = workers.run(|| {
+            events.request(
+                vec![9],
+                Timeout::After(Duration::from_millis(30)),
+                &workers,
+                || {
+                    *ticket.lock().unwrap() = Some(events.acknowledge_request().unwrap().0);
+                    Ok(())
+                },
+            )
+        });
+        assert_eq!(result, Err(Status::TIMED_OUT));
+        let stale = ticket.lock().unwrap().unwrap();
+        assert_eq!(events.answer_request(stale, Ok(1)), Err(Status::BAD_VALUE));
+        assert_eq!(events.acknowledge_request(), Err(Status::BAD_VALUE));
+
+        // A new request gets a new ticket: the stale one cannot answer it.
+        let requester = {
+            let (events, workers) = (Arc::clone(&events), workers.clone());
+            thread::spawn(move || {
+                workers.run(|| events.request(vec![8], Timeout::Never, &workers, || Ok(())))
+            })
+        };
+        wait_for_request(&events);
+        assert_eq!(events.answer_request(stale, Ok(1)), Err(Status::BAD_VALUE));
+        let (fresh, _) = events.acknowledge_request().unwrap();
+        events
+            .answer_request(fresh, Err(Status::NO_MEMORY))
+            .unwrap();
+        assert_eq!(requester.join().unwrap(), Err(Status::NO_MEMORY));
+    }
+
+    #[test]
+    fn requests_take_turns_and_removal_ends_them() {
+        let events = Arc::new(ThreadEvents::new());
+        let workers = Workers::new(1);
+        let spawn_requester = |byte: u8| {
+            let (events, workers) = (Arc::clone(&events), workers.clone());
+            thread::spawn(move || {
+                workers.run(|| events.request(vec![byte], Timeout::Never, &workers, || Ok(())))
+            })
+        };
+        let first = spawn_requester(1);
+        wait_for_request(&events);
+        let second = spawn_requester(2);
+        thread::sleep(Duration::from_millis(30));
+        let (ticket, _) = events.acknowledge_request().unwrap();
+        let args = events.request_args(ticket).unwrap();
+        // Whichever came first is pending; the other waits its turn.
+        events
+            .answer_request(ticket, Ok(i64::from(args[0])))
+            .unwrap();
+        let mut later = None;
+        for _ in 0..500 {
+            if let Ok((ticket, _)) = events.acknowledge_request() {
+                later = Some(ticket);
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(later.is_some(), "the second request never came");
+        events.remove();
+        let mut results = [first.join().unwrap(), second.join().unwrap()];
+        results.sort_by_key(|r| r.is_err());
+        assert_eq!(results[1], Err(Status::BAD_THREAD_ID));
+        assert!(matches!(results[0], Ok(1 | 2)));
+
+        // Gone: a request fails at once; an oversized one is refused.
+        assert_eq!(
+            workers.run(|| events.request(vec![], Timeout::Never, &workers, || Ok(()))),
+            Err(Status::BAD_THREAD_ID)
+        );
+        let fresh = ThreadEvents::new();
+        assert_eq!(
+            workers.run(|| fresh.request(
+                vec![0; MAX_REQUEST_SIZE + 1],
+                Timeout::Never,
+                &workers,
+                || Ok(())
+            )),
+            Err(Status::BAD_VALUE)
+        );
+    }
+
+    #[test]
+    fn a_failed_notification_withdraws_the_request() {
+        let events = ThreadEvents::new();
+        let workers = Workers::new(1);
+        let result = workers.run(|| {
+            events.request(vec![1], Timeout::Never, &workers, || {
+                Err(Status::BAD_THREAD_ID)
+            })
+        });
+        assert_eq!(result, Err(Status::BAD_THREAD_ID));
+        assert!(!events.has_request());
     }
 }

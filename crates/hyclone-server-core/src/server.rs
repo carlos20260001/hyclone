@@ -27,6 +27,7 @@ use crate::{
     dispatch,
     image::AppLoads,
     ipc::Objects,
+    requests::Requests,
     sys::{self, AcceptFailure},
 };
 
@@ -84,6 +85,8 @@ pub struct Server {
     pub(crate) shm: Option<Arc<SharedMemory>>,
     /// App-load notifications (R2c); its own lock, a leaf.
     pub(crate) app_loads: AppLoads,
+    /// Requests to guest threads (R2d); its own lock, a leaf.
+    pub(crate) requests: Requests,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     next_connection: AtomicU64,
@@ -103,6 +106,7 @@ impl Server {
             areas: Mutex::new(AreaTable::new()),
             shm: None,
             app_loads: AppLoads::default(),
+            requests: Requests::default(),
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             next_connection: AtomicU64::new(1),

@@ -98,6 +98,17 @@ impl ProcessHandle {
         self.pidfd.send_signal(signal)
     }
 
+    /// Sends a signal to one of the process's threads, and to no other
+    /// ([`PidFd::send_thread_signal`]).
+    ///
+    /// # Errors
+    ///
+    /// `tid` is not a live thread of the process, or the signal is not
+    /// permitted.
+    pub fn signal_thread(&self, tid: i32, signal: i32) -> Result<(), AuthError> {
+        self.pidfd.send_thread_signal(tid, signal)
+    }
+
     /// A copy of the process's descriptor `fd` ([`PidFd::get_fd`]).
     ///
     /// # Errors

@@ -23,8 +23,8 @@ use std::{
 
 use haiku_abi::{
     B_BAD_ADDRESS, B_BAD_VALUE, B_BUFFER_OVERFLOW, B_CLONEABLE_AREA, B_ENTRY_NOT_FOUND,
-    B_FULL_LOCK, B_NAME_TOO_LONG, B_NO_MEMORY, B_NOT_SUPPORTED, B_READ_AREA, B_WRITE_AREA,
-    REGION_PRIVATE_MAP, haiku_area_info,
+    B_FULL_LOCK, B_NAME_TOO_LONG, B_NO_MEMORY, B_READ_AREA, B_WRITE_AREA, REGION_PRIVATE_MAP,
+    haiku_area_info,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{RuntimeDir, SHM, Server};
@@ -605,8 +605,11 @@ fn a_team_that_leaves_takes_its_areas_and_files() {
     assert!(next.walk(0).is_empty());
 }
 
+/// The transfer itself, a request to the target thread, is tested in
+/// `tests/requests.rs`, whose process answers the request signal (here it
+/// would end the test process).
 #[test]
-fn transfer_area_checks_its_arguments_then_needs_requests() {
+fn transfer_area_checks_its_arguments() {
     let harness = Harness::new();
     let mut guest = harness.client();
     let shared = guest.register(&info(b"t", 0x2000_0000, 0x1000, SHAREABLE), 0);
@@ -632,10 +635,6 @@ fn transfer_area_checks_its_arguments_then_needs_requests() {
     assert_eq!(
         transfer(&mut guest, shared, plain, at, 0x7fff_fff0),
         err(B_BAD_VALUE)
-    );
-    assert_eq!(
-        transfer(&mut guest, shared, plain, at, tid()),
-        err(B_NOT_SUPPORTED)
     );
 }
 
