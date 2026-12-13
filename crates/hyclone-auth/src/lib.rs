@@ -29,7 +29,7 @@ use thiserror::Error;
 
 pub use peer::Peer;
 pub use pidfd::PidFd;
-pub use procfs::Ids;
+pub use procfs::{Ids, parent as parent_of};
 pub use registry::{AttachResult, Registry};
 pub use remote::{Plain, ProcessHandle, RemotePtr};
 

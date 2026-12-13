@@ -73,8 +73,11 @@ pub(crate) fn set_scheduler(tid: i32, policy: Policy) -> io::Result<()> {
     let param = libc::sched_param {
         sched_priority: priority,
     };
-    // SAFETY: `param` is a valid sched_param that outlives the call; a bad
-    // or foreign tid only makes the call fail.
+    // SAFETY: `param` is a valid sched_param that outlives the call, and
+    // the call touches no memory of ours besides reading it. (Which thread
+    // it reaches is not a memory-safety matter: a tid of another of the
+    // user's processes is allowed by the kernel; the caller must check the
+    // tid names a thread it means, see HARDENING.md R2c.)
     check(unsafe { libc::sched_setscheduler(tid, policy, &raw const param) }).map(drop)
 }
 

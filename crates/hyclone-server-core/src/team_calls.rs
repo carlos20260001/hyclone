@@ -87,48 +87,19 @@ pub const MAX_DATA_SIZE: usize = 64 * 1024;
 /// `exec`, before it goes on without it.
 pub const EXEC_WAIT: Duration = Duration::from_secs(10);
 
-/// Whether `call` is one of R2c's, which [`dispatch`] runs.
-pub(crate) fn handles(call: ServercallId) -> bool {
-    use ServercallId as C;
-    matches!(
-        call,
-        C::RegisterImage
-            | C::GetImageInfo
-            | C::GetNextImageInfo
-            | C::UnregisterImage
-            | C::ImageRelocated
-            | C::NotifyLoadingApp
-            | C::WaitForAppLoad
-            | C::Exec
-            | C::WaitForForkUnlock
-            | C::RegisterTeamInfo
-            | C::GetTeamInfo
-            | C::GetNextTeamInfo
-            | C::RegisterThreadInfo
-            | C::GetNextThreadInfo
-            | C::RenameThread
-            | C::SetThreadPriority
-            | C::SuspendThread
-            | C::ResumeThread
-            | C::WaitForResume
-            | C::RegisterUserThread
-            | C::BlockThread
-            | C::UnblockThread
-            | C::SendData
-            | C::ReceiveData
-    )
-}
-
-/// Runs one of R2c's calls on `connection` and returns the reply word.
+/// Runs one of R2c's calls on `connection`, or `None` if `call` is not
+/// one (the one list of R2c's calls is this function's `match`).
 pub(crate) fn dispatch(
     server: &Server,
     connection: u64,
     call: ServercallId,
     args: [i64; 6],
-) -> i64 {
+) -> Option<Result<i64, Status>> {
     use ServercallId as C;
+    // The dispatcher found the connection just before; it is only gone if
+    // it disconnected in between.
     let Some(Connection { pid, tid, .. }) = server.connections().get(&connection).copied() else {
-        return i64::from(haiku_abi::B_BAD_VALUE);
+        return Some(Err(Status::BAD_VALUE));
     };
     let [a1, a2, a3, a4, ..] = args;
     let done = |r: Result<(), Status>| r.map(|()| 0);
@@ -146,7 +117,7 @@ pub(crate) fn dispatch(
             image::notify_loading_app(server, pid, a1);
             Ok(0)
         }
-        C::WaitForAppLoad => image::wait_for_app_load(server, int(a1)),
+        C::WaitForAppLoad => image::wait_for_app_load(server, pid, int(a1)),
         C::Exec => done(exec(server, pid, a1 != 0)),
         C::WaitForForkUnlock => done(wait_for_fork_unlock(server, pid)),
         C::RegisterTeamInfo => done(register_team_info(server, pid, a1)),
@@ -172,9 +143,9 @@ pub(crate) fn dispatch(
             (a3, size(a4)),
         )),
         C::ReceiveData => receive_data(server, (pid, tid), a1, (a2, size(a3))),
-        _ => Err(Status::NOT_IMPLEMENTED),
+        _ => return None,
     };
-    result.unwrap_or_else(|status| i64::from(status.code()))
+    Some(result)
 }
 
 /// `haiku_team_info` as read from and written into a guest.
@@ -219,8 +190,8 @@ impl TeamInfoAbi {
         let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         let info = &team.info;
         Self {
-            team: team.id.0,
-            thread_count: count(team.threads.len()),
+            team: team.id().0,
+            thread_count: count(team.threads().len()),
             image_count: count(team.images.len()),
             area_count: info.area_count,
             debugger_nub_thread: info.debugger_nub_thread,
@@ -277,8 +248,9 @@ impl TeamInfoAbi {
                 .map_or(0, |dir| i32::try_from(dir.count()).unwrap_or(i32::MAX));
         }
         if self.image_count == 0 || self.area_count == 0 {
-            let maps = std::fs::read_to_string(format!("{proc}/maps")).unwrap_or_default();
-            let (images, areas) = count_maps(&maps);
+            // Streamed: the target team decides how long its maps are.
+            let (images, areas) = std::fs::File::open(format!("{proc}/maps"))
+                .map_or((1, 0), |maps| count_maps(std::io::BufReader::new(maps)));
             if self.image_count == 0 {
                 self.image_count = images;
             }
@@ -301,13 +273,26 @@ impl TeamInfoAbi {
     }
 }
 
+/// The most lines of a `/proc/<pid>/maps` listing [`count_maps`] reads:
+/// the kernel's default `vm.max_map_count` is 65530.
+const MAX_MAPS_LINES: usize = 1 << 20;
+
 /// From a `/proc/<pid>/maps` listing: the images (one for the program, plus
 /// each distinct executable mapping whose path names a `.so`) and the areas
 /// (one per line), as `server_fill_team_info` counts them.
-fn count_maps(maps: &str) -> (i32, i32) {
+///
+/// The listing is read a line at a time and at most [`MAX_MAPS_LINES`]
+/// lines are looked at; libraries are remembered by a hash of their path,
+/// not the path. The team being described controls the listing, so
+/// neither its size nor its paths may decide what the server allocates
+/// (antipattern pass 29).
+fn count_maps(maps: impl std::io::BufRead) -> (i32, i32) {
+    use std::hash::{BuildHasher, RandomState};
+    let hasher = RandomState::new();
     let mut libraries = std::collections::HashSet::new();
     let mut lines = 0usize;
-    for line in maps.lines() {
+    for line in maps.lines().take(MAX_MAPS_LINES) {
+        let Ok(line) = line else { break };
         lines += 1;
         let mut fields = line.split_whitespace();
         let permissions = fields.nth(1).unwrap_or("");
@@ -318,7 +303,7 @@ fn count_maps(maps: &str) -> (i32, i32) {
         if let Some(path) = fields.nth(3)
             && path.contains(".so")
         {
-            libraries.insert(path);
+            libraries.insert(hasher.hash_one(path));
         }
     }
     let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
@@ -426,7 +411,7 @@ fn get_next_team_info(server: &Server, pid: i32, cookie: i64, address: i64) -> R
         server
             .teams()
             .next_team_after(TeamId(last))
-            .map(|team| (team.id.0, TeamInfoAbi::of(team)))
+            .map(|team| (team.id().0, TeamInfoAbi::of(team)))
     };
     let Some((next, mut info)) = found else {
         write(&process, cookie, &-1i32)?;
@@ -755,7 +740,9 @@ pub(crate) fn team_emptied_locked(server: &Server, teams: &mut Teams, pid: i32) 
 
 /// Called by `fork` with the teams lock held, once the child's team is
 /// filed: the child gets the parent's images (with their ids) and team
-/// information, and its `wait_for_fork_unlock` returns (`Process::Fork`).
+/// information. It is *not* unlocked here: `fork` unlocks it with
+/// [`unlock_forked`] only after the child's shared files are copied, as
+/// `Process::Fork` does, since the child opens them as soon as it runs.
 pub(crate) fn forked_locked(teams: &mut Teams, parent: i32, child: i32) {
     let Some((images, info)) = teams
         .team(TeamId(parent))
@@ -766,7 +753,18 @@ pub(crate) fn forked_locked(teams: &mut Teams, parent: i32, child: i32) {
     if let Some(team) = teams.team_mut(TeamId(child)) {
         team.images = images;
         team.info = info;
-        team.events.unlock_fork();
+    }
+}
+
+/// Lets a forked child's `wait_for_fork_unlock` return. Called with no lock
+/// held, after everything the child will look at is in place.
+pub(crate) fn unlock_forked(server: &Server, child: i32) {
+    let events = server
+        .teams()
+        .team(TeamId(child))
+        .map(|team| Arc::clone(&team.events));
+    if let Some(events) = events {
+        events.unlock_fork();
     }
 }
 
@@ -778,7 +776,7 @@ mod tests {
 
     use super::{
         args_from_cmdline, block_timeout, count_maps, forked_locked, team_emptied_locked,
-        thread_name,
+        thread_name, unlock_forked,
     };
     use crate::server::Server;
 
@@ -880,6 +878,8 @@ mod tests {
         let mut teams = server.teams();
         teams.add_team(TeamId(71), GuestIds::default());
         forked_locked(&mut teams, 70, 71);
+        // Not yet: the files come first.
+        assert!(!teams.team(TeamId(71)).unwrap().events.is_fork_unlocked());
         let parent: Vec<i32> = teams
             .team(TeamId(70))
             .unwrap()
@@ -893,6 +893,7 @@ mod tests {
         assert_eq!(child.info.argc, 3);
         let events = Arc::clone(&child.events);
         drop(teams);
+        unlock_forked(&server, 71);
         assert_eq!(
             server
                 .workers
@@ -910,8 +911,8 @@ mod tests {
 7f0000002000-7f0000003000 r-xp 00001000 08:02 1 /lib/libc.so.6
 7f0000004000-7f0000005000 rw-p 00000000 00:00 0
 ";
-        assert_eq!(count_maps(maps), (2, 5));
-        assert_eq!(count_maps(""), (1, 0));
+        assert_eq!(count_maps(maps.as_bytes()), (2, 5));
+        assert_eq!(count_maps(&b""[..]), (1, 0));
     }
 
     #[test]

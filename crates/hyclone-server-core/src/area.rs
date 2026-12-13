@@ -448,6 +448,13 @@ fn share_descriptor(
         false
     };
     let file = File::from(fd);
+    // Only a regular file backs an area. pidfd_getfd copies any descriptor
+    // (a socket, a pipe, a pidfd), which the C++ server's reopen through
+    // /proc would refuse; held, the guest's own server socket would keep
+    // its connection from ever seeing the guest go (antipattern pass 29).
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return Err(ENTRY_NOT_FOUND);
+    }
     let key = identity(&file).map_err(|_| ENTRY_NOT_FOUND)?;
     let shared = server.areas().share(
         pid,

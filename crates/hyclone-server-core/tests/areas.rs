@@ -535,6 +535,20 @@ fn a_descriptor_shares_an_area() {
         ),
         0
     );
+
+    // Only a regular file backs an area: not a socket (here the guest's own
+    // connection to the server, which held would never see the guest go),
+    // nor a pipe.
+    let socket = i64::from(guest.0.as_raw_fd());
+    let (pipe, _writer) = std::io::pipe().unwrap();
+    for fd in [socket, i64::from(pipe.as_raw_fd())] {
+        let spare = guest.register(&info(b"sock", 0x7200_0000, 0x1000, RW), 0);
+        assert_eq!(
+            guest.call(Call::ShareArea, &[spare, fd, 0, address_mut(&mut path), 16]),
+            err(B_ENTRY_NOT_FOUND)
+        );
+        assert_eq!(guest.call(Call::UnregisterArea, &[spare]), 0);
+    }
 }
 
 #[test]

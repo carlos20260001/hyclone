@@ -289,6 +289,12 @@ impl TeamEvents {
         self.changed.notify_all();
     }
 
+    /// Whether [`TeamEvents::unlock_fork`] has been called.
+    #[must_use]
+    pub fn is_fork_unlocked(&self) -> bool {
+        self.lock().fork_unlocked
+    }
+
     /// Waits until [`TeamEvents::unlock_fork`] (`wait_for_fork_unlock`).
     ///
     /// # Errors
