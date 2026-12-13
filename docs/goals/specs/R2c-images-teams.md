@@ -3,7 +3,9 @@
 - **Status:** in progress (2026-12-12): every image, team and thread
   servercall of the C++ server is ported and tested except
   `get_extended_team_info`, which waits for the VFS (R2e)
-  (ARCHITECTURE.md §20); the differential harness is not written yet.
+  (ARCHITECTURE.md §20). The differential harness agrees with the C++
+  server except the documented differences (2026-12-13), so the "done
+  when" below is met but for `get_extended_team_info`.
 - **Needs:** R2a.
 
 ## Goal

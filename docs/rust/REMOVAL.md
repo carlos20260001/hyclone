@@ -111,7 +111,7 @@ depends on it:
 
 ## The files
 
-State as of 2026-12-12. Lines are `.c`/`.cpp` only.
+State as of 2026-12-13. Lines are `.c`/`.cpp` only.
 
 | Group | Files | Lines | Rust replacement | State | Next gate | Milestone |
 |---|---|---|---|---|---|---|
@@ -119,9 +119,9 @@ State as of 2026-12-12. Lines are `.c`/`.cpp` only.
 | Package extraction front end | `libhpkg/src/HpkgFileExtractor.cpp`, `FileHelper.cpp`, `Helpers/StringHelpers.cpp`, `Model/{FileAttributesValues,PkgUrl,PkgVersion}.cpp` | ~500 | `HpkgFileExtractorRust.cpp` (the C++ side of the FFI) for the extractor; the rest moves with `hpkgvfs` | **C** (with an R1 twin) | Removed with the reader (R3) for the parser parts; the rest with R2e | C2, R2e |
 | FFI facade | `libhpkg/src/HpkgFileExtractorRust.cpp`, `crates/hyclone-server-ffi` | ~200 | — (it *is* the bridge) | bridge | Deleted when no C++ calls the Rust reader: with the C++ server (R2g) | R2g |
 | Value conversions | `monika/linux/errno_conversion.cpp`, `fcntl_conversion.cpp` (+ headers) | ~300 | `crates/hyclone-convert` (400-case parity fixture) | **R0** (monika cannot call Rust yet) | R0→R1: needs monika in Rust or a `no_std` C ABI shim | R4 |
-| Kernel objects | `hyclone_server/port.cpp`, `hsemaphore.cpp`, `server_workers.cpp`, `id_map.h`, `image.cpp`, `thread.cpp`, `server_apploadnotification.cpp`, the thread/team records and calls in `process.cpp` (not `get_extended_team_info`, R2e) | ~3500 | `crates/hyclone-kernel` | **R0** (the Rust server serves the port and semaphore calls since R2a, and the image, team and thread calls since R2c) | ports and semaphores passed C→R0 (differential harness, 2026-12-12) except the HARDENING phases; images, teams and threads: their differential harness; then R0→R1 with `HYCLONE_RUST_SERVER` | R2a, R2g |
+| Kernel objects | `hyclone_server/port.cpp`, `hsemaphore.cpp`, `server_workers.cpp`, `id_map.h`, `image.cpp`, `thread.cpp`, `server_apploadnotification.cpp`, the thread/team records and calls in `process.cpp` (not `get_extended_team_info`, R2e) | ~3500 | `crates/hyclone-kernel` | **R0** (the Rust server serves the port and semaphore calls since R2a, and the image, team and thread calls since R2c) | ports and semaphores passed C→R0 (differential harness, 2026-12-12), and images, teams and threads too (differential harness, 2026-12-13), except the HARDENING phases; then R0→R1 with `HYCLONE_RUST_SERVER` | R2a, R2g |
 | Peer authentication, runtime dir | `hyclone_server/sys/linux/{server_peer,server_runtime}.cpp`, parts of `server_main.cpp`, `process.cpp` | ~800 | `crates/hyclone-auth`, `hyclone-server-core` (security suite passes) | **R0** | With the whole server (R2g) | R2g |
-| Areas and shared memory | `hyclone_server/area.cpp`, `server_memory.cpp`, `sys/linux/server_memory.cpp`, the area parts of `process.cpp` and `system.cpp` | ~1200 | `hyclone-kernel` (`Areas`), `hyclone-server-core` (`area.rs`) | **R0** (the Rust server serves the area calls since R2b; `transfer_area` waits for requests, R2d) | C→R0 gate: the differential harness and the R2b items of HARDENING.md; `server_memory.cpp` also serves messaging (R2f) | R2b, R2d, R2f |
+| Areas and shared memory | `hyclone_server/area.cpp`, `server_memory.cpp`, `sys/linux/server_memory.cpp`, the area parts of `process.cpp` and `system.cpp` | ~1200 | `hyclone-kernel` (`Areas`), `hyclone-server-core` (`area.rs`) | **R0** (the Rust server serves the area calls since R2b; `transfer_area` waits for requests, R2d) | C→R0 gate: the differential harness passed (2026-12-13); the R2b items of HARDENING.md remain; `server_memory.cpp` also serves messaging (R2f) | R2b, R2d, R2f |
 | Rest of the server | `hyclone_server/**` not listed above (VFS, `fs/*`, messaging, notifications, node monitor, debugger, …) | ~7800 | R2b–R2f | **C** | Each R2x step brings its files to R0 | R2b–R2f, R2g |
 | `hpkgvfs_analyze` | `hpkgvfs_analyze/**` | ~1700 | part of R2e (the VFS) | **C** | R2e | R2e |
 | Loader | `haiku_loader/**` | ~5200 | R3 | **C** | R3 | R3 |

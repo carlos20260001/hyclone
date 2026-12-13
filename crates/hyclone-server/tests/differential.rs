@@ -3,29 +3,21 @@
 //! process as the guest, must give the same transcript from both, except
 //! the steps listed in [`EXPECTED_DIFFERENCES`] (ARCHITECTURE.md §18).
 //!
-//! The C++ server is named by `HYCLONE_CXX_SERVER` (a built
-//! `hyclone_server`); without it the test only checks that the Rust server
-//! runs the sequence, and says the comparison was skipped.
-//!
-//! Ids differ by design (the C++ server counts from 0 and reuses freed
-//! ids), so the transcript names them by order of appearance; this
-//! process's pid is written `self`.
+//! The shared harness (`harness/mod.rs`) runs the C++ server named by
+//! `HYCLONE_CXX_SERVER`, and only the Rust server without it. Ids differ
+//! by design (the C++ server counts from 0 and reuses freed ids), so the
+//! transcript names them by order of appearance.
 
-use std::{
-    collections::HashMap,
-    io::{Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+mod harness;
+
+use std::{path::Path, thread, time::Duration};
 
 use haiku_abi::{
     B_ABSOLUTE_TIMEOUT, B_DO_NOT_RESCHEDULE, B_RELATIVE_TIMEOUT, B_TIMEOUT, haiku_port_info,
     haiku_port_message_info,
 };
-use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
+use harness::{Client, Context, Transcript, address, address_mut, length, pid, system_time, word};
+use hyclone_proto::ServercallId as Call;
 
 /// Steps whose results differ on purpose, each one of ARCHITECTURE.md §18.
 const EXPECTED_DIFFERENCES: &[&str] = &[
@@ -45,235 +37,7 @@ const EXPECTED_DIFFERENCES: &[&str] = &[
     "acquire_sem_etc: negative relative",
 ];
 
-/// A server process on its own runtime directory.
-struct Running {
-    child: Child,
-    dir: PathBuf,
-}
-
-impl Running {
-    fn start(binary: &Path, tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("hcdiff-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("prefix")).unwrap();
-        std::fs::create_dir_all(dir.join("run")).unwrap();
-        std::fs::set_permissions(dir.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let child = Command::new(binary)
-            .arg("--foreground")
-            .env("HPREFIX", dir.join("prefix"))
-            .env("HYCLONE_RUNTIME_DIR", dir.join("run/hyclone"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        // The server reads and writes this process's memory, which Yama
-        // allows only to an ancestor, or to the tracer a process names: as
-        // the loader does for guests (loader_servercalls.cpp), name it.
-        let server = libc::c_ulong::from(child.id());
-        // SAFETY: PR_SET_PTRACER takes a pid by value; no memory is passed.
-        let named = unsafe { libc::prctl(libc::PR_SET_PTRACER, server, 0, 0, 0) };
-        assert!(
-            named == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL),
-            "PR_SET_PTRACER failed"
-        );
-        let running = Self { child, dir };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !running.socket().exists() {
-            assert!(
-                Instant::now() < deadline,
-                "{tag}: no socket at {}",
-                running.socket().display()
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
-        running
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.dir.join("run/hyclone/server.sock")
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn pid() -> i64 {
-    i64::from(std::process::id())
-}
-
-fn tid() -> i64 {
-    // SAFETY: gettid has no preconditions and cannot fail.
-    i64::from(unsafe { libc::gettid() })
-}
-
-fn system_time() -> i64 {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `now` is a valid, writable timespec.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
-    now.tv_sec * 1_000_000 + now.tv_nsec / 1000
-}
-
-/// An address the server reads. Exposed: the server reaches the memory.
-fn address<T: ?Sized>(value: &T) -> i64 {
-    i64::try_from(std::ptr::from_ref(value).cast::<u8>().expose_provenance()).unwrap()
-}
-
-/// An address the server writes.
-fn address_mut<T: ?Sized>(value: &mut T) -> i64 {
-    i64::try_from(std::ptr::from_mut(value).cast::<u8>().expose_provenance()).unwrap()
-}
-
-fn length(bytes: &[u8]) -> i64 {
-    i64::try_from(bytes.len()).unwrap()
-}
-
-/// What a step records when the server sends no reply in [`REPLY_WAIT`].
-const NO_REPLY: i64 = i64::MIN;
-
-/// How long a step waits for its reply. Every step of the sequence is
-/// meant to answer at once (the blocking ones are woken by another
-/// connection well within it).
-const REPLY_WAIT: Duration = Duration::from_secs(5);
-
-struct Client {
-    stream: UnixStream,
-    socket: PathBuf,
-}
-
-impl Client {
-    fn open(socket: &Path) -> UnixStream {
-        let stream = UnixStream::connect(socket).unwrap();
-        stream.set_read_timeout(Some(REPLY_WAIT)).unwrap();
-        stream
-    }
-
-    fn connect(socket: &Path) -> Self {
-        let mut client = Self {
-            stream: Self::open(socket),
-            socket: socket.to_owned(),
-        };
-        assert_eq!(client.call(Call::Connect, &[pid(), tid()]), 0, "connect");
-        client
-    }
-
-    /// The reply word, or [`NO_REPLY`]. After no reply, the connection is
-    /// replaced by a new one (the old call may never end).
-    fn call(&mut self, call: Call, args: &[i64]) -> i64 {
-        let mut words = [0i64; 6];
-        words[..args.len()].copy_from_slice(args);
-        self.stream
-            .write_all(&Request::new(call, words).encode())
-            .unwrap();
-        let mut reply = [0u8; REPLY_SIZE];
-        if self.stream.read_exact(&mut reply).is_ok() {
-            return decode_reply(reply);
-        }
-        self.stream = Self::open(&self.socket);
-        let mut reconnect = [0u8; REPLY_SIZE];
-        let mut words = [0i64; 6];
-        words[0] = pid();
-        words[1] = tid();
-        self.stream
-            .write_all(&Request::new(Call::Connect, words).encode())
-            .unwrap();
-        self.stream.read_exact(&mut reconnect).unwrap();
-        assert_eq!(decode_reply(reconnect), 0, "reconnect");
-        NO_REPLY
-    }
-}
-
-/// A reply word as the transcript shows it.
-fn word(value: i64) -> String {
-    if value == NO_REPLY {
-        format!("no reply in {} s", REPLY_WAIT.as_secs())
-    } else {
-        format!("{value:#x}")
-    }
-}
-
-/// The record of one run: each step's label and result. Objects are named
-/// by creation (`sem0`, `port1`, …), not by id value: the C++ server
-/// reuses a freed id at once, the Rust server does not.
-struct Transcript {
-    steps: Vec<(&'static str, String)>,
-    /// The name of the latest object created with each (is port, id).
-    created: HashMap<(bool, i64), String>,
-    /// Objects created so far.
-    creates: usize,
-}
-
-impl Transcript {
-    fn new() -> Self {
-        Self {
-            steps: Vec::new(),
-            created: HashMap::new(),
-            creates: 0,
-        }
-    }
-
-    /// The name of the port with id `id`; an error code (negative) is
-    /// kept as it is.
-    fn id(&self, id: i64) -> String {
-        if id < 0 {
-            return format!("error {}", word(id));
-        }
-        self.created
-            .get(&(true, id))
-            .cloned()
-            .unwrap_or_else(|| "an unknown port".to_owned())
-    }
-
-    fn team(team: i64) -> String {
-        if team == pid() {
-            "self".to_owned()
-        } else {
-            team.to_string()
-        }
-    }
-
-    fn status(&mut self, label: &'static str, status: i64) {
-        eprintln!("step {label}");
-        self.steps.push((label, word(status)));
-    }
-
-    /// Records a create: a new name, or the error.
-    fn created(&mut self, label: &'static str, id: i64, port: bool) -> i64 {
-        let name = if id < 0 {
-            format!("error {}", word(id))
-        } else {
-            let name = format!("{}{}", if port { "port" } else { "sem" }, self.creates);
-            self.creates += 1;
-            self.created.insert((port, id), name.clone());
-            name
-        };
-        eprintln!("step {label}");
-        self.steps.push((label, name));
-        id
-    }
-
-    /// Records a lookup that returns a port id.
-    fn found(&mut self, label: &'static str, id: i64) {
-        let name = self.id(id);
-        eprintln!("step {label}");
-        self.steps.push((label, name));
-    }
-
-    fn note(&mut self, label: &'static str, text: String) {
-        eprintln!("step {label}");
-        self.steps.push((label, text));
-    }
-}
-
-fn port_info(t: &mut Transcript, info: &haiku_port_info) -> String {
+fn port_info(t: &Transcript, info: &haiku_port_info) -> String {
     let name: Vec<u8> = info
         .name
         .iter()
@@ -282,8 +46,8 @@ fn port_info(t: &mut Transcript, info: &haiku_port_info) -> String {
         .collect();
     format!(
         "port {} team {} name {:?} capacity {} queued {} read {}",
-        t.id(i64::from(info.port)),
-        Transcript::team(i64::from(info.team)),
+        t.name("port", i64::from(info.port)),
+        t.name("team", i64::from(info.team)),
         String::from_utf8_lossy(&name),
         info.capacity,
         info.queue_count,
@@ -296,7 +60,8 @@ fn port_info(t: &mut Transcript, info: &haiku_port_info) -> String {
     clippy::too_many_lines,
     reason = "one linear script reads best as one function"
 )]
-fn run(socket: &Path) -> Transcript {
+fn run(context: &Context) -> Transcript {
+    let socket = context.socket.as_path();
     let mut t = Transcript::new();
     let mut g = Client::connect(socket);
     let relative = i64::from(B_RELATIVE_TIMEOUT);
@@ -306,7 +71,7 @@ fn run(socket: &Path) -> Transcript {
     // --- Semaphores
     let name = b"counter";
     let sem = g.call(Call::CreateSem, &[2, address(name), length(name)]);
-    t.created("create_sem", sem, false);
+    t.created("create_sem", "sem", sem);
     let mut count = -99i32;
     let s = g.call(Call::GetSemCount, &[sem, address_mut(&mut count)]);
     t.note("get_sem_count", format!("{} count {count}", word(s)));
@@ -371,13 +136,13 @@ fn run(socket: &Path) -> Transcript {
     let s = g.call(Call::CreateSem, &[1, 8, 4]);
     t.status("create_sem: bad name address", s);
     let unnamed = g.call(Call::CreateSem, &[1, 0, 0]);
-    t.created("create_sem: no name", unnamed, false);
+    t.created("create_sem: no name", "sem", unnamed);
     let s = g.call(Call::DeleteSem, &[unnamed]);
     t.status("delete_sem: no name", s);
 
     // A waiter on another connection wakes on release, then on delete.
     let sem = g.call(Call::CreateSem, &[0, address(b"gate"), 4]);
-    t.created("create_sem: gate", sem, false);
+    t.created("create_sem: gate", "sem", sem);
     let path = socket.to_owned();
     let waiter = thread::spawn(move || {
         let mut other = Client::connect(&path);
@@ -404,9 +169,9 @@ fn run(socket: &Path) -> Transcript {
     t.status("create_port: bad name address", s);
     let name = b"mailbox";
     let port = g.call(Call::CreatePort, &[2, address(name), length(name)]);
-    t.created("create_port", port, true);
+    t.created("create_port", "port", port);
     let found = g.call(Call::FindPort, &[address(name), length(name)]);
-    t.found("find_port", found);
+    t.found("find_port", "port", found);
     let s = g.call(Call::FindPort, &[address(b"mail"), 4]);
     t.status("find_port: a prefix", s);
     let s = g.call(Call::FindPort, &[address(b"mailbox\0"), 8]);
@@ -439,7 +204,7 @@ fn run(socket: &Path) -> Transcript {
     // SAFETY: plain C structures; all zeroes is a valid value.
     let mut info: haiku_port_info = unsafe { std::mem::zeroed() };
     let s = g.call(Call::GetPortInfo, &[port, address_mut(&mut info)]);
-    let text = port_info(&mut t, &info);
+    let text = port_info(&t, &info);
     t.note("get_port_info", format!("{} {text}", word(s)));
     let s = g.call(Call::GetPortInfo, &[port, 8]);
     t.status("get_port_info: bad address", s);
@@ -464,7 +229,7 @@ fn run(socket: &Path) -> Transcript {
             message.size,
             message.sender,
             message.sender_group,
-            Transcript::team(i64::from(message.sender_team))
+            t.name("team", i64::from(message.sender_team))
         ),
     );
 
@@ -525,14 +290,14 @@ fn run(socket: &Path) -> Transcript {
     let s = g.call(Call::WritePortEtc, &[port, 1, 8, 256 * 1024 + 1, 0, 0]);
     t.status("write_port: deleted, oversized", s);
     let big = g.call(Call::CreatePort, &[1, address(b"big"), 3]);
-    t.created("create_port: big", big, true);
+    t.created("create_port: big", "port", big);
     let s = g.call(Call::WritePortEtc, &[big, 1, 8, 256 * 1024 + 1, 0, 0]);
     t.status("write_port: 256 KiB + 1 at a bad address", s);
     g.call(Call::DeletePort, &[big]);
 
     // A reader on another connection wakes on write, then on delete.
     let port = g.call(Call::CreatePort, &[1, address(b"wake"), 4]);
-    t.created("create_port: wake", port, true);
+    t.created("create_port: wake", "port", port);
     let path = socket.to_owned();
     let reader = thread::spawn(move || {
         let mut other = Client::connect(&path);
@@ -575,8 +340,8 @@ fn run(socket: &Path) -> Transcript {
     // The team walk over consecutive ports.
     let a = g.call(Call::CreatePort, &[1, address(b"walk"), 4]);
     let b = g.call(Call::CreatePort, &[1, address(b"walk"), 4]);
-    t.created("create_port: walk a", a, true);
-    t.created("create_port: walk b", b, true);
+    t.created("create_port: walk a", "port", a);
+    t.created("create_port: walk b", "port", b);
     let mut cookie = 0i32;
     let mut walked = Vec::new();
     for _ in 0..8 {
@@ -590,7 +355,7 @@ fn run(socket: &Path) -> Transcript {
             walked.push(format!("end {} cookie {cookie}", word(s)));
             break;
         }
-        walked.push(t.id(i64::from(info.port)));
+        walked.push(t.name("port", i64::from(info.port)));
     }
     t.note("get_next_port_info: walk", walked.join(", "));
     let s = g.call(
@@ -607,10 +372,10 @@ fn run(socket: &Path) -> Transcript {
 
     // Same-named ports: the first is found; then the twin.
     let s = g.call(Call::FindPort, &[address(b"walk"), 4]);
-    t.found("find_port: twins", s);
+    t.found("find_port: twins", "port", s);
     g.call(Call::DeletePort, &[a]);
     let s = g.call(Call::FindPort, &[address(b"walk"), 4]);
-    t.found("find_port: twin after deleting the first", s);
+    t.found("find_port: twin after deleting the first", "port", s);
 
     // Last, on a connection of its own: the C++ server never answers this
     // one, and the harness's reconnect after it ends the C++ team.
@@ -626,37 +391,11 @@ fn run(socket: &Path) -> Transcript {
     t
 }
 
-/// Runs the sequence on `binary` and returns the transcript.
-fn transcript_of(binary: &Path, tag: &str) -> Vec<(&'static str, String)> {
-    let server = Running::start(binary, tag);
-    run(&server.socket()).steps
-}
-
 #[test]
 fn both_servers_answer_ports_and_semaphores_alike() {
-    let rust = transcript_of(Path::new(env!("CARGO_BIN_EXE_hyclone_server")), "rust");
-    let Some(cxx) = std::env::var_os("HYCLONE_CXX_SERVER") else {
-        eprintln!("HYCLONE_CXX_SERVER is not set: the comparison with the C++ server is skipped");
-        return;
-    };
-    let cxx = transcript_of(Path::new(&cxx), "cxx");
-
-    let mut unexpected = Vec::new();
-    for ((label, ours), (cxx_label, theirs)) in rust.iter().zip(&cxx) {
-        assert_eq!(label, cxx_label, "the sequences diverged");
-        let expected = EXPECTED_DIFFERENCES.contains(label);
-        if ours == theirs {
-            println!("same      {label}: {ours}");
-        } else if expected {
-            println!("expected  {label}: rust {ours} | c++ {theirs}");
-        } else {
-            println!("DIFFERENT {label}: rust {ours} | c++ {theirs}");
-            unexpected.push(*label);
-        }
-    }
-    assert_eq!(rust.len(), cxx.len());
-    assert!(
-        unexpected.is_empty(),
-        "unexpected differences: {unexpected:?}"
+    harness::compare(
+        Path::new(env!("CARGO_BIN_EXE_hyclone_server")),
+        run,
+        EXPECTED_DIFFERENCES,
     );
 }

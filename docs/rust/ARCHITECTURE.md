@@ -951,7 +951,11 @@ wake-ups across connections, runs against the Rust server and, when
 `HYCLONE_CXX_SERVER` names a built C++ server, against it too. Objects are
 named by creation in the transcript, since the two servers number them
 differently. On 2026-12-12, 72 steps gave the same result and the other 7
-are exactly the differences listed above.
+are exactly the differences listed above. Since R2b and R2c the server
+start, the guest connection, the transcript and the comparison live in
+`tests/harness/mod.rs`, shared by the three differential test binaries
+(one per step), which run their servers one at a time (`PR_SET_PTRACER`
+names one tracer per process).
 
 **Not done yet:** the security and deadlock phases in
 docs/rust/HARDENING.md.
@@ -1003,8 +1007,9 @@ suite passes.
   host's `vm.max_map_count` is about 65530), 2²⁰ in total, and 4096 held
   guest descriptors; beyond them `B_NO_MEMORY`, before anything changes. A
   range whose end does not fit in an address is `B_BAD_VALUE`.
-- `set_memory_protection` over the tail or middle of an area registers the
-  changed piece; the C++ loop stops one piece short and drops it.
+- `set_memory_protection` over part of an area (its head, middle or tail)
+  registers the changed piece; the C++ loop stops one piece short and
+  drops it (seen in the differential harness for all three).
 - `share_area` only shares the caller's own areas (the C++ server lets a
   team point another team's area at a fresh, empty file). Sharing an area
   that already has a file releases the old file's reference (the C++
@@ -1014,8 +1019,12 @@ suite passes.
   makes the same check itself (returning `B_BAD_VALUE`) right after.
 - A guest's descriptor is copied with `pidfd_getfd`, not reopened through
   `/proc/<pid>/fd`: no `open` of a device or FIFO in the server and no
-  reused-PID window. Writability, which decides as in the C++ server, is
+  reused-PID window. Only a regular file is accepted (antipattern pass
+  29): the C++ server refuses a socket but reopens and holds a pipe. Writability, which decides as in the C++ server, is
   asked with `faccessat` on the copy.
+- A forked child is let go (`wait_for_fork_unlock`) only after its
+  shared files are copied, as `Process::Fork` unlocks last (antipattern
+  pass 29; the R2b port had let it go first).
 - A forked child's file copy keeps the source's holes (a large sparse area
   costs nothing to copy) and is created with `O_EXCL` (the C++ server
   truncates whatever has the name). The copy runs with no lock held.
@@ -1023,6 +1032,10 @@ suite passes.
 - `transfer_area` checks its arguments as the C++ server does, then
   answers `B_NOT_SUPPORTED`: the transfer is a request to the target
   thread, which needs server-to-client requests (R2d).
+- `transfer_area` refuses an address it cannot read (`B_BAD_ADDRESS`).
+  The C++ server tests the `size_t` its read returns as a boolean, and a
+  failed read returns -1, so it never refuses the address and goes on to
+  signal the target thread (found by the differential harness).
 
 **Kept for parity:** `get_area_info` and `get_next_area_info` describe any
 team's areas; sharing by path twice fails with `B_NO_MEMORY` (the file is
@@ -1030,8 +1043,32 @@ already there); a file-backed area's path query is `B_ENTRY_NOT_FOUND`; a
 forked child's copies of areas that were not privately mapped are
 unshared; `set_memory_lock` sets the lock of every overlapping area whole.
 
-**Not done yet:** the differential harness against the C++ server (S4's
-area tests on both servers); `transfer_area` (R2d); the messaging area's
+**Differential harness** (`crates/hyclone-server/tests/differential_areas.rs`,
+on the shared `tests/harness/mod.rs` of §18): three sequences, 127 steps:
+records (registration, description, `area_for`, resizing, protection,
+locks, the walk by address, splits by `set_memory_protection` and
+`unmap_memory`, calls from another thread of the team), shared files
+(a new file, its path from another thread, sharing twice, short and bad
+buffers, a file shared by descriptor, read-only files, a pipe and a
+socket, a clone holding
+the file until its last area goes, `transfer_area`'s checks), and a team
+leaving (its areas and files go) and `fork` (a real child gets copies:
+the privately mapped shared area gets its own file with the parent's
+data, the others are unshared). Area ids are named by order of creation,
+pieces of a split are not named (the servers make different numbers of
+them), and a shared path is written as `<shm>/` and the area it is named
+after. On 2026-12-13 (with pass 29 merged), 120 of 127 steps gave the
+same result; the other 7 are the differences above: a range whose end
+does not fit (`register_area`, `resize_area`), the dropped piece of
+`set_memory_protection` (head, middle, tail), a pipe shared by
+descriptor, and `transfer_area`'s bad address. (The fork ordering of
+pass 29 does not show at this level: both servers let the child go after
+the copies.) A `transfer_area` that
+passes its checks is not sent: the C++ server would signal this test
+process for the request.
+
+**Not done yet:** S4's guest area tests (S4 has not started);
+`transfer_area` (R2d); the messaging area's
 memory (`MemoryService::AcquireMemory`, used by `server_messaging.cpp`,
 R2f); areas across `exec` (R2c).
 
@@ -1089,12 +1126,18 @@ round trip; 5 kernel tests for the events. The security suite passes.
 **Differences from the C++ server**, all deliberate:
 
 - Image ids start at 1 and are not reused until they wrap; a team holds
-  at most 16 384 images (`B_NO_MEMORY` beyond). `unregister_image` and
+  at most 16 384 images (`B_NO_MEMORY` beyond). So `get_next_image_info`
+  lists a team's images in the order they were registered; the C++ server
+  hands a new image the lowest freed id, and lists it before older ones. `unregister_image` and
   `image_relocated` of an unknown id are `B_BAD_VALUE` (the C++ server
   indexes its table unchecked).
 - `notify_loading_app` passes the failure on to the waiter (the C++
   server always reports `B_OK`). A notification expires after 3 s without
   a polling thread.
+- Only the poster's parent, or the poster itself, takes an app-load
+  notice (antipattern pass 29); the C++ server gives it to any team that
+  waits, so a third team could make the parent's `B_WAIT_TILL_LOADED`
+  spawn time out.
 - `send_data` refuses a buffer above 64 KiB (the system's
   `THREAD_MAX_MESSAGE_SIZE`) with `B_NO_MEMORY`, before reading it.
 - `suspend_thread` on the caller really suspends it, so the following
@@ -1122,5 +1165,32 @@ and thread notifications (R2f). `wait_for_team`, `wait_for_thread` and
 `spawn` are not servercalls: the loader does them on Linux (`waitpid`,
 thread joins, `fork` + `exec`), so nothing in the server changes;
 `kill_team` and `kill_thread` have no servercall in either server
-(SYSCALL-INVENTORY.md, S3). The differential harness is still to be
-written, as for R2a.
+(SYSCALL-INVENTORY.md, S3).
+
+**Differential harness** (`crates/hyclone-server/tests/differential_teams.rs`,
+on the shared `tests/harness/mod.rs` of §18): four sequences, 129 steps:
+images (registration, sizes, bad addresses, the walk and its cookie,
+unregistering, `image_relocated`, and `wait_for_app_load` woken from
+another thread, after a failure, with nothing pending, and by another
+team: a child process), team and
+thread information (registration for the caller only, `get_team_info` of
+the current, own, system and unknown team, the team walk, the thread
+walk, renames of the caller and of another thread, priorities), the
+blocking calls across connections (`suspend_thread`/`wait_for_resume`/
+`resume_thread`, a thread registered suspended, `send_data` to a waiting
+receiver and to a full mailbox, `receive_data` with bad buffers or no
+room, `block_thread` with timeouts and woken by `unblock_thread`), and
+the hand-offs (`exec(false)`, a `connect` waiting during `exec` and then
+finding the team without the old image's images and ports but with its
+information; a child process, this test binary run again, that connects
+and waits in `wait_for_fork_unlock` until its parent's `fork` call; a
+team no fork made waits for ever in both). Image ids are named by
+order of registration, threads by role; counts and states the host
+decides are left out. On 2026-12-13 (with pass 29 merged), 119 of 129
+steps gave the same result; the other 10 are the differences above:
+`unregister_image` and `image_relocated` of an unregistered id, the walk
+after an id was freed, `notify_loading_app`'s failure, the app-load
+notice another team waited for (two steps: that team's wait, and the
+poster's), the registered stack, `suspend_thread`
+on the caller (two steps: the wait, and the `resume_thread` that finds
+the C++ thread gone), and the oversized `send_data`.
