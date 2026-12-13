@@ -397,6 +397,67 @@ goes. The cycle to rule out: the server waits for client thread A, which
 is itself blocked in a servercall that waits for the server's reply. A
 test makes exactly that happen.
 
+Status (2026-12-13, ARCHITECTURE.md §21):
+
+**S items**
+
+- [x] Inventory: `request_ack(pid, tid)` (both guest-controlled, checked
+      against the kernel's peer and its threads), `request_read(address)`
+      (guest address, written through the registry's handle),
+      `request_reply(result)` (any word: `transfer_area` accepts only an
+      error status or an area of the target's team, and an id that fits
+      32 bits). A request costs the server one pending record per target
+      thread and one table entry per acknowledging connection (removed on
+      reply or disconnect).
+- [x] Answered only through the connection that acknowledged the
+      request, which only a thread of the target's process can do; a
+      ticket keeps a late handler from answering a later request; an
+      established connection cannot acknowledge.
+- [x] Bounds before allocation: requests are built by the server and
+      capped at `MAX_REQUEST_SIZE` (256 bytes); the reply is one word;
+      nothing is allocated from a guest size.
+- [x] Signals: only to a thread of a process the registry holds, through
+      a thread pidfd checked against the process (`tgkill` after the same
+      check on kernels before 6.9, with the residual window of a pid
+      reused between the check and the call).
+- [x] No panic on guest input: conversions are `try_from`; no indexing
+      by guest values.
+- [x] Hostile-client tests: claims of another process or thread, an
+      established connection acknowledging, read/reply without an
+      acknowledgement, a second answer, a bad read address, bad answers
+      (`tests/requests.rs`).
+- [ ] Any team may send a transfer request to any thread (parity with
+      the C++ server and the system, where `transfer_area` names any
+      team); the target's loader does the clone, so a hostile sender can
+      make another team map one of its shared areas. Decide whether to
+      restrict it to teams that agreed (the system has no such check).
+- [ ] Fuzz target for the three calls (tooling item 5).
+- [ ] `unsafe` audit of `PidFd::send_thread_signal` by a second reader.
+
+**D items**
+
+- [x] Lock inventory (`requests.rs`, `events.rs`): the thread's events
+      lock (the request state lives there) and the `Requests` table, each
+      a leaf, never held together, nor across the signal, guest memory
+      I/O or a wait.
+- [x] Every wait for a client has a timeout (`REQUEST_TIMEOUT`, 10 s),
+      gives its worker slot back, and ends when the target thread or team
+      goes, or when the acknowledging connection closes unanswered.
+- [x] The cycle: a thread answering the request its own pending call
+      sent, and a thread answering while blocked in `receive_data`, both
+      on a one-slot server (`tests/requests.rs`).
+- [x] One-slot tests: every test of `tests/requests.rs` runs on a
+      one-slot server; the timeout test checks a call is served while a
+      requester waits.
+- [x] The dead client: a target process killed while the server waits
+      ends the wait (its socket closes, its team goes).
+- [ ] A target process that dies while a forked child still holds its
+      socket is only noticed at the timeout (the R2a item "watch the
+      socket or pidfd during waits").
+- [ ] Stress harness with watchdog (tooling items 2 and 3).
+- [ ] Independent audit of `requests.rs` and the request state in
+      `events.rs`.
+
 ## R2e: VFS, `hpkgvfs`, `packagefs`
 
 **S:** the largest surface. Path resolution with `openat2` and

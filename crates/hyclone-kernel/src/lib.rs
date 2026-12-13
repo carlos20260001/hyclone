@@ -35,7 +35,7 @@ pub use area::{
     AREA_NAME_LENGTH, Area, AreaInfo, Areas, Backing, FileKey, ForkCopy, MAX_AREAS,
     MAX_AREAS_PER_TEAM, MAX_HELD_FILES, REGION_PRIVATE_MAP, Released, Share,
 };
-pub use events::{Mail, TeamEvents, ThreadEvents};
+pub use events::{MAX_REQUEST_SIZE, Mail, RequestTicket, TeamEvents, ThreadEvents};
 pub use ids::IdTable;
 pub use image::{Image, MAX_IMAGE_NAME, MAX_IMAGES, TeamInfo, image_name};
 pub use port::{MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo};

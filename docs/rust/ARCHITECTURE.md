@@ -1029,9 +1029,9 @@ suite passes.
   costs nothing to copy) and is created with `O_EXCL` (the C++ server
   truncates whatever has the name). The copy runs with no lock held.
 - A stored area name always ends in NUL.
-- `transfer_area` checks its arguments as the C++ server does, then
-  answers `B_NOT_SUPPORTED`: the transfer is a request to the target
-  thread, which needs server-to-client requests (R2d).
+- `transfer_area` checks its arguments as the C++ server does; since
+  R2d the transfer itself is a request to the target thread (§21, which
+  lists how its answer differs).
 - `transfer_area` refuses an address it cannot read (`B_BAD_ADDRESS`).
   The C++ server tests the `size_t` its read returns as a boolean, and a
   failed read returns -1, so it never refuses the address and goes on to
@@ -1063,12 +1063,12 @@ does not fit (`register_area`, `resize_area`), the dropped piece of
 `set_memory_protection` (head, middle, tail), a pipe shared by
 descriptor, and `transfer_area`'s bad address. (The fork ordering of
 pass 29 does not show at this level: both servers let the child go after
-the copies.) A `transfer_area` that
-passes its checks is not sent: the C++ server would signal this test
-process for the request.
+the copies.) A `transfer_area` that passes its checks is not sent: both
+servers would signal this test process for the request, which it does
+not answer; requests are compared in `tests/requests.rs` (§21).
 
-**Not done yet:** S4's guest area tests (S4 has not started);
-`transfer_area` (R2d); the messaging area's
+**Not done yet:** S4's guest area tests (S4 has not started); the
+messaging area's
 memory (`MemoryService::AcquireMemory`, used by `server_messaging.cpp`,
 R2f); areas across `exec` (R2c).
 
@@ -1194,3 +1194,86 @@ notice another team waited for (two steps: that team's wait, and the
 poster's), the registered stack, `suspend_thread`
 on the caller (two steps: the wait, and the `resume_thread` that finds
 the C++ thread gone), and the oversized `send_data`.
+
+## 21. Phase R2d: requests
+
+On 2026-12-13 the Rust server (`hyclone-server-core/src/requests.rs`)
+began sending requests to guest threads, as the C++ server's
+`Thread::SendRequest` and `server_requests.cpp` do, and serving the
+client's side of them: `request_ack`, `request_read` and `request_reply`.
+`transfer_area` (`area.rs`) is the first requester.
+
+- **Protocol** (the C++ one, unchanged, so the C++ loader's
+  `loader_requests.cpp` answers unchanged): the server files the request
+  with the target thread and sends that thread `SIGREQUEST`
+  (`SIGRTMIN + 3`); the handler opens a new connection,
+  `request_ack(pid, tid)` naming itself (reply: the request's size),
+  `request_read(address)` (the server writes the request's bytes),
+  makes servercalls as that thread on the same connection, and
+  `request_reply(result)`, which the requester's call receives.
+- **State:** the pending request lives in the thread's events
+  (`hyclone_kernel::ThreadEvents`, beside its mailbox and block state):
+  one at a time, each with a ticket. A connection that acknowledged a
+  request records its ticket in the server's `Requests` table (its own
+  leaf lock), so only it can read and answer it, and a handler that comes
+  after its request timed out cannot answer a later one.
+- **Signals:** sent through `ProcessHandle::signal_thread`
+  (`hyclone-auth`), to a process the registry holds: a thread pidfd
+  (`pidfd_open(tid, PIDFD_THREAD)`, Linux 6.9) taken first, then checked to
+  be one of the process's threads while it lives, then
+  `pidfd_send_signal(…, PIDFD_SIGNAL_THREAD)`. If the thread has died
+  meanwhile the signal fails rather than reach whoever reused the tid.
+  Older kernels get `tgkill` after the same check.
+- **Waits:** the requester waits on the events with no lock held and its
+  worker slot given back, so the handler is served even on a one-slot
+  server, including when the target is blocked in a servercall of its
+  own, or in the very call that sent the request (the signal interrupts
+  it; `SA_RESTART` resumes it). Every wait ends at the request timeout
+  (`REQUEST_TIMEOUT`, 10 s; `Server::with_request_timeout`), when the
+  target thread or its team goes, or when the connection that acknowledged
+  the request ends without answering.
+
+Tests: 9 socket-level tests (`tests/requests.rs`) whose process answers
+the signal as the loader does, from a signal handler, with system calls
+only: a thread answering the request its own call sent (the tightest
+cycle) and a thread answering while blocked in `receive_data`, both on a
+one-slot server; the protocol by hand (claims of another process or
+thread, an established connection acknowledging, reads and replies before
+an acknowledgement, a bad address, a second answer, a late
+acknowledgement, the signal reaching only its thread); bad answers; the
+timeout with the slot free meanwhile; a handler disconnecting without an
+answer; the target thread's end; a target process killed mid-wait; and,
+with `HYCLONE_CXX_SERVER`, the same handler against the C++ server. Kernel
+unit tests for the request state (turns, tickets, timeouts, removal) and
+an auth test for thread signals. The security suite passes.
+
+**Differences from the C++ server**, all deliberate:
+
+- Every wait for a client has a timeout (10 s; then `B_TIMED_OUT`, and the
+  request is withdrawn). The C++ server waits forever, holding the
+  target's request lock, so a guest that blocks or ignores `SIGREQUEST`
+  wedged every later requester of that thread.
+- A request ends when its thread or team goes (`B_BAD_THREAD_ID`), or
+  when the connection that acknowledged it closes without an answer
+  (`B_ERROR`).
+- `request_read` and `request_reply` are served only on the connection
+  that acknowledged the request; the C++ server serves them on any
+  connection of the thread, the primary one included. `request_ack` on a
+  connection that already speaks for a thread is `B_NOT_ALLOWED` (the C++
+  server turned it into a secondary connection, so the thread's primary
+  connection would no longer end its thread).
+- The signal reaches the thread through a thread pidfd, never a bare tid
+  (the C++ server checks that the process is held, then calls `tgkill`).
+- `transfer_area`: a positive answer must be an area of the target's
+  team; the server writes that area's address into the caller's
+  `*address` and returns its id. The C++ server tests `status != B_OK`
+  on the area id it gets back, so it returns the id at once and never
+  writes the address (and its later lookup would take any team's area).
+
+**Waiting on later steps:** `install_team_debugger` (`server_debug.cpp`),
+the other requester, comes with the debugger calls (R2f) and will use
+`requests::send` as `transfer_area` does. monika's `_moni_transfer_area`
+treats any status other than `B_OK` as failure, so after a successful
+transfer it keeps its source area (both servers return the new id); a
+fix belongs to monika (R4) or a deliberate change of the reply. The run
+with the C++ loader itself comes with the switch tests (R2g).
