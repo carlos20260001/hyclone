@@ -46,8 +46,8 @@
 use std::{collections::HashMap, mem::offset_of};
 
 use haiku_abi::{
-    B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY, HAIKU_AT_FDCWD,
-    HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
+    B_BUFFER_OVERFLOW, B_CURRENT_TEAM, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY,
+    HAIKU_AT_FDCWD, HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
 };
 use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
 use hyclone_kernel::{Status, TeamId};
@@ -58,6 +58,7 @@ use hyclone_vfs::{
 
 use crate::{
     ipc::{caller, int, size, uint, write},
+    kmessage::KMessage,
     server::Server,
 };
 
@@ -471,6 +472,13 @@ pub(crate) fn dispatch(
         ),
         ServercallId::RemoveAttr => done(remove_attr(server, pid, int(a1), (a2, size(a3)))),
         ServercallId::Ioctl => done(ioctl(server, pid, int(a1), uint(a2), (a3, size(a4)))),
+        ServercallId::GetExtendedTeamInfo => done(get_extended_team_info(
+            server,
+            pid,
+            (int(a1), uint(a2)),
+            (a3, size(a4)),
+            a5,
+        )),
         ServercallId::RegisterEntryRef => {
             done(register_entry_ref(server, pid, (ull(a1), ull(a2)), int(a3)))
         }
@@ -1057,7 +1065,15 @@ mod tests {
 
     use hyclone_vfs::Activation;
 
-    use super::{activation_changes, forked_locked};
+    use super::{activation_changes, forked_locked, team_name};
+
+    #[test]
+    fn team_names_are_taken_as_the_cxx_server_takes_them() {
+        assert_eq!(team_name(b"/boot/system/bin/bash -l\0"), b"bash");
+        assert_eq!(team_name(b"app\0/x"), b"app");
+        assert_eq!(team_name(b"a\\ b/c d"), b"c");
+        assert_eq!(team_name(b""), b"");
+    }
     use crate::server::Server;
 
     /// A request at guest address `base` with items (type, name offset).
@@ -1136,6 +1152,131 @@ mod tests {
         // A removed team cannot get a context back.
         assert!(server.with_io(40, |_| ()).is_err());
     }
+}
+
+/// `B_TEAM_INFO_BASIC`.
+const TEAM_INFO_BASIC: u32 = 0x01;
+
+/// A team's name from its arguments, as the C++ `Process::GetName`: the
+/// first argument (up to an unescaped space), from after its last
+/// unescaped `/`.
+fn team_name(args: &[u8]) -> Vec<u8> {
+    let mut name = Vec::new();
+    let mut escaped = false;
+    for &byte in args {
+        if byte == 0 {
+            break;
+        }
+        if escaped {
+            escaped = false;
+        } else {
+            if byte == b'\\' {
+                escaped = true;
+            }
+            if byte == b' ' {
+                break;
+            }
+            if byte == b'/' {
+                name.clear();
+            }
+        }
+        name.push(byte);
+    }
+    if name.first() == Some(&b'/') {
+        let last = name.iter().rposition(|&b| b == b'/').unwrap_or(0);
+        name = name.get(last + 1..).unwrap_or_default().to_vec();
+    }
+    name
+}
+
+/// The process group and session of host process `pid`, from
+/// `/proc/<pid>/stat` (`server_fill_extended_team_info`), or 0s.
+fn group_and_session(pid: i32) -> (i32, i32) {
+    use std::io::Read;
+    let mut text = Vec::new();
+    let read = std::fs::File::open(format!("/proc/{pid}/stat"))
+        .and_then(|f| f.take(4096).read_to_end(&mut text));
+    if read.is_err() {
+        return (0, 0);
+    }
+    // After the name, in parentheses: state, ppid, pgrp, session.
+    let rest = text
+        .iter()
+        .rposition(|&b| b == b')')
+        .and_then(|end| text.get(end + 1..))
+        .unwrap_or_default();
+    let fields: Vec<i32> = rest
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|f| !f.is_empty())
+        .skip(2)
+        .take(2)
+        .map(|f| {
+            std::str::from_utf8(f)
+                .ok()
+                .and_then(|f| f.parse().ok())
+                .unwrap_or(0)
+        })
+        .collect();
+    match fields.as_slice() {
+        [group, session] => (*group, *session),
+        _ => (0, 0),
+    }
+}
+
+/// `get_extended_team_info`: a flat message with the team's id, name,
+/// process group, session, ids and working directory (`B_TEAM_INFO_BASIC`;
+/// no other flag adds anything, as in the C++ server). The size needed is
+/// written first; a buffer too small is `B_BUFFER_OVERFLOW`. The working
+/// directory is remembered as an entry ref.
+fn get_extended_team_info(
+    server: &Server,
+    pid: i32,
+    (team, flags): (i32, u32),
+    (address, capacity): (i64, usize),
+    size_needed: i64,
+) -> Result<(), Status> {
+    let target = if team == B_CURRENT_TEAM { pid } else { team };
+    let mut message = KMessage::new(0);
+    if flags & TEAM_INFO_BASIC != 0 {
+        let (ids, args) = {
+            let teams = server.teams();
+            let found = teams.team(TeamId(target)).ok_or(Status::BAD_TEAM_ID)?;
+            (found.ids, found.info.args)
+        };
+        let cwd = server.with_io(target, |io| io.cwd.clone())?;
+        let (group, session) = group_and_session(target);
+        let guest = |id: u32| i32::from_ne_bytes(id.to_ne_bytes());
+        message.add_i32(b"id", target);
+        message.add_string(b"name", &team_name(&args));
+        message.add_i32(b"process group", group);
+        message.add_i32(b"session", session);
+        message.add_i32(b"uid", guest(ids.uid));
+        message.add_i32(b"gid", guest(ids.gid));
+        message.add_i32(b"euid", guest(ids.euid));
+        message.add_i32(b"egid", guest(ids.egid));
+        let cwd = cwd.ok_or(ENTRY_NOT_FOUND)?;
+        let root = root_of(server, target)?;
+        let vfs = server.vfs()?;
+        let stat = vfs.read_stat(&root, cwd.clone(), true)?;
+        vfs.register_ref(ref_key(stat.dev, stat.ino), cwd);
+        message.add_i32(b"cwd device", stat.dev);
+        message.add_i64(b"cwd directory", stat.ino);
+    } else {
+        server
+            .teams()
+            .team(TeamId(target))
+            .ok_or(Status::BAD_TEAM_ID)?;
+    }
+    let process = caller(server, pid)?;
+    let bytes = message.bytes();
+    let needed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    write(&process, size_needed, &needed)?;
+    if bytes.len() > capacity {
+        return Err(BUFFER_OVERFLOW);
+    }
+    process
+        .write_bytes(size(address), bytes)
+        .map_err(|_| Status::BAD_ADDRESS)
 }
 
 /// The largest `ioctl` buffer read (`B_NO_MEMORY` beyond; the C++ server

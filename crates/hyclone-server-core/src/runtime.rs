@@ -19,6 +19,8 @@ use crate::{
 pub const SOCKET: &str = "server.sock";
 /// The shared-memory directory's name.
 pub const SHM: &str = "shm";
+/// The directory of `ramfs` volumes.
+pub const RAMFS: &str = "ramfs";
 
 /// The runtime directory: `HYCLONE_RUNTIME_DIR` when it is an absolute path,
 /// otherwise `/run/user/<uid>/hyclone` (as `shared_headers/hyclone_paths.h`).
@@ -95,6 +97,29 @@ impl RuntimeDir {
         sys::set_mode(shm.as_fd(), 0o700).map_err(|_| refuse())?;
         clear(&shm);
         Ok(shm)
+    }
+
+    /// Creates or reuses `ramfs/` (checked like `shm/`), where `ramfs`
+    /// volumes get their directories, and empties it of a previous
+    /// server's volumes, without following links. Returns it and its path.
+    ///
+    /// # Errors
+    ///
+    /// `ramfs` cannot be created, or is not a directory owned by this user.
+    pub fn prepare_ramfs(&self) -> Result<(OwnedFd, PathBuf), ServerError> {
+        let uid = sys::user().0;
+        let path = self.path.join(RAMFS);
+        let refuse = || ServerError::refused(self.path.join(RAMFS), Refusal::OwnerOrMode { uid });
+        sys::make_dir(self.dir.as_fd(), RAMFS.as_bytes(), 0o700).map_err(|_| refuse())?;
+        let ramfs =
+            sys::open_dir(Some(self.dir.as_fd()), RAMFS.as_bytes(), true).map_err(|_| refuse())?;
+        let (owner, _) = sys::owner_and_mode(ramfs.as_fd()).map_err(|_| refuse())?;
+        if owner != uid {
+            return Err(refuse());
+        }
+        sys::set_mode(ramfs.as_fd(), 0o700).map_err(|_| refuse())?;
+        clear(&ramfs);
+        Ok((ramfs, path))
     }
 
     /// The listening socket: systemd's (socket activation) or a new one at
