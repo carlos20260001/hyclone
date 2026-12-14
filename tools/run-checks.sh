@@ -12,9 +12,10 @@ deps=${DEPS:-$(cd "$repo/.." && pwd)/hyclone-deps}
 image=${CHECKS_IMAGE:-localhost/hyclone-checks-env:latest}
 which=${1:-all}
 
-run() { # run <target dir name> <commands>
+run() { # run <target dir name> <commands>; PODMAN_EXTRA adds options
     mkdir -p "$deps/$1" "$deps/cargo-home"
-    podman run --rm --network=none --userns=keep-id \
+    # shellcheck disable=SC2086 # PODMAN_EXTRA is a list of options.
+    podman run --rm --network=none --userns=keep-id ${PODMAN_EXTRA:-} \
         -v "$repo":/src:Z -v "$deps/cargo-home":/cargo-home:Z \
         -v "$deps/$1":/target:Z \
         -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target -e TMPDIR=/tmp \
@@ -36,14 +37,34 @@ miri() {
 
 # Data races in the server's socket tests. -Zbuild-std rebuilds the
 # standard library with the sanitizer; its sources come from the image's
-# /opt/std-vendor, merged with the workspace's vendor/ for this run.
+# /opt/std-vendor, merged with the workspace's vendor/ for this run. The
+# dev profile's panic = "abort" is set back to "unwind" here: tests unwind
+# anyway, and -Zbuild-std cannot build the library with the mixed
+# strategies.
 tsan() {
-    run rust-target-tsan 'rm -rf /tmp/vendor-all && mkdir /tmp/vendor-all \
+    # ThreadSanitizer needs a memory layout that full address randomisation
+    # does not give: it turns randomisation off for itself with
+    # personality(ADDR_NO_RANDOMIZE) and re-executes. The default seccomp
+    # profile refuses that one value, so this run gets a copy of the
+    # default profile with exactly that value allowed, nothing else.
+    profile="$deps/seccomp-tsan.json"
+    python3 -I - "${SECCOMP_DEFAULT:-/usr/share/containers/seccomp.json}" "$profile" <<'PY'
+import json, sys
+profile = json.load(open(sys.argv[1]))
+profile["syscalls"].append({
+    "names": ["personality"],
+    "action": "SCMP_ACT_ALLOW",
+    "args": [{"index": 0, "value": 0x0040000, "op": "SCMP_CMP_EQ"}],
+})
+json.dump(profile, open(sys.argv[2], "w"))
+PY
+    PODMAN_EXTRA="--security-opt seccomp=$profile" run rust-target-tsan 'rm -rf /tmp/vendor-all && mkdir /tmp/vendor-all \
         && cp -r vendor/. /opt/std-vendor/. /tmp/vendor-all/ \
         && RUSTFLAGS="-Zsanitizer=thread" RUSTDOCFLAGS="-Zsanitizer=thread" \
            TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1" \
            cargo +"$HYCLONE_NIGHTLY" test -Zbuild-std \
                --config "source.vendored-sources.directory=\"/tmp/vendor-all\"" \
+               --config "profile.dev.panic=\"unwind\"" \
                --target x86_64-unknown-linux-gnu -p hyclone-server-core'
 }
 

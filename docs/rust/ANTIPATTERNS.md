@@ -711,8 +711,17 @@ Run with `tools/run-checks.sh deny|miri|tsan|all`. Status on 2026-12-13:
   over ten minutes interpreted. The server crates are not run under Miri:
   their tests use `process_vm_readv`, pidfds and sockets, which it cannot
   execute; ThreadSanitizer covers them.
-- **ThreadSanitizer:** the image prepares what it needs offline; first run
-  not done yet.
+- **ThreadSanitizer:** first run clean (2026-12-14): no data race in the
+  server's 73 tests (`hyclone-server-core`: unit tests, areas, ports and
+  semaphores, requests, teams, file systems). Two things the run needs,
+  both in `tools/run-checks.sh`: the dev profile's `panic = "abort"` is set
+  back to `unwind` for it (`-Zbuild-std` cannot build the library
+  otherwise), and the container gets a copy of the default seccomp profile
+  that also allows `personality(ADDR_NO_RANDOMIZE)`, which ThreadSanitizer
+  uses to turn off address randomisation for itself; nothing else is
+  allowed beyond the default. One request test waited in a channel
+  `recv()`, a raw futex wait where ThreadSanitizer never delivers the
+  held-back request signal; it waits in short sleeps now.
 - **Fuzz target for the dispatcher, loom:** not started.
 
 ## Tools considered

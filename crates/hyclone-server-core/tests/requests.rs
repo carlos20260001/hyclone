@@ -498,7 +498,13 @@ fn the_protocol_checks_claims_and_takes_one_answer() {
             let mut client = Client(UnixStream::connect(&path).unwrap());
             assert_eq!(client.call(Call::Connect, &[pid(), tid()]), 0);
             tx.send((tid(), armed.0)).unwrap();
-            done_rx.recv().unwrap();
+            // Waits in short sleeps, not in `recv`: a channel blocks in a
+            // raw futex call, where ThreadSanitizer holds a signal back
+            // until the thread enters a call it intercepts (a sleep is
+            // one), so under it the handler would never run.
+            while done_rx.try_recv().is_err() {
+                thread::sleep(Duration::from_millis(5));
+            }
             drop(client);
         })
     };
