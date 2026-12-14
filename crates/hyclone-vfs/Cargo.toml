@@ -12,6 +12,8 @@ crate-type = ["rlib"]
 
 [dependencies]
 haiku-abi.workspace = true
+hpkg.workspace = true
+hpkgvfs.workspace = true
 hyclone-convert.workspace = true
 hyclone-kernel.workspace = true
 libc.workspace = true

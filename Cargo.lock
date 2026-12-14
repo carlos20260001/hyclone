@@ -95,6 +95,8 @@ name = "hyclone-vfs"
 version = "0.1.0"
 dependencies = [
  "haiku-abi",
+ "hpkg",
+ "hpkgvfs",
  "hyclone-convert",
  "hyclone-kernel",
  "libc",

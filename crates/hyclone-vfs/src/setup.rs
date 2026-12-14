@@ -29,6 +29,7 @@ use std::{
 use haiku_abi::{B_FS_HAS_ATTR, B_FS_IS_PERSISTENT, B_FS_IS_SHARED};
 
 use crate::{
+    packages::{MountType, PACKAGES, PackageVolume},
     path::VfsPath,
     stat::{FsInfo, UserMap},
     sys::{self, Unlink},
@@ -141,15 +142,16 @@ fn root_links(prefix: BorrowedFd<'_>) {
 /// A packagefs volume's own directories (the C++ `PackagefsDevice`
 /// constructor): the attributes, the extracted packages, and `packages`,
 /// made with the volume's root writable for the moment.
-fn package_state(prefix: BorrowedFd<'_>, volume: &[&[u8]]) -> io::Result<()> {
+/// Returns the root's mode.
+pub(crate) fn package_state(prefix: BorrowedFd<'_>, volume: &[&[u8]]) -> io::Result<u32> {
     let root = make_dirs(prefix, volume)?;
     let mode = sys::fstat(root.as_fd())?.st_mode & 0o7777;
     let _ = sys::chmod_node(root.as_fd(), mode | 0o200);
-    let made = [ATTRIBUTES, INSTALLED_PACKAGES, b"packages"]
+    let made = [ATTRIBUTES, INSTALLED_PACKAGES, PACKAGES]
         .iter()
         .try_for_each(|name| make_dirs(root.as_fd(), &[name]).map(drop));
     let _ = sys::chmod_node(root.as_fd(), mode);
-    made
+    made.map(|()| mode)
 }
 
 /// `server_setup_prefix`: the host's network settings copied in, and
@@ -214,11 +216,21 @@ impl Vfs {
         let config_components: Vec<&[u8]> = config.components().collect();
         make_dirs(prefix_fd.as_fd(), &config_components)?;
         root_links(prefix_fd.as_fd());
+        let mut root_modes = Vec::new();
         for volume in [vec![&b"boot"[..], b"system"], config_components.clone()] {
-            if let Err(e) = package_state(prefix_fd.as_fd(), &volume) {
+            let mode = package_state(prefix_fd.as_fd(), &volume).unwrap_or_else(|e| {
                 eprintln!("packagefs: cannot prepare its state directories: {e}");
-            }
+                0o755
+            });
+            root_modes.push(mode);
         }
+        let volume = |kind, index: usize| {
+            Some(PackageVolume::new(
+                kind,
+                root_modes.get(index).copied().unwrap_or(0o755),
+                false,
+            ))
+        };
 
         let root = VfsPath::root();
         let path = |p: &[u8]| VfsPath::parse(p).map_err(to_io);
@@ -236,6 +248,7 @@ impl Vfs {
             FsInfo::new(b"rootfs", b"", 0),
             Hidden::HycloneFiles,
             false,
+            None,
         )
         .map_err(to_io)?;
         self.mount_host(
@@ -244,6 +257,7 @@ impl Vfs {
             FsInfo::new(b"devfs", b"", 0),
             Hidden::Nothing,
             false,
+            None,
         )
         .map_err(to_io)?;
         let shared = flags(&[B_FS_IS_PERSISTENT, B_FS_IS_SHARED]);
@@ -254,34 +268,50 @@ impl Vfs {
             FsInfo::new(b"systemfs", b"boot", shared),
             Hidden::Nothing,
             true,
+            None,
         )
         .map_err(to_io)?;
         let packages = flags(&[B_FS_IS_PERSISTENT, B_FS_IS_SHARED, B_FS_HAS_ATTR]);
         let system = path(b"/boot/system")?;
-        self.mount_host(
-            system.clone(),
-            &host(&system),
-            FsInfo::new(b"packagefs", b"system", packages),
-            Hidden::PackageState,
-            true,
-        )
-        .map_err(to_io)?;
-        self.mount_host(
-            config.clone(),
-            &host(&config),
-            FsInfo::new(b"packagefs", b"config", packages),
-            Hidden::PackageState,
-            true,
-        )
-        .map_err(to_io)?;
+        let system_id = self
+            .mount_host(
+                system.clone(),
+                &host(&system),
+                FsInfo::new(b"packagefs", b"system", packages),
+                Hidden::PackageState,
+                true,
+                volume(MountType::System, 0),
+            )
+            .map_err(to_io)?;
+        let config_id = self
+            .mount_host(
+                config.clone(),
+                &host(&config),
+                FsInfo::new(b"packagefs", b"config", packages),
+                Hidden::PackageState,
+                true,
+                volume(MountType::Home, 1),
+            )
+            .map_err(to_io)?;
         self.mount_host(
             path(b"/SystemRoot")?,
             Path::new("/"),
             FsInfo::new(b"systemfs", b"SystemRoot", shared),
             Hidden::Nothing,
             true,
+            None,
         )
         .map_err(to_io)?;
+
+        // Extracted once every volume is mounted, so links in `packages/`
+        // resolve in the whole tree.
+        for id in [system_id, config_id] {
+            if let Some(mount) = self.mount_by_id(id)
+                && let Err(e) = self.extract_packages(&mount)
+            {
+                eprintln!("packagefs: cannot extract {:?}: {e}", mount.point);
+            }
+        }
 
         if let Err(e) = prepare_system(prefix_fd.as_fd()) {
             eprintln!("prefix: failed to set up system files: {e}");
