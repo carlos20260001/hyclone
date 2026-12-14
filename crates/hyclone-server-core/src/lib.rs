@@ -24,7 +24,7 @@ mod sys;
 mod team_calls;
 mod thread_info;
 
-pub use fs_calls::{MAX_DIRENT, MAX_FDS};
+pub use fs_calls::{MAX_DIRENT, MAX_FDS, MAX_IOCTL_BUFFER};
 pub use image::APP_LOAD_TIMEOUT;
 pub use ipc::MAX_MESSAGE_SIZE;
 pub use requests::{REQUEST_TIMEOUT, request_signal};

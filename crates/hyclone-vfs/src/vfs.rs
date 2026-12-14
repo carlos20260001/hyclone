@@ -324,6 +324,20 @@ impl Vfs {
         self.add_mount(point, info, Fs::Host { tree, hidden }, packages)
     }
 
+    /// Mounts the packagefs host tree `tree` at `point`.
+    pub(crate) fn mount_tree(
+        &self,
+        point: VfsPath,
+        tree: HostTree,
+        mut info: FsInfo,
+        packages: Option<PackageVolume>,
+    ) -> Result<i32, Status> {
+        let root = sys::fstat(tree.root().as_fd()).map_err(|e| status_of(&e))?;
+        info.root = crate::stat::host_inode(root.st_dev, root.st_ino);
+        let hidden = Hidden::PackageState;
+        self.add_mount(point, info, Fs::Host { tree, hidden }, packages)
+    }
+
     /// Adds a mount; its id is the next free one.
     fn add_mount(
         &self,
@@ -718,6 +732,7 @@ impl Vfs {
                 self.insert_mount(id, point.clone(), info, Fs::Bind { bound }, None)?
             }
             b"ramfs" => self.mount_ramfs(&point, &volume)?,
+            b"packagefs" => self.mount_packagefs(root, &point, args)?,
             _ => return Err(DEVICE_NOT_FOUND),
         };
         Ok(MountedOn {
@@ -755,6 +770,19 @@ impl Vfs {
         let point = self.real_path(root, path);
         if point.is_root() {
             return Err(BUSY);
+        }
+        // A packagefs volume a guest mounted removes what it extracted
+        // first, with no lock held; then the mount goes.
+        let mounted = {
+            let mounts = self.mounts();
+            mounts
+                .by_point
+                .get(&point)
+                .and_then(|id| mounts.by_id.get(id))
+                .cloned()
+        };
+        if let Some(mount) = mounted {
+            self.before_unmount(&mount)?;
         }
         let mut mounts = self.mounts_mut();
         let id = mounts.by_point.remove(&point).ok_or(DEVICE_NOT_FOUND)?;

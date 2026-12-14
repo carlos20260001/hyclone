@@ -19,7 +19,7 @@ use std::{
 };
 
 use hpkg::{Entry, EntryKind};
-use hyclone_vfs::{UserMap, Vfs, VfsPath};
+use hyclone_vfs::{Activation, MountType, UserMap, Vfs, VfsPath};
 
 /// The test package, from the reader's fixtures.
 fn package_path() -> PathBuf {
@@ -383,4 +383,122 @@ fn the_tree_is_the_one_the_cxx_server_extracts() {
     }
     println!("{} paths compared", ours.len());
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn volume_and_package_infos() {
+    let scratch = Scratch::new();
+    let vfs = scratch.vfs();
+    let root = VfsPath::root();
+    let system = VfsPath::parse(b"/boot/system/apps").unwrap();
+    let info = vfs.package_volume_info(&root, system.clone()).unwrap();
+    let boot = vfs
+        .read_stat(&root, VfsPath::parse(b"/boot").unwrap(), false)
+        .unwrap();
+    let packages = vfs
+        .read_stat(
+            &root,
+            VfsPath::parse(b"/boot/system/packages").unwrap(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(info.kind, MountType::System);
+    assert_eq!(info.scope, (boot.dev, boot.ino));
+    assert_eq!(info.packages, (packages.dev, packages.ino));
+
+    let (directory, listed) = vfs.package_infos(&root, system).unwrap();
+    assert_eq!(directory, (packages.dev, packages.ino));
+    let package = vfs
+        .read_stat(
+            &root,
+            VfsPath::parse(format!("/boot/system/packages/{PACKAGE}").as_bytes()).unwrap(),
+            true,
+        )
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, PACKAGE.as_bytes());
+    assert_eq!(listed[0].node, (package.dev, package.ino));
+
+    // Off packagefs: B_BAD_VALUE.
+    let bad = vfs.package_volume_info(&root, VfsPath::parse(b"/boot").unwrap());
+    assert_eq!(bad.unwrap_err().code(), haiku_abi::B_BAD_VALUE);
+}
+
+#[test]
+fn activation_changes_remove_and_extract() {
+    let scratch = Scratch::new();
+    let vfs = scratch.vfs();
+    let root = VfsPath::root();
+    let volume = VfsPath::parse(b"/boot/system").unwrap();
+    let tool = scratch.system().join("apps/Tipster");
+    let name = PACKAGE.as_bytes().to_vec();
+    vfs.change_package_activation(
+        &root,
+        volume.clone(),
+        &[
+            (Activation::Deactivate, name.clone()),
+            (Activation::Deactivate, b"missing.hpkg".to_vec()),
+            (Activation::Activate, b"../../escape.hpkg".to_vec()),
+        ],
+    )
+    .unwrap();
+    assert!(!tool.exists());
+    assert!(
+        !scratch
+            .system()
+            .join(".hpkgvfsPackages")
+            .join(PACKAGE)
+            .exists()
+    );
+    vfs.change_package_activation(
+        &root,
+        volume.clone(),
+        &[(Activation::Activate, name.clone())],
+    )
+    .unwrap();
+    assert!(tool.is_file());
+    let before = fs::metadata(&tool).unwrap().ino();
+    vfs.change_package_activation(&root, volume, &[(Activation::Reactivate, name)])
+        .unwrap();
+    assert_ne!(fs::metadata(&tool).unwrap().ino(), before);
+}
+
+#[test]
+fn a_mounted_packagefs_extracts_and_cleans_up() {
+    let scratch = Scratch::new();
+    let vfs = scratch.vfs();
+    let root = VfsPath::root();
+    let host = scratch.prefix().join("boot/home/custom");
+    fs::create_dir_all(host.join("packages")).unwrap();
+    fs::copy(package_path(), host.join("packages").join(PACKAGE)).unwrap();
+    fs::write(host.join("mine"), b"user file").unwrap();
+    let point = VfsPath::parse(b"/boot/home/custom").unwrap();
+
+    let refused = vfs.mount(&root, point.clone(), b"packagefs", b"type nonsense");
+    assert_eq!(refused.unwrap_err().code(), haiku_abi::B_BAD_VALUE);
+
+    vfs.mount(&root, point.clone(), b"packagefs", b"type custom")
+        .unwrap();
+    assert!(host.join("apps/Tipster").is_file());
+    let info = vfs.package_volume_info(&root, point.clone()).unwrap();
+    assert_eq!(info.kind, MountType::Custom);
+    assert_eq!(info.scope, (-1, 0));
+    let stat = vfs
+        .read_stat(
+            &root,
+            VfsPath::parse(b"/boot/home/custom/apps/Tipster").unwrap(),
+            false,
+        )
+        .unwrap();
+    assert_eq!(Some(stat.dev), vfs.fs_info(stat.dev).map(|i| i.dev));
+    let fs = vfs.fs_info(stat.dev).unwrap();
+    assert_eq!(fs.fsh_name, b"packagefs");
+    assert_eq!(fs.volume_name, b"custom");
+
+    vfs.unmount(&root, point).unwrap();
+    assert!(!host.join("apps").exists());
+    assert!(!host.join(".hpkgvfsPackages").exists());
+    assert!(!host.join(".hyclone.pkgfsattrs").exists());
+    assert_eq!(fs::read(host.join("mine")).unwrap(), b"user file");
+    assert!(host.join("packages").join(PACKAGE).is_file());
 }

@@ -52,7 +52,7 @@ mod sys;
 mod vfs;
 
 pub use attrs::{AttrInfo, MAX_ATTR_SIZE, decode_attribute_file};
-pub use packages::{Activation, MountType, PACKAGES};
+pub use packages::{Activation, MountType, PACKAGES, PackageEntry, VolumeInfo};
 pub use path::{MAX_PATH, VfsPath};
 pub use refs::{MAX_REF_BYTES, RefKey, ref_key};
 pub use stat::{FsInfo, Stat, StatChange, UserMap, host_inode};

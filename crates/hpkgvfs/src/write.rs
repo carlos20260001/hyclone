@@ -29,6 +29,8 @@ use crate::tree::{Contents, Directory, Kind, Node, Time, Tree};
 const OWNER_WRITE: u32 = 0o200;
 /// Everyone's write permission.
 const WRITE_BITS: u32 = 0o222;
+/// Set-user-id and set-group-id.
+const SET_ID_BITS: u32 = 0o6000;
 /// The permission bits a mode is written with.
 const PERMISSION_BITS: u32 = 0o7777;
 
@@ -251,6 +253,12 @@ impl<D: Disk> Writer<'_, D> {
             let mut mode = node.mode & PERMISSION_BITS;
             if !shine_through {
                 mode &= !WRITE_BITS;
+            }
+            if matches!(node.kind, Kind::File(_)) {
+                // No set-user-id or set-group-id file comes out of a
+                // package, as with the C++ writer, whose `lchown` cleared
+                // them.
+                mode &= !SET_ID_BITS;
             }
             self.disk.set_mode(dir, &name, mode)?;
         }

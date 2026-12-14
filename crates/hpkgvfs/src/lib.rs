@@ -46,6 +46,9 @@
 //!   path that is not in the package is skipped (the C++ code throws for a
 //!   missing directory in it); every node that cannot be written is
 //!   reported and left for the next write.
+//! - **No set-id files**: a file's set-user-id and set-group-id bits are
+//!   cleared on purpose; the C++ writer lost them as a side effect of its
+//!   `lchown` (directories keep set-group-id in both).
 //! - **Owners are not set**: the C++ writer looks the package's user and
 //!   group names up in the *host's* user database and `lchown`s; those
 //!   names are the guest's, and a normal user cannot give files away.

@@ -44,8 +44,15 @@ use std::{
         unix::fs::FileExt,
     },
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+use std::os::unix::ffi::OsStrExt;
+
+use hyclone_kernel::Status;
 
 use hpkg::{HeapCoordinates, Raw};
 use hpkgvfs::{Contents, Disk, FileType, NodeStatus, PackageInfo, Source, Time, Tree};
@@ -86,10 +93,6 @@ pub enum MountType {
 
 /// A packagefs volume's own state, kept with its mount.
 #[derive(Debug)]
-#[expect(
-    dead_code,
-    reason = "read by the package ioctls and packagefs unmount (next slice)"
-)]
 pub(crate) struct PackageVolume {
     /// Its mount type.
     pub kind: MountType,
@@ -748,11 +751,7 @@ impl Vfs {
     /// # Errors
     ///
     /// As [`Vfs::extract_packages`].
-    #[expect(
-        dead_code,
-        reason = "called by the package ioctls and packagefs unmount (next slice)"
-    )]
-    pub(crate) fn change_activation(
+    fn change_activation(
         &self,
         mount: &Mount,
         changes: &[(Activation, Vec<u8>)],
@@ -812,11 +811,7 @@ impl Vfs {
     /// # Errors
     ///
     /// As [`Vfs::extract_packages`].
-    #[expect(
-        dead_code,
-        reason = "called by the package ioctls and packagefs unmount (next slice)"
-    )]
-    pub(crate) fn clean_up_packages(&self, mount: &Mount) -> io::Result<()> {
+    fn clean_up_packages(&self, mount: &Mount) -> io::Result<()> {
         let volume = mount
             .packages
             .as_ref()
@@ -838,5 +833,241 @@ impl Vfs {
             }
         }
         sys::chmod_node(root, volume.root_mode)
+    }
+}
+
+/// What `PACKAGE_FS_OPERATION_GET_VOLUME_INFO` reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeInfo {
+    /// The mount type.
+    pub kind: MountType,
+    /// The device and node of the volume's root scope (`/boot` for the
+    /// standard volumes; `(-1, 0)` for a custom one).
+    pub scope: (i32, i64),
+    /// The device and node of its `packages` directory.
+    pub packages: (i32, i64),
+}
+
+/// One package `PACKAGE_FS_OPERATION_GET_PACKAGE_INFOS` lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageEntry {
+    /// The package file's name.
+    pub name: Vec<u8>,
+    /// Its device and node.
+    pub node: (i32, i64),
+}
+
+/// `B_BAD_VALUE`.
+const BAD_VALUE: Status = Status::from_code(haiku_abi::B_BAD_VALUE);
+
+/// The guest status for an extraction error.
+fn extraction_status(error: &io::Error) -> Status {
+    if error.raw_os_error() == Some(libc::EBUSY) {
+        Status::from_code(haiku_abi::B_BUSY)
+    } else {
+        crate::sys::status_of(error)
+    }
+}
+
+impl Vfs {
+    /// The packagefs volume holding `path` (symlinks followed), or
+    /// `B_BAD_VALUE` (what every other volume answers to a package ioctl).
+    fn package_mount(&self, root: &VfsPath, path: VfsPath) -> Result<Arc<Mount>, Status> {
+        let resolution = self.resolve(root, path, true)?;
+        if resolution.mount.packages.is_some() {
+            Ok(resolution.mount)
+        } else {
+            Err(BAD_VALUE)
+        }
+    }
+
+    /// `PACKAGE_FS_OPERATION_GET_VOLUME_INFO` on the volume holding `path`;
+    /// its `packages` directory is remembered as an entry ref.
+    ///
+    /// # Errors
+    ///
+    /// Not a packagefs volume (`B_BAD_VALUE`); its scope or `packages`
+    /// cannot be read.
+    pub fn package_volume_info(&self, root: &VfsPath, path: VfsPath) -> Result<VolumeInfo, Status> {
+        let mount = self.package_mount(root, path)?;
+        let kind = mount
+            .packages
+            .as_ref()
+            .map_or(MountType::Custom, |v| v.kind);
+        let scope = match kind {
+            MountType::System => Some(mount.point.parent()),
+            MountType::Home => Some(mount.point.parent().parent()),
+            MountType::Custom => None,
+        };
+        let scope = match scope {
+            Some(scope) => {
+                let stat = self.read_stat(root, scope, false)?;
+                (stat.dev, stat.ino)
+            }
+            None => (-1, 0),
+        };
+        let packages_path = mount.point.join(PACKAGES)?;
+        let packages = self.read_stat(root, packages_path.clone(), false)?;
+        self.register_ref(crate::ref_key(packages.dev, packages.ino), packages_path);
+        Ok(VolumeInfo {
+            kind,
+            scope,
+            packages: (packages.dev, packages.ino),
+        })
+    }
+
+    /// `PACKAGE_FS_OPERATION_GET_PACKAGE_INFOS` on the volume holding
+    /// `path`: its `packages` directory, and every installed package (in
+    /// name order), each found in `packages/` or else as its installed
+    /// copy. The packages found are remembered as entry refs.
+    ///
+    /// # Errors
+    ///
+    /// Not a packagefs volume (`B_BAD_VALUE`); `packages` cannot be read.
+    pub fn package_infos(
+        &self,
+        root: &VfsPath,
+        path: VfsPath,
+    ) -> Result<((i32, i64), Vec<PackageEntry>), Status> {
+        let mount = self.package_mount(root, path)?;
+        let packages_path = mount.point.join(PACKAGES)?;
+        let directory = self.read_stat(root, packages_path.clone(), false)?;
+        let host_root = mount.host_root().ok_or(BAD_VALUE)?;
+        let installed = sys::open_child(
+            host_root.as_fd(),
+            INSTALLED_PACKAGES,
+            libc::O_PATH | libc::O_DIRECTORY,
+        )
+        .map_err(|e| crate::sys::status_of(&e))?;
+        let mut names = sys::list_dir(installed.as_fd()).map_err(|e| crate::sys::status_of(&e))?;
+        names.sort();
+        let mut entries = Vec::with_capacity(names.len());
+        for name in names {
+            let package_path = packages_path.join(&name)?;
+            let node = match self.read_stat(root, package_path.clone(), true) {
+                Ok(stat) => {
+                    self.register_ref(crate::ref_key(stat.dev, stat.ino), package_path);
+                    (stat.dev, stat.ino)
+                }
+                Err(_) => sys::open_child(installed.as_fd(), &name, libc::O_PATH)
+                    .and_then(|fd| sys::fstat(fd.as_fd()))
+                    .map(|st| {
+                        let stat = crate::Stat::from_host(&st, mount.id, self.users());
+                        (stat.dev, stat.ino)
+                    })
+                    .unwrap_or((-1, 0)),
+            };
+            entries.push(PackageEntry { name, node });
+        }
+        Ok(((directory.dev, directory.ino), entries))
+    }
+
+    /// `PACKAGE_FS_OPERATION_CHANGE_ACTIVATION` on the volume holding
+    /// `path`. Names that are not one path component are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Not a packagefs volume (`B_BAD_VALUE`); busy with another change
+    /// (`B_BUSY`); its state cannot be read.
+    pub fn change_package_activation(
+        &self,
+        root: &VfsPath,
+        path: VfsPath,
+        changes: &[(Activation, Vec<u8>)],
+    ) -> Result<(), Status> {
+        let mount = self.package_mount(root, path)?;
+        let changes: Vec<(Activation, Vec<u8>)> = changes
+            .iter()
+            .filter(|(_, name)| {
+                let ok = sys::is_component(name);
+                if !ok {
+                    eprintln!("Package not found: {}", show(name));
+                }
+                ok
+            })
+            .cloned()
+            .collect();
+        self.change_activation(&mount, &changes)
+            .map_err(|e| extraction_status(&e))
+    }
+
+    /// Mounts a packagefs volume on the directory `point` (already
+    /// resolved): its host directory becomes the volume's root, gets its
+    /// state directories, and its `packages/` are extracted. `args` is
+    /// empty or `type system|home|custom` (the C++ `PackagefsDevice::Mount`).
+    /// Unmounting it removes what was extracted.
+    pub(crate) fn mount_packagefs(
+        &self,
+        root: &VfsPath,
+        point: &VfsPath,
+        args: &[u8],
+    ) -> Result<i32, Status> {
+        let mut words = args
+            .split(|b| b.is_ascii_whitespace())
+            .filter(|w| !w.is_empty());
+        let kind = match words.next() {
+            None => MountType::System,
+            Some(b"type") => match words.next() {
+                Some(b"system") => MountType::System,
+                Some(b"home") => MountType::Home,
+                Some(b"custom") => MountType::Custom,
+                _ => return Err(BAD_VALUE),
+            },
+            Some(_) => return Err(BAD_VALUE),
+        };
+        let resolution = self.resolve(root, point.clone(), true)?;
+        let node = resolution.node.ok_or(crate::vfs::ENTRY_NOT_FOUND)?;
+        if !node.is_dir() || resolution.mount.host_root().is_none() {
+            return Err(BAD_VALUE);
+        }
+        let host = PathBuf::from(std::ffi::OsStr::from_bytes(&resolution.host));
+        let root_mode = crate::setup::package_state(node.fd.as_fd(), &[])
+            .map_err(|e| crate::sys::status_of(&e))?;
+        let tree = crate::host::HostTree::from_fd(node.fd, host.clone());
+        let volume = host
+            .file_name()
+            .map(|n| n.as_bytes().to_vec())
+            .unwrap_or_default();
+        let mut info = crate::stat::FsInfo::new(
+            b"packagefs",
+            &volume,
+            [
+                haiku_abi::B_FS_IS_PERSISTENT,
+                haiku_abi::B_FS_IS_SHARED,
+                haiku_abi::B_FS_HAS_ATTR,
+            ]
+            .iter()
+            .fold(0, |all, bit| all | bit.cast_unsigned()),
+        );
+        if let Ok(sizes) = sys::fstatfs(tree.root().as_fd()) {
+            info.fill_from(&sizes);
+        }
+        let id = self.mount_tree(
+            point.clone(),
+            tree,
+            info,
+            Some(PackageVolume::new(kind, root_mode, true)),
+        )?;
+        if let Some(mount) = self.mount_by_id(id)
+            && let Err(e) = self.extract_packages(&mount)
+        {
+            eprintln!("packagefs: cannot extract {}: {e}", show(point.as_bytes()));
+        }
+        Ok(id)
+    }
+
+    /// Before `mount` is unmounted: a packagefs volume a guest mounted
+    /// removes what it extracted.
+    ///
+    /// # Errors
+    ///
+    /// The volume is busy (`B_BUSY`).
+    pub(crate) fn before_unmount(&self, mount: &Mount) -> Result<(), Status> {
+        match &mount.packages {
+            Some(volume) if volume.clean_up => self
+                .clean_up_packages(mount)
+                .map_err(|e| extraction_status(&e)),
+            _ => Ok(()),
+        }
     }
 }

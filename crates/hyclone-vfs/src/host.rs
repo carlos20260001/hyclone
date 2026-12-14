@@ -79,6 +79,12 @@ impl HostTree {
         })
     }
 
+    /// The tree whose root is the directory `root` (an `O_PATH` descriptor
+    /// a walk found), at the host path `path`.
+    pub(crate) fn from_fd(root: OwnedFd, path: PathBuf) -> Self {
+        Self { root, path }
+    }
+
     /// The host root's descriptor.
     pub(crate) fn root(&self) -> &OwnedFd {
         &self.root
