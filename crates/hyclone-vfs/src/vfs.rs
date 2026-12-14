@@ -30,6 +30,7 @@ use hyclone_kernel::Status;
 
 use crate::{
     host::{HostTree, Node, Walk},
+    packages::PackageVolume,
     path::VfsPath,
     refs::{EntryRefs, RefKey, ref_key},
     stat::{FsInfo, Stat, StatChange, UserMap},
@@ -103,6 +104,8 @@ pub struct Mount {
     pub(crate) point: VfsPath,
     pub(crate) info: FsInfo,
     pub(crate) fs: Fs,
+    /// A packagefs volume's own state.
+    pub(crate) packages: Option<PackageVolume>,
 }
 
 impl Mount {
@@ -116,6 +119,14 @@ impl Mount {
     #[must_use]
     pub fn point(&self) -> &VfsPath {
         &self.point
+    }
+
+    /// The descriptor of its host root, if it serves a host tree.
+    pub(crate) fn host_root(&self) -> Option<&std::os::fd::OwnedFd> {
+        match &self.fs {
+            Fs::Host { tree, .. } => Some(tree.root()),
+            Fs::Bind { .. } => None,
+        }
     }
 }
 
@@ -213,6 +224,8 @@ pub struct Vfs {
     refs: Mutex<EntryRefs>,
     users: UserMap,
     ramfs: Option<RamfsDir>,
+    /// The server's `libroot.so`, copied over the one packages extract.
+    pub(crate) libroot: Option<PathBuf>,
 }
 
 /// Where `ramfs` mounts get their directories.
@@ -231,7 +244,18 @@ impl Vfs {
             refs: Mutex::new(EntryRefs::default()),
             users,
             ramfs: None,
+            libroot: None,
         }
+    }
+
+    /// The same VFS, copying the host file `path` over every `libroot.so`
+    /// extracted into a packagefs volume's `lib` (the C++
+    /// `server_replace_libroot`, whose file is `../lib/libroot.so` from the
+    /// server's directory).
+    #[must_use]
+    pub fn with_libroot(mut self, path: &Path) -> Self {
+        self.libroot = Some(path.to_path_buf());
+        self
     }
 
     /// The same VFS, creating `ramfs` volumes as new directories in the
@@ -289,6 +313,7 @@ impl Vfs {
         mut info: FsInfo,
         hidden: Hidden,
         fill_sizes: bool,
+        packages: Option<PackageVolume>,
     ) -> Result<i32, Status> {
         let tree = HostTree::open(host).map_err(|e| status_of(&e))?;
         if fill_sizes && let Ok(sizes) = sys::fstatfs(tree.root().as_fd()) {
@@ -296,13 +321,33 @@ impl Vfs {
         }
         let root = sys::fstat(tree.root().as_fd()).map_err(|e| status_of(&e))?;
         info.root = crate::stat::host_inode(root.st_dev, root.st_ino);
-        self.add_mount(point, info, Fs::Host { tree, hidden })
+        self.add_mount(point, info, Fs::Host { tree, hidden }, packages)
+    }
+
+    /// Mounts the packagefs host tree `tree` at `point`.
+    pub(crate) fn mount_tree(
+        &self,
+        point: VfsPath,
+        tree: HostTree,
+        mut info: FsInfo,
+        packages: Option<PackageVolume>,
+    ) -> Result<i32, Status> {
+        let root = sys::fstat(tree.root().as_fd()).map_err(|e| status_of(&e))?;
+        info.root = crate::stat::host_inode(root.st_dev, root.st_ino);
+        let hidden = Hidden::PackageState;
+        self.add_mount(point, info, Fs::Host { tree, hidden }, packages)
     }
 
     /// Adds a mount; its id is the next free one.
-    fn add_mount(&self, point: VfsPath, info: FsInfo, fs: Fs) -> Result<i32, Status> {
+    fn add_mount(
+        &self,
+        point: VfsPath,
+        info: FsInfo,
+        fs: Fs,
+        packages: Option<PackageVolume>,
+    ) -> Result<i32, Status> {
         let id = self.reserve_id()?;
-        self.insert_mount(id, point, info, fs)
+        self.insert_mount(id, point, info, fs, packages)
     }
 
     /// A new device id. Ids count up from 1 and are not reused (the C++
@@ -324,6 +369,7 @@ impl Vfs {
         point: VfsPath,
         mut info: FsInfo,
         fs: Fs,
+        packages: Option<PackageVolume>,
     ) -> Result<i32, Status> {
         let mut mounts = self.mounts_mut();
         if mounts.by_point.contains_key(&point) {
@@ -338,6 +384,7 @@ impl Vfs {
             point: point.clone(),
             info,
             fs,
+            packages,
         });
         mounts.by_id.insert(id, mount);
         mounts.by_point.insert(point.clone(), id);
@@ -657,7 +704,7 @@ impl Vfs {
                     &volume,
                     flags(&[B_FS_IS_PERSISTENT, B_FS_IS_SHARED]),
                 );
-                self.mount_host(point.clone(), host, info, Hidden::Nothing, true)?
+                self.mount_host(point.clone(), host, info, Hidden::Nothing, true, None)?
             }
             b"bindfs" => {
                 let source = args
@@ -682,9 +729,10 @@ impl Vfs {
                     .read_stat(root, bound.clone(), false)?
                     .through_bind(id)
                     .ino;
-                self.insert_mount(id, point.clone(), info, Fs::Bind { bound })?
+                self.insert_mount(id, point.clone(), info, Fs::Bind { bound }, None)?
             }
             b"ramfs" => self.mount_ramfs(&point, &volume)?,
+            b"packagefs" => self.mount_packagefs(root, &point, args)?,
             _ => return Err(DEVICE_NOT_FOUND),
         };
         Ok(MountedOn {
@@ -706,6 +754,7 @@ impl Vfs {
             info,
             Hidden::Nothing,
             false,
+            None,
         )
     }
 
@@ -721,6 +770,19 @@ impl Vfs {
         let point = self.real_path(root, path);
         if point.is_root() {
             return Err(BUSY);
+        }
+        // A packagefs volume a guest mounted removes what it extracted
+        // first, with no lock held; then the mount goes.
+        let mounted = {
+            let mounts = self.mounts();
+            mounts
+                .by_point
+                .get(&point)
+                .and_then(|id| mounts.by_id.get(id))
+                .cloned()
+        };
+        if let Some(mount) = mounted {
+            self.before_unmount(&mount)?;
         }
         let mut mounts = self.mounts_mut();
         let id = mounts.by_point.remove(&point).ok_or(DEVICE_NOT_FOUND)?;

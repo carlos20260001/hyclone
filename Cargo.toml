@@ -9,6 +9,7 @@ resolver = "3"
 members = [
   "crates/haiku-abi",
   "crates/hpkg",
+  "crates/hpkgvfs",
   "crates/hyclone-auth",
   "crates/hyclone-convert",
   "crates/hyclone-kernel",
@@ -29,6 +30,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 haiku-abi = { path = "crates/haiku-abi" }
 hpkg = { path = "crates/hpkg" }
+hpkgvfs = { path = "crates/hpkgvfs" }
 hyclone-auth = { path = "crates/hyclone-auth" }
 hyclone-kernel = { path = "crates/hyclone-kernel" }
 hyclone-server-core = { path = "crates/hyclone-server-core" }

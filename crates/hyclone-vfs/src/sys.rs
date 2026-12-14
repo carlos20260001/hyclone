@@ -348,6 +348,8 @@ pub(crate) fn symlink_at(target: &[u8], dir: BorrowedFd<'_>, name: &[u8]) -> io:
 pub(crate) enum Unlink {
     /// Anything but a directory.
     File,
+    /// An empty directory.
+    Directory,
 }
 
 /// Removes `name` from `dir` (a symlink itself, never its target).
@@ -358,7 +360,26 @@ pub(crate) fn unlink_at(dir: BorrowedFd<'_>, name: &[u8], kind: Unlink) -> io::R
     let name = cstring(name)?;
     let flags = match kind {
         Unlink::File => 0,
+        Unlink::Directory => libc::AT_REMOVEDIR,
     };
     // SAFETY: `name` is NUL-terminated.
     check(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) }).map(drop)
+}
+
+/// The most entries [`list_dir`] returns.
+pub(crate) const MAX_LISTING: usize = 1 << 20;
+
+/// The names in the directory `dir` (any descriptor of it, `O_PATH` ones
+/// included), without `.` and `..`; at most [`MAX_LISTING`] of them
+/// (`E2BIG` beyond). The directory is reopened through the server's own
+/// descriptor, so it is exactly the directory already reached.
+pub(crate) fn list_dir(dir: BorrowedFd<'_>) -> io::Result<Vec<Vec<u8>>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))? {
+        if names.len() >= MAX_LISTING {
+            return Err(io::Error::from_raw_os_error(libc::E2BIG));
+        }
+        names.push(entry?.file_name().as_bytes().to_vec());
+    }
+    Ok(names)
 }

@@ -16,7 +16,7 @@ use std::{
     fs::File,
     io,
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::fs::FileExt,
     },
     sync::Arc,
@@ -96,17 +96,7 @@ struct Place {
 impl Place {
     /// The attribute directory's components below the volume's host root.
     fn directory(&self) -> Vec<Vec<u8>> {
-        let mut path = vec![ATTRIBUTES.to_vec()];
-        if self.components.is_empty() {
-            // The C++ `lexically_relative` of the root itself is ".".
-            path.push(vec![FILE, b'.']);
-        }
-        for component in &self.components {
-            let mut name = vec![FILE];
-            name.extend_from_slice(component);
-            path.push(name);
-        }
-        path
+        attribute_directory(&self.components)
     }
 
     /// The attribute directory, opened (and created when `create`).
@@ -164,6 +154,51 @@ fn not_found_or(e: &io::Error) -> Status {
     } else {
         status_of(e)
     }
+}
+
+/// The components, below a packagefs volume's host root, of the attribute
+/// directory of the node at `components` below that root.
+fn attribute_directory(components: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut path = vec![ATTRIBUTES.to_vec()];
+    if components.is_empty() {
+        // The C++ `lexically_relative` of the root itself is ".".
+        path.push(vec![FILE, b'.']);
+    }
+    for component in components {
+        let mut name = vec![FILE];
+        name.extend_from_slice(component);
+        path.push(name);
+    }
+    path
+}
+
+/// Writes extracted attributes (name, type, data) of the node at `path`
+/// below the packagefs volume whose host root is `root`, replacing any of
+/// the same names (the C++ `PackagefsEntryWriter`, which calls `WriteAttr`
+/// at position 0).
+///
+/// # Errors
+///
+/// The attribute directory or a file cannot be made or written.
+pub(crate) fn write_extracted(
+    root: BorrowedFd<'_>,
+    path: &[Vec<u8>],
+    attributes: &[(Vec<u8>, u32, Vec<u8>)],
+) -> io::Result<()> {
+    let directory = attribute_directory(path);
+    let components: Vec<&[u8]> = directory.iter().map(Vec::as_slice).collect();
+    let dir = make_dirs(root, &components)?;
+    for (name, kind, data) in attributes {
+        let (data_name, type_name) = Place::names(name);
+        match sys::unlink_at(dir.as_fd(), &data_name, Unlink::File) {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+            Err(e) => return Err(e),
+        }
+        sys::create_file(dir.as_fd(), &data_name, 0o644)?.write_all_at(data, 0)?;
+        write_type(&dir, &type_name, *kind)?;
+    }
+    Ok(())
 }
 
 /// Reads an attribute's type file.

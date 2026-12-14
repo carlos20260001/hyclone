@@ -22,6 +22,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hpkgvfs"
+version = "0.1.0"
+dependencies = [
+ "hpkg",
+ "thiserror",
+]
+
+[[package]]
 name = "hyclone-auth"
 version = "0.1.0"
 dependencies = [
@@ -87,6 +95,8 @@ name = "hyclone-vfs"
 version = "0.1.0"
 dependencies = [
  "haiku-abi",
+ "hpkg",
+ "hpkgvfs",
  "hyclone-convert",
  "hyclone-kernel",
  "libc",

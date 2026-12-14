@@ -1,6 +1,9 @@
 # C1: package timestamps
 
-- **Status:** not started.
+- **Status:** done in the Rust server (R2e, ARCHITECTURE.md §22b.4):
+  extracted files carry the package's times, checked against the package
+  in `hyclone-vfs/tests/extraction.rs`. The C++ server is unchanged (its
+  writer also passes the whole time as `tv_nsec`, so no time is set).
 - **Needs:** nothing.
 
 ## Goal

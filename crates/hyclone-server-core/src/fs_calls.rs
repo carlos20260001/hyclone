@@ -46,16 +46,19 @@
 use std::{collections::HashMap, mem::offset_of};
 
 use haiku_abi::{
-    B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY, HAIKU_AT_FDCWD,
-    HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
+    B_BUFFER_OVERFLOW, B_CURRENT_TEAM, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY,
+    HAIKU_AT_FDCWD, HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
 };
 use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
 use hyclone_kernel::{Status, TeamId};
 use hyclone_proto::ServercallId;
-use hyclone_vfs::{FsInfo, MAX_ATTR_SIZE, MAX_PATH, Stat, StatChange, Vfs, VfsPath, ref_key};
+use hyclone_vfs::{
+    Activation, FsInfo, MAX_ATTR_SIZE, MAX_PATH, MountType, Stat, StatChange, Vfs, VfsPath, ref_key,
+};
 
 use crate::{
     ipc::{caller, int, size, uint, write},
+    kmessage::KMessage,
     server::Server,
 };
 
@@ -468,6 +471,14 @@ pub(crate) fn dispatch(
             (a5, size(a6)),
         ),
         ServercallId::RemoveAttr => done(remove_attr(server, pid, int(a1), (a2, size(a3)))),
+        ServercallId::Ioctl => done(ioctl(server, pid, int(a1), uint(a2), (a3, size(a4)))),
+        ServercallId::GetExtendedTeamInfo => done(get_extended_team_info(
+            server,
+            pid,
+            (int(a1), uint(a2)),
+            (a3, size(a4)),
+            a5,
+        )),
         ServercallId::RegisterEntryRef => {
             done(register_entry_ref(server, pid, (ull(a1), ull(a2)), int(a3)))
         }
@@ -1052,8 +1063,61 @@ mod tests {
     use hyclone_kernel::{GuestIds, TeamId, ThreadId};
     use hyclone_vfs::VfsPath;
 
-    use super::forked_locked;
+    use hyclone_vfs::Activation;
+
+    use super::{activation_changes, forked_locked, team_name};
+
+    #[test]
+    fn team_names_are_taken_as_the_cxx_server_takes_them() {
+        assert_eq!(team_name(b"/boot/system/bin/bash -l\0"), b"bash");
+        assert_eq!(team_name(b"app\0/x"), b"app");
+        assert_eq!(team_name(b"a\\ b/c d"), b"c");
+        assert_eq!(team_name(b""), b"");
+    }
     use crate::server::Server;
+
+    /// A request at guest address `base` with items (type, name offset).
+    fn request(items: &[(u32, u64)], tail: &[u8]) -> Vec<u8> {
+        let mut buffer = vec![0u8; 8 + 40 * items.len()];
+        buffer[..4].copy_from_slice(&u32::try_from(items.len()).unwrap().to_ne_bytes());
+        for (index, (kind, name)) in items.iter().enumerate() {
+            let item = 8 + 40 * index;
+            buffer[item..item + 4].copy_from_slice(&kind.to_ne_bytes());
+            buffer[item + 32..item + 40]
+                .copy_from_slice(&0x1000u64.wrapping_add(*name).to_ne_bytes());
+        }
+        buffer.extend_from_slice(tail);
+        buffer
+    }
+
+    #[test]
+    fn activation_requests_are_checked_before_use() {
+        let names = b"a.hpkg\0b.hpkg\0";
+        // Three items: the names start at 8 + 3 * 40.
+        let ok = request(&[(0, 128), (2, 135), (9, 128)], names);
+        assert_eq!(
+            activation_changes(&ok, 0x1000).unwrap(),
+            vec![
+                (Activation::Activate, b"a.hpkg".to_vec()),
+                (Activation::Reactivate, b"b.hpkg".to_vec()),
+            ]
+        );
+        // Too short for its count, or for the count itself.
+        let mut short = request(&[(0, 0)], b"");
+        short[..4].copy_from_slice(&u32::MAX.to_ne_bytes());
+        assert!(activation_changes(&short, 0x1000).is_err());
+        assert!(activation_changes(&[0, 0], 0x1000).is_err());
+        // A name before the request, past it, or without its NUL.
+        for bad in [
+            request(&[(0, u64::MAX - 0x1000 + 1)], names),
+            request(&[(0, 4096)], names),
+            request(&[(0, 48)], b"abc"),
+        ] {
+            assert!(activation_changes(&bad, 0x1000).is_err());
+        }
+        // An address below the request wraps to nothing valid.
+        assert!(activation_changes(&ok, 0x2000).is_err());
+    }
 
     #[test]
     fn a_forked_child_gets_a_copy_and_a_removed_team_loses_its_own() {
@@ -1088,4 +1152,363 @@ mod tests {
         // A removed team cannot get a context back.
         assert!(server.with_io(40, |_| ()).is_err());
     }
+}
+
+/// `B_TEAM_INFO_BASIC`.
+const TEAM_INFO_BASIC: u32 = 0x01;
+
+/// A team's name from its arguments, as the C++ `Process::GetName`: the
+/// first argument (up to an unescaped space), from after its last
+/// unescaped `/`.
+fn team_name(args: &[u8]) -> Vec<u8> {
+    let mut name = Vec::new();
+    let mut escaped = false;
+    for &byte in args {
+        if byte == 0 {
+            break;
+        }
+        if escaped {
+            escaped = false;
+        } else {
+            if byte == b'\\' {
+                escaped = true;
+            }
+            if byte == b' ' {
+                break;
+            }
+            if byte == b'/' {
+                name.clear();
+            }
+        }
+        name.push(byte);
+    }
+    if name.first() == Some(&b'/') {
+        let last = name.iter().rposition(|&b| b == b'/').unwrap_or(0);
+        name = name.get(last + 1..).unwrap_or_default().to_vec();
+    }
+    name
+}
+
+/// The process group and session of host process `pid`, from
+/// `/proc/<pid>/stat` (`server_fill_extended_team_info`), or 0s.
+fn group_and_session(pid: i32) -> (i32, i32) {
+    use std::io::Read;
+    let mut text = Vec::new();
+    let read = std::fs::File::open(format!("/proc/{pid}/stat"))
+        .and_then(|f| f.take(4096).read_to_end(&mut text));
+    if read.is_err() {
+        return (0, 0);
+    }
+    // After the name, in parentheses: state, ppid, pgrp, session.
+    let rest = text
+        .iter()
+        .rposition(|&b| b == b')')
+        .and_then(|end| text.get(end + 1..))
+        .unwrap_or_default();
+    let fields: Vec<i32> = rest
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|f| !f.is_empty())
+        .skip(2)
+        .take(2)
+        .map(|f| {
+            std::str::from_utf8(f)
+                .ok()
+                .and_then(|f| f.parse().ok())
+                .unwrap_or(0)
+        })
+        .collect();
+    match fields.as_slice() {
+        [group, session] => (*group, *session),
+        _ => (0, 0),
+    }
+}
+
+/// `get_extended_team_info`: a flat message with the team's id, name,
+/// process group, session, ids and working directory (`B_TEAM_INFO_BASIC`;
+/// no other flag adds anything, as in the C++ server). The size needed is
+/// written first; a buffer too small is `B_BUFFER_OVERFLOW`. The working
+/// directory is remembered as an entry ref.
+fn get_extended_team_info(
+    server: &Server,
+    pid: i32,
+    (team, flags): (i32, u32),
+    (address, capacity): (i64, usize),
+    size_needed: i64,
+) -> Result<(), Status> {
+    let target = if team == B_CURRENT_TEAM { pid } else { team };
+    let mut message = KMessage::new(0);
+    if flags & TEAM_INFO_BASIC != 0 {
+        let (ids, args) = {
+            let teams = server.teams();
+            let found = teams.team(TeamId(target)).ok_or(Status::BAD_TEAM_ID)?;
+            (found.ids, found.info.args)
+        };
+        let cwd = server.with_io(target, |io| io.cwd.clone())?;
+        let (group, session) = group_and_session(target);
+        let guest = |id: u32| i32::from_ne_bytes(id.to_ne_bytes());
+        message.add_i32(b"id", target);
+        message.add_string(b"name", &team_name(&args));
+        message.add_i32(b"process group", group);
+        message.add_i32(b"session", session);
+        message.add_i32(b"uid", guest(ids.uid));
+        message.add_i32(b"gid", guest(ids.gid));
+        message.add_i32(b"euid", guest(ids.euid));
+        message.add_i32(b"egid", guest(ids.egid));
+        let cwd = cwd.ok_or(ENTRY_NOT_FOUND)?;
+        let root = root_of(server, target)?;
+        let vfs = server.vfs()?;
+        let stat = vfs.read_stat(&root, cwd.clone(), true)?;
+        vfs.register_ref(ref_key(stat.dev, stat.ino), cwd);
+        message.add_i32(b"cwd device", stat.dev);
+        message.add_i64(b"cwd directory", stat.ino);
+    } else {
+        server
+            .teams()
+            .team(TeamId(target))
+            .ok_or(Status::BAD_TEAM_ID)?;
+    }
+    let process = caller(server, pid)?;
+    let bytes = message.bytes();
+    let needed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    write(&process, size_needed, &needed)?;
+    if bytes.len() > capacity {
+        return Err(BUFFER_OVERFLOW);
+    }
+    process
+        .write_bytes(size(address), bytes)
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// The largest `ioctl` buffer read (`B_NO_MEMORY` beyond; the C++ server
+/// allocates whatever size the guest names).
+pub const MAX_IOCTL_BUFFER: usize = 1 << 20;
+
+/// packagefs's operations (`fs/packagefs.h`): after `B_DEVICE_OP_CODES_END`
+/// (9999).
+mod package_ops {
+    /// `PACKAGE_FS_OPERATION_GET_VOLUME_INFO`.
+    pub(super) const GET_VOLUME_INFO: u32 = 10_000;
+    /// `PACKAGE_FS_OPERATION_GET_PACKAGE_INFOS`.
+    pub(super) const GET_PACKAGE_INFOS: u32 = 10_001;
+    /// `PACKAGE_FS_OPERATION_CHANGE_ACTIVATION`.
+    pub(super) const CHANGE_ACTIVATION: u32 = 10_002;
+
+    /// `PackageFSVolumeInfo` (one directory), x86-64 offsets:
+    /// `mountType`, `rootDeviceID`, `rootDirectoryID`,
+    /// `packagesDirectoryCount`, then `packagesDirectoryInfos[0]`'s
+    /// `deviceID` and `nodeID`.
+    pub(super) mod volume_info {
+        pub(in super::super) const MOUNT_TYPE: usize = 0;
+        pub(in super::super) const ROOT_DEVICE: usize = 4;
+        pub(in super::super) const ROOT_DIRECTORY: usize = 8;
+        pub(in super::super) const COUNT: usize = 16;
+        pub(in super::super) const DEVICE: usize = 24;
+        pub(in super::super) const NODE: usize = 32;
+        pub(in super::super) const SIZE: usize = 40;
+    }
+
+    /// `PackageFSGetPackageInfosRequest`: `bufferSize`, `packageCount`,
+    /// then `PackageFSPackageInfo`s of 32 bytes: `packageDeviceID`,
+    /// `directoryDeviceID`, `packageNodeID`, `directoryNodeID`, `name`.
+    pub(super) mod package_infos {
+        pub(in super::super) const BUFFER_SIZE: usize = 0;
+        pub(in super::super) const COUNT: usize = 4;
+        pub(in super::super) const INFOS: usize = 8;
+        pub(in super::super) const INFO_SIZE: usize = 32;
+        pub(in super::super) const PACKAGE_DEVICE: usize = 0;
+        pub(in super::super) const DIRECTORY_DEVICE: usize = 4;
+        pub(in super::super) const PACKAGE_NODE: usize = 8;
+        pub(in super::super) const DIRECTORY_NODE: usize = 16;
+        pub(in super::super) const NAME: usize = 24;
+        /// The request with one info, the least the C++ server accepts.
+        pub(in super::super) const SIZE: usize = 40;
+    }
+
+    /// `PackageFSActivationChangeRequest`: `itemCount`, then items of 40
+    /// bytes whose `type` is at 0 and `name` (a pointer into the request)
+    /// at 32.
+    pub(super) mod activation {
+        pub(in super::super) const ITEMS: usize = 8;
+        pub(in super::super) const ITEM_SIZE: usize = 40;
+        pub(in super::super) const TYPE: usize = 0;
+        pub(in super::super) const NAME: usize = 32;
+    }
+}
+
+/// Writes `bytes` at `offset` of `buffer`, if they fit.
+fn put(buffer: &mut [u8], offset: usize, bytes: &[u8]) {
+    if let Some(slot) = offset
+        .checked_add(bytes.len())
+        .and_then(|end| buffer.get_mut(offset..end))
+    {
+        slot.copy_from_slice(bytes);
+    }
+}
+
+/// The `N` bytes at `offset` of `buffer`, if there.
+fn take<const N: usize>(buffer: &[u8], offset: usize) -> Option<[u8; N]> {
+    let end = offset.checked_add(N)?;
+    buffer.get(offset..end)?.try_into().ok()
+}
+
+/// `ioctl`: packagefs's three operations on the volume holding `fd`'s path;
+/// anything else is `B_BAD_VALUE`, as on every other volume. The guest's
+/// buffer is read whole, changed, and written back whole on success, as
+/// the C++ server does.
+fn ioctl(
+    server: &Server,
+    pid: i32,
+    fd: i32,
+    op: u32,
+    (address, length): (i64, usize),
+) -> Result<(), Status> {
+    if length > MAX_IOCTL_BUFFER {
+        return Err(Status::from_code(B_NO_MEMORY));
+    }
+    let process = caller(server, pid)?;
+    let mut buffer = vec![0u8; length];
+    process
+        .read_bytes(size(address), &mut buffer)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let path = fd_path(server, pid, fd)?;
+    let root = root_of(server, pid)?;
+    let vfs = server.vfs()?;
+    match op {
+        package_ops::GET_VOLUME_INFO => {
+            use package_ops::volume_info as v;
+            if length < v::SIZE {
+                return Err(Status::BAD_VALUE);
+            }
+            let info = vfs.package_volume_info(&root, path)?;
+            // The enum's discriminant is the C value.
+            let kind: u32 = match info.kind {
+                MountType::System => 0,
+                MountType::Home => 1,
+                MountType::Custom => 2,
+            };
+            put(&mut buffer, v::MOUNT_TYPE, &kind.to_ne_bytes());
+            put(&mut buffer, v::ROOT_DEVICE, &info.scope.0.to_ne_bytes());
+            put(&mut buffer, v::ROOT_DIRECTORY, &info.scope.1.to_ne_bytes());
+            put(&mut buffer, v::COUNT, &1u32.to_ne_bytes());
+            put(&mut buffer, v::DEVICE, &info.packages.0.to_ne_bytes());
+            put(&mut buffer, v::NODE, &info.packages.1.to_ne_bytes());
+        }
+        package_ops::GET_PACKAGE_INFOS => {
+            use package_ops::package_infos as p;
+            if length < p::SIZE {
+                return Err(Status::BAD_VALUE);
+            }
+            let (directory, packages) = vfs.package_infos(&root, path)?;
+            let overflow = || Status::from_code(B_NO_MEMORY);
+            let infos_end = packages
+                .len()
+                .checked_mul(p::INFO_SIZE)
+                .and_then(|n| n.checked_add(p::INFOS))
+                .ok_or_else(overflow)?;
+            let mut name_at = infos_end;
+            for (index, package) in packages.iter().enumerate() {
+                let info = index
+                    .checked_mul(p::INFO_SIZE)
+                    .and_then(|n| n.checked_add(p::INFOS))
+                    .ok_or_else(overflow)?;
+                if info
+                    .checked_add(p::INFO_SIZE)
+                    .is_some_and(|end| end <= length)
+                {
+                    put(
+                        &mut buffer,
+                        info + p::DIRECTORY_DEVICE,
+                        &directory.0.to_ne_bytes(),
+                    );
+                    put(
+                        &mut buffer,
+                        info + p::DIRECTORY_NODE,
+                        &directory.1.to_ne_bytes(),
+                    );
+                    put(
+                        &mut buffer,
+                        info + p::PACKAGE_DEVICE,
+                        &package.node.0.to_ne_bytes(),
+                    );
+                    put(
+                        &mut buffer,
+                        info + p::PACKAGE_NODE,
+                        &package.node.1.to_ne_bytes(),
+                    );
+                }
+                let name_end = name_at
+                    .checked_add(package.name.len() + 1)
+                    .ok_or_else(overflow)?;
+                if name_end <= length {
+                    put(&mut buffer, name_at, &package.name);
+                    put(&mut buffer, name_at + package.name.len(), &[0]);
+                    let pointer = address
+                        .cast_unsigned()
+                        .wrapping_add(u64::try_from(name_at).unwrap_or(u64::MAX));
+                    put(&mut buffer, info + p::NAME, &pointer.to_ne_bytes());
+                }
+                name_at = name_end;
+            }
+            let needed = u32::try_from(name_at).unwrap_or(u32::MAX);
+            let count = u32::try_from(packages.len()).unwrap_or(u32::MAX);
+            put(&mut buffer, p::BUFFER_SIZE, &needed.to_ne_bytes());
+            put(&mut buffer, p::COUNT, &count.to_ne_bytes());
+        }
+        package_ops::CHANGE_ACTIVATION => {
+            let changes = activation_changes(&buffer, address)?;
+            vfs.change_package_activation(&root, path, &changes)?;
+        }
+        _ => return Err(Status::BAD_VALUE),
+    }
+    process
+        .write_bytes(size(address), &buffer)
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// The items of a `PackageFSActivationChangeRequest` the guest placed at
+/// `address`: each name must point into the request and end there (the
+/// C++ checks; it also reads `itemCount` from a request too short to hold
+/// it). An unknown change type is skipped, as the C++ server logs it.
+fn activation_changes(buffer: &[u8], address: i64) -> Result<Vec<(Activation, Vec<u8>)>, Status> {
+    use package_ops::activation as a;
+    let count = take::<4>(buffer, 0)
+        .map(u32::from_ne_bytes)
+        .ok_or(Status::BAD_VALUE)?;
+    let count = usize::try_from(count).map_err(|_| Status::BAD_VALUE)?;
+    let end = count
+        .checked_mul(a::ITEM_SIZE)
+        .and_then(|n| n.checked_add(a::ITEMS))
+        .ok_or(Status::BAD_VALUE)?;
+    if end > buffer.len() {
+        return Err(Status::BAD_VALUE);
+    }
+    let mut changes = Vec::with_capacity(count);
+    for index in 0..count {
+        let item = a::ITEMS + index * a::ITEM_SIZE;
+        let kind = take::<4>(buffer, item + a::TYPE)
+            .map(u32::from_ne_bytes)
+            .ok_or(Status::BAD_VALUE)?;
+        let pointer = take::<8>(buffer, item + a::NAME)
+            .map(u64::from_ne_bytes)
+            .ok_or(Status::BAD_VALUE)?;
+        let offset = pointer
+            .checked_sub(address.cast_unsigned())
+            .and_then(|o| usize::try_from(o).ok())
+            .filter(|&o| o < buffer.len())
+            .ok_or(Status::BAD_VALUE)?;
+        let rest = buffer.get(offset..).unwrap_or_default();
+        let name_length = rest.iter().position(|&b| b == 0).ok_or(Status::BAD_VALUE)?;
+        let name = rest.get(..name_length).unwrap_or_default().to_vec();
+        let change = match kind {
+            0 => Activation::Activate,
+            1 => Activation::Deactivate,
+            2 => Activation::Reactivate,
+            _ => {
+                eprintln!("Unknown activation change type: {kind}");
+                continue;
+            }
+        };
+        changes.push((change, name));
+    }
+    Ok(changes)
 }

@@ -9,6 +9,9 @@
 //! `launch_daemon` are not ported yet.
 //!
 //! The prefix is `$HPREFIX`, or `$HOME/.hprefix`, as for the C++ server.
+//! Its packagefs volumes are extracted before the server answers calls
+//! (the socket already listens: a client's calls wait for the set-up), and
+//! `ramfs` volumes live in the runtime directory's `ramfs/`.
 //! Without one (`$HPREFIX` unset and no `~/.hprefix`), the server runs
 //! without the file-system calls, which answer `ENOSYS`; the C++ server
 //! refuses to start.
@@ -27,6 +30,14 @@ fn prefix() -> Option<PathBuf> {
     }
     let home = PathBuf::from(std::env::var_os("HOME")?);
     std::fs::canonicalize(home.join(".hprefix")).ok()
+}
+
+/// The `libroot.so` copied into extracted packages: `lib/libroot.so` of
+/// the installation this binary is in (`<prefix>/bin/hyclone_server`), as
+/// the C++ `server_replace_libroot` finds it.
+fn libroot() -> Option<PathBuf> {
+    let exe = std::fs::canonicalize("/proc/self/exe").ok()?;
+    Some(exe.parent()?.parent()?.join("lib/libroot.so"))
 }
 
 fn main() -> ExitCode {
@@ -66,16 +77,22 @@ fn main() -> ExitCode {
     );
     let mut server = Server::new(workers).with_shared_memory(shm, &runtime.path().join(SHM));
     match prefix() {
-        Some(prefix) => match Vfs::standard(&prefix, UserMap::of_this_process()) {
-            Ok(vfs) => {
-                eprintln!("Prefix: {}", prefix.display());
-                server = server.with_vfs(vfs);
+        Some(prefix) => {
+            let mut vfs = Vfs::new(UserMap::of_this_process());
+            match runtime.prepare_ramfs() {
+                Ok((fd, path)) => vfs = vfs.with_ramfs(fd, &path),
+                Err(e) => eprintln!("hyclone_server: no ramfs volumes: {e}"),
             }
-            Err(e) => {
+            if let Some(libroot) = libroot() {
+                vfs = vfs.with_libroot(&libroot);
+            }
+            if let Err(e) = vfs.mount_standard(&prefix) {
                 eprintln!("hyclone_server: cannot set up {}: {e}", prefix.display());
                 return ExitCode::FAILURE;
             }
-        },
+            eprintln!("Prefix: {}", prefix.display());
+            server = server.with_vfs(vfs);
+        }
         None => eprintln!("hyclone_server: no prefix (HPREFIX): file-system calls disabled"),
     }
     let server = Arc::new(server);
