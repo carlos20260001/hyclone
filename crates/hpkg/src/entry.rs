@@ -26,6 +26,9 @@ pub struct Entry {
     pub user: Option<Vec<u8>>,
     /// `file:group`, if given.
     pub group: Option<Vec<u8>>,
+    /// `file:atime` and `file:atime:nanos`, in seconds and nanoseconds
+    /// (0 when missing, as the C++ reader).
+    pub accessed: (u64, u64),
     /// `file:mtime` and `file:mtime:nanos`, in seconds and nanoseconds.
     pub modified: (u64, u64),
     /// A file's contents (`data`); `None` means empty.
@@ -170,6 +173,10 @@ impl Entry {
         // Cannot fail after `check`; the defaults are never used.
         let kind = kind_of(&attribute).unwrap_or(EntryKind::File);
         let permissions = permissions_of(&attribute).unwrap_or(None);
+        let accessed = (
+            int_child(&attribute, AttributeId::FileAtime).unwrap_or(0),
+            int_child(&attribute, AttributeId::FileAtimeNanos).unwrap_or(0),
+        );
         let modified = (
             int_child(&attribute, AttributeId::FileMtime).unwrap_or(0),
             int_child(&attribute, AttributeId::FileMtimeNanos).unwrap_or(0),
@@ -212,6 +219,7 @@ impl Entry {
             permissions,
             user: user.flatten(),
             group: group.flatten(),
+            accessed,
             modified,
             data: data.flatten().filter(|_| kind == EntryKind::File),
             target: target.flatten().filter(|_| kind == EntryKind::Symlink),

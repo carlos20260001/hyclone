@@ -1,0 +1,18 @@
+[package]
+name = "hpkgvfs"
+description = "The merged file tree of a set of .hpkg packages: precedence, writable files, removal, and writing it out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+hpkg.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
