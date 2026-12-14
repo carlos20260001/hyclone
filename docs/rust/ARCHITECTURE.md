@@ -1443,25 +1443,159 @@ Tests: one socket test (write, read at an offset, stat, the stored file
 and its host path, a listing showing names, removal, the size bound, and
 no attributes off packagefs) and a unit test for the encoding.
 
-### 22.5 What remains of R2e
+### 22.5 What remained after the first half
 
-- **`hpkgvfs` and package extraction.** The merged tree of the active
-  packages (`Entry::Merge`, precedence, writable files, shine-through
-  directories, removal of a package's files), written to the packagefs
-  host roots with `*at()` calls and `O_NOFOLLOW`, with C1's correct
-  times; the packages' attributes through the emulation above; replacing
-  `lib/libroot.so`. Today the Rust server serves whatever an earlier C++
-  run extracted into the prefix, and extracts nothing.
-- **`ioctl`** (still `ENOSYS`): packagefs's
-  `PACKAGE_FS_OPERATION_GET_VOLUME_INFO`, `GET_PACKAGE_INFOS` and
-  `CHANGE_ACTIVATION` (the last needs the extraction); `B_BAD_VALUE` for
-  the rest.
-- **packagefs `mount`** (`B_DEVICE_NOT_FOUND` today) and its clean-up on
-  `unmount`.
-- **ramfs at run time:** the binary does not give the VFS a ramfs
-  directory yet, so `launch_daemon`'s `/var/shared_memory` mount fails.
-- **Node monitoring** (`AddMonitor`/`RemoveMonitor`, inotify) belongs to
-  R2f; the mount notifications are marked where they go.
-- **`get_extended_team_info`** (R2c left it for the working directory).
-- The differential harness against the C++ server, the fuzz target for
-  these calls, and the extracted-tree comparison of the spec.
+Everything listed here then is done in §22b — `hpkgvfs` and extraction,
+the package `ioctl`s, packagefs `mount` and its clean-up, `ramfs` at run
+time, `get_extended_team_info`, the differential harness and the
+extracted-tree comparison — except node monitoring (R2f) and the fuzz
+target for these calls (§22b.7).
+
+## 22b. Phase R2e, second half: packages
+
+### 22b.1 `hpkgvfs`: the merged tree
+
+A new crate, `crates/hpkgvfs` (no I/O, no `unsafe`), ports
+`hpkgvfs_analyze/src/lib` (`Entry`, `Package`). A `Tree` starts with the
+volume's own directories (`non-packaged`, `settings`, `cache`,
+`packages`, `var`: shine-through; `.hpkgvfsPackages`). `PackageInfo::tree`
+turns a package into its own tree — its table of contents (`hpkg::Entry`,
+names already checked), the copy of the package file in
+`.hpkgvfsPackages`, `package-links/<name>-<version>/` with `.self` and one
+link per requirement, write permission for its global writable files —
+and `Tree::merge` adds it: directories merge, files with one name are
+candidates ordered by precedence (newer modification time; for two
+directories, more attributes), the first on disk. `remove_package` takes
+a package's nodes out and remembers the changed names and removed
+directories. `Tree::write` decides, node by node as the C++
+`WriteToDisk`, what to write through a `Disk` trait, and reads contents
+through a `Source` trait.
+
+The C++ entries are `shared_ptr`s with weak parent pointers, and "this
+node is no longer on disk" climbs the parents (`UnsetUpdateFlag`). Here a
+node owns its children, and every operation returns whether it took a
+node off disk; the caller then takes itself off disk. A file holds where
+its data is in its package (heap offsets), never the data.
+
+### 22b.2 Extraction
+
+`hyclone-vfs/src/packages.rs` implements `Disk` with `*at()` calls on
+`O_PATH` descriptors below the volume root (`openat2` with no symlink
+followed, `O_EXCL` creation, `AT_SYMLINK_NOFOLLOW` times) and `Source`
+over `hpkg` (data copied in 1 MiB pieces; another package's data read
+from its installed copy). A volume's extraction, as the C++
+`PackagefsDevice` constructor: read the installed copies (files only),
+remove what is no longer in `packages/`, extract again what is newer
+there, extract what is new — in name order —, then copy the server's
+`libroot.so` over the extracted one and remove the attribute directories
+of nodes that are gone. Attributes go into the emulation of §22.4. The
+standard volumes are extracted at start-up, after every volume is
+mounted (so links in `packages/` resolve in the whole tree). A volume has
+a `busy` flag instead of a lock held across the extraction.
+
+### 22b.3 The package `ioctl`s, `mount`, `ramfs`, team information
+
+- `ioctl` (buffer at most 1 MiB, read whole, written back whole on
+  success): `GET_VOLUME_INFO` (mount type, the root scope's and
+  `packages`' nodes), `GET_PACKAGE_INFOS` (each installed package's node
+  in `packages/`, or its installed copy's; names after the infos, with
+  their guest addresses), `CHANGE_ACTIVATION` (activate, deactivate,
+  reactivate); anything else, or another volume, `B_BAD_VALUE`. Layouts
+  written out with their x86-64 offsets (`fs/packagefs.h` is a server
+  header, not in `haiku-abi`).
+- `mount` of `packagefs` (`type system|home|custom`): the mount point's
+  host directory becomes a volume, gets its state directories and
+  extracts its `packages/`; unmounting it removes what it extracted and
+  its state directories (`Cleanup`).
+- The binary gives the VFS the runtime directory's `ramfs/` (checked and
+  emptied like `shm/`), so `launch_daemon`'s `/var/shared_memory` mount
+  works, and `<install>/lib/libroot.so`.
+- `get_extended_team_info`: a flat message (`kmessage.rs`, the C++
+  `KMessage` layout) with the id, name (from the registered arguments, as
+  `Process::GetName`), process group and session (`/proc`), ids, and the
+  working directory's node, remembered as an entry ref.
+
+### 22b.4 Differences from the C++ server, all deliberate
+
+- **Times** (C1): files have the package's times. The C++ code multiplied
+  seconds by 1000, and its writer passed the whole time in nanoseconds as
+  `tv_nsec`, so `utimensat` failed and every file had its extraction time.
+- **Attributes are extracted.** The C++ server writes none (observed:
+  none after extracting a package whose entries have 30, none for the 30
+  system packages; the attributes in a C++ prefix are those guests wrote).
+  Rust writes 61 260 attribute files for the system packages.
+- **Precedence on disk**: a newer package's file replaces an older one on
+  disk; the C++ `AddChild` recorded no change, so the first extracted
+  stayed. Packages are processed in name order (the C++ order is the
+  directory's).
+- **Never written empty**: a file that must be written again is read from
+  its package's installed copy; the C++ code had dropped its data and
+  wrote an empty file, and rewrote installed packages' writable files at
+  every start.
+- **No set-id files**: set-user-id and set-group-id are cleared on files
+  (the C++ writer lost them through its `lchown`, so the trees agree).
+  Owners are not set (the C++ writer looked the package's user names up
+  in the host's database).
+- **No crash on bad input**: duplicate names in a package, writable-file
+  paths that are not there, a package that cannot be read, a non-directory
+  where a directory goes — skipped or replaced, and logged; each is an
+  uncaught exception in the C++ code. A packagefs mounted on a directory
+  not named `system` (or a home volume with packages) works; the C++
+  `Merge` throws for a root of another name and the server ends.
+- **Links are not followed**: a link where a package directory goes is
+  replaced (the C++ `create_directories` followed it); a dangling link
+  keeps its attributes in the clean-up.
+- **`ioctl`**: bounded buffer; a short `CHANGE_ACTIVATION` request is
+  `B_BAD_VALUE` (the C++ server read past it); the item names in the
+  request are not rewritten to server addresses before the buffer goes
+  back; packages listed in name order; a volume busy with another change
+  is `B_BUSY` (the C++ server waited).
+- **Standard volumes are not wiped on unmount** (the C++ `Unmount` calls
+  `Cleanup` for any packagefs, removing the extracted system).
+- **`get_extended_team_info`** sends zeroed padding (the C++ one sends
+  uninitialised heap bytes).
+
+### 22b.5 Tests and results
+
+- `hpkgvfs/tests/tree.rs` (8): an in-memory disk; precedence in both
+  orders and removal of the newer package, removal of files and emptied
+  directories, writable files in shine-through directories surviving
+  removal, a restart that rewrites nothing, duplicates, times, versions.
+- `hyclone-vfs/tests/extraction.rs` (7): the tipster fixture extracted
+  and checked against the package (names, types, modes, sizes, contents,
+  link targets, modification times, attributes and their types); restart,
+  update by a newer package file, removal (files, copy, links,
+  attributes); links in the prefix that must not be followed; the ioctls'
+  VFS side; activation changes; a packagefs mounted and unmounted; and,
+  with `HYCLONE_CXX_SERVER`, the same tree as the C++ server's.
+- The whole system (the 30 packages of a fresh prefix, 11 305 entries)
+  extracted by both servers (`hyclone-deps/r2e-extract-compare.sh`):
+  identical contents; the listings differ only in `libroot.so`, the
+  attribute directory, and set-up files outside extraction
+  (`etc/passwd` and `etc/group` from the C++ user map, §16;
+  `etc/shadow`'s mode and the home volume's state directories, §22.2) —
+  and, before the set-id fix, `bin/passwd` and `bin/su`. Rust 6 s, C++
+  306 s; no time in the future.
+- `hyclone-server/tests/differential_fs.rs` (3 sequences, the harness of
+  §18–§20): volumes, stats, translation and the ioctls (29 of 29 steps
+  the same); a `ramfs` and a `packagefs` mounted, read, changed and
+  unmounted (22 of 22); `get_extended_team_info` (7 of 8: its raw bytes,
+  for the padding).
+- Unit tests: the activation request parser with hostile counts and
+  pointers, the message layout, team names.
+
+### 22b.6 Locks
+
+Written in `packages.rs` before the code: no lock is held while
+extracting; the VFS's mount table is read only to find mounts (and, for
+`unmount`, the mount to clean up, released before the clean-up); the
+volume's `busy` flag orders extractions. Per-team state: none added.
+
+### 22b.7 What remains
+
+- A fuzz target for the file-system calls, the `ioctl` parser first
+  (HARDENING.md R2e).
+- Node monitoring for mounts and extracted files (R2f).
+- The open S and D items of HARDENING.md R2e (`systemfs` grants, any team
+  unmounting, a worker held by a long extraction, a stress test, an
+  audit).

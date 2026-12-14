@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 29.**
+Goal: at least 100 passes. **Passes done: 30.**
 
 ## Open findings
 
@@ -663,6 +663,47 @@ across lock scopes.**
   documented lock order (teams → areas, areas never with objects), `Plain`
   layouts asserted field by field, the other new `unsafe` blocks' SAFETY
   comments, `unwrap` in tests only.
+
+### Pass 30 — 2026-12-14
+
+Scope: R2e's second half (`hpkgvfs`, `hyclone-vfs/src/packages.rs`, the
+`ioctl` and `get_extended_team_info` calls, `kmessage.rs`), read against
+the reference skill's maps (`cpp-rust-pattern-map`, `concurrency-porting`,
+`performance-traps`, `ffi-and-unsafe-boundaries`) and this tracker's
+categories while porting. New category: **shared-pointer trees with
+upward state** (`shared_ptr` children, `weak_ptr` parents, flags that
+climb the parents).
+
+- **fine** (new category): the C++ `Entry` tree's `UnsetUpdateFlag`
+  climbs weak parent pointers. Ported as an owned tree whose operations
+  return "taken off disk" up the recursion; no `Rc<RefCell>`, no `Weak`.
+- **fixed while porting** (C++ bug carried by the design): the C++ entry
+  dropped a file's data once written, so a candidate that became active
+  again was written empty. Nodes hold heap coordinates, not data, and are
+  read from the package's installed copy when needed (test
+  `the_newest_file_wins_whatever_the_order`, which failed on the first
+  version that released contents).
+- **fine** (allocation sized by input, from the next-categories list):
+  package data copied in 1 MiB pieces, attributes 16 MiB, `ioctl`
+  buffers 1 MiB, listings 2²⁰ names, entries 2²⁰ per package; the
+  message of `get_extended_team_info` is a few hundred bytes from a
+  64-byte name.
+- **fine** (lock held across I/O): extraction holds no lock; a `busy`
+  flag (an `AtomicBool` and a guard that clears it on drop) replaces the
+  C++ mutex held across the whole extraction.
+- **fine** (panics on input, lossy casts): checked arithmetic on every
+  guest offset (`ioctl`), `get` slicing, `try_from` for widths; the only
+  `debug_assert`s check constants.
+- **fine** (excessive cloning): names are cloned once per node as map
+  keys and per path component while writing; contents are never cloned.
+- **noted, not fixed** (recursion bounded by input): the tree recursion is
+  bounded by `hpkg`'s nesting limit (256), the clean-ups by 1024 levels
+  with two descriptors a level; deeper attribute trees stop at the
+  descriptor limit instead of failing loudly.
+- **found in the C++ server by the differential harness** (not Rust
+  findings, recorded in ARCHITECTURE.md §22b.4): uninitialised heap bytes
+  in `KMessage` padding sent to guests; no extracted attributes; a crash
+  mounting packagefs on a directory not named `system`.
 
 ## Tools in use
 

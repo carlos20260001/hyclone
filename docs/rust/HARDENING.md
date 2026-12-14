@@ -460,9 +460,10 @@ Status (2026-12-13, ARCHITECTURE.md §21):
 
 ## R2e: VFS, `hpkgvfs`, `packagefs`
 
-Port under way (ARCHITECTURE.md §22): resolution, the host-backed file
-systems, the file-system servercalls and the emulated attributes are
-ported; `hpkgvfs`, extraction and the package ioctls are not.
+Ported (ARCHITECTURE.md §22, §22b): resolution, the host-backed file
+systems, the file-system servercalls, the emulated attributes, `hpkgvfs`,
+package extraction, the package ioctls, packagefs `mount`, `ramfs`
+volumes and `get_extended_team_info`. Open items below.
 
 **Inventory** (every argument guest-controlled): paths, names and mount
 arguments (address and length), descriptor numbers, the stat and
@@ -470,8 +471,13 @@ attribute-info structures, a dirent and its size, attribute data, sizes
 and positions, buffer addresses and capacities. What they can make the
 server do: resolve paths (host `openat2` walks, `readlink`), stat, chmod,
 chown, truncate and set times of host files, create and write attribute
-files, mount host directories (`systemfs`) and bind VFS paths, and hold
-per-team records and entry refs.
+files, mount host directories (`systemfs`, `packagefs`) and bind VFS
+paths, and hold per-team records and entry refs. Since §22b also:
+**package files** (in `packages/`, which guests fill: every byte
+untrusted) that the server reads and writes out into the prefix, `ioctl`
+buffers (size, item counts, name pointers into the request), the
+activation changes that make the server extract or remove packages, and
+`get_extended_team_info`'s buffer and size pointer.
 
 **S items**
 
@@ -489,11 +495,41 @@ per-team records and entry refs.
 - [x] No panic on guest input: slices with `get`, checked arithmetic.
 - [x] Per-team state goes with the team (tested); a removed team cannot
       get a context back.
+- [x] Packages cannot write outside their volume (§22b): entry names
+      checked by `hpkg` to be one component; names made from package
+      data (`<name>-<version>`, requirements) checked the same and
+      skipped otherwise; every file made with `openat2` beneath the
+      volume root, `O_EXCL` and `O_NOFOLLOW`, changed through its
+      descriptor or with `AT_SYMLINK_NOFOLLOW`; link targets written as
+      data and never followed; a link found where a package directory
+      goes is replaced, not followed. Tested: a link to an outside
+      directory where a package directory goes, a link to an outside
+      file where a package file goes, a package name in `packages/`
+      linking out of the prefix (all leave the outside untouched).
+- [x] Package bounds: at most 2²⁰ entries per package, file data copied
+      in 1 MiB pieces, attributes 16 MiB, directory listings 2²⁰
+      names, removal depth 1024, `libroot.so` 256 MiB; the reader's own
+      bounds (`hpkg`, fuzzed) below. No set-user-id or set-group-id file
+      is extracted (the C++ writer lost them through `lchown`).
+- [x] `ioctl`: the buffer bounded at 1 MiB (`B_NO_MEMORY`), every offset
+      computed with checked arithmetic, each activation name pointer
+      checked to lie in the request and end there; a request too short
+      for its item count is `B_BAD_VALUE` (the C++ server read past its
+      buffer). Unit test with hostile counts and pointers.
+- [x] No server memory sent to guests: `get_extended_team_info`'s
+      message is zero-padded (the C++ `KMessage` sends uninitialised heap
+      bytes in its padding; found by the differential harness).
+- [ ] A packagefs `mount` or `CHANGE_ACTIVATION` extracts on a worker:
+      a large package set holds that worker for the extraction (6 s for
+      the 30 system packages; the C++ server took 306 s). Accepted as
+      R2a's worker-slot item; a guest can also fill the disk through
+      `packages/`, as it can through any file it writes.
 - [ ] `systemfs` mounts any host directory a guest names, as the C++
       server: the mount table is the grant. Decide whether to restrict it
       (P2's mount table).
 - [ ] Any team may mount and unmount (parity), and unmount volumes in use.
-- [ ] Fuzz target for the file-system calls.
+- [ ] Fuzz target for the file-system calls (the ioctl buffer parser
+      first).
 - [ ] Hostile-client tests for `mount` of `systemfs` over `/` and for many
       teams filling entry refs.
 
@@ -507,6 +543,10 @@ per-team records and entry refs.
       across anything that waits, and mount notifications are to be sent
       after `mount` returns.
 - [x] No file-system call blocks on another call.
+- [x] No lock across an extraction: a packagefs volume has a `busy`
+      flag for extraction, activation changes and clean-up; a second one
+      is `B_BUSY` (the C++ server held a mutex across the whole
+      extraction, and its VFS lock across `mount`'s).
 - [ ] Host I/O on a slow or hung file system (a FUSE mount under
       `/SystemRoot`) holds a worker slot, like guest memory I/O (R2a's
       accepted item).
