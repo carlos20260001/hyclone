@@ -59,6 +59,7 @@ use haiku_abi::B_ERROR;
 use hyclone_kernel::{RequestTicket, Status, TeamId, ThreadEvents, ThreadId, Timeout};
 
 use crate::{
+    guest,
     ipc::{caller, size},
     server::{Connection, Server},
 };
@@ -102,6 +103,13 @@ impl Default for Requests {
 }
 
 impl Requests {
+    /// Whether no request is acknowledged and unanswered (for the fuzz
+    /// driver's checks).
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.table().is_empty()
+    }
+
     fn table(&self) -> MutexGuard<'_, HashMap<u64, Acknowledged>> {
         self.acknowledged
             .lock()
@@ -143,7 +151,7 @@ pub(crate) fn send(server: &Server, target: i32, args: Vec<u8>) -> Result<i64, S
         .map_err(|_| Status::BAD_THREAD_ID)?;
     events.request(
         args,
-        Timeout::After(server.requests.timeout),
+        guest::limit(server, Timeout::After(server.requests.timeout)),
         &server.workers,
         || {
             process

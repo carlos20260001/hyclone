@@ -64,7 +64,7 @@ use haiku_abi::{
     B_SYSTEM_TEAM, B_TIMEOUT_REAL_TIME_BASE, B_URGENT_DISPLAY_PRIORITY,
     haiku_thread_state_B_THREAD_SUSPENDED,
 };
-use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
+use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
     IdTable, MAX_NAME, Mail, Status, Team, TeamId, TeamInfo, Teams, ThreadEvents, ThreadId, Timeout,
 };
@@ -72,6 +72,7 @@ use hyclone_proto::ServercallId;
 
 use crate::{
     dispatch::guest_id,
+    guest::{self, Process},
     image,
     ipc::{Orphans, caller, int, size, uint, write},
     server::{Connection, Server},
@@ -539,12 +540,12 @@ fn set_thread_priority(server: &Server, tid: i32, priority: i32) -> Result<(), S
     } else {
         Policy::RoundRobin(priority - B_URGENT_DISPLAY_PRIORITY)
     };
-    if let Err(error) = sys::set_scheduler(tid, policy) {
+    if let Err(error) = guest::set_scheduler(server, tid, policy) {
         let refused = error.raw_os_error() == Some(libc::EPERM);
         if !(refused && matches!(policy, Policy::RoundRobin(_))) {
             return Err(Status::NOT_ALLOWED);
         }
-        sys::set_scheduler(tid, Policy::Other).map_err(|_| Status::NOT_ALLOWED)?;
+        guest::set_scheduler(server, tid, Policy::Other).map_err(|_| Status::NOT_ALLOWED)?;
     }
     if let Some(thread) = server.teams().thread_mut(ThreadId(tid)) {
         thread.priority = priority;
@@ -582,13 +583,13 @@ fn wait_status_word(user_thread: u64) -> usize {
         .wrapping_add(offset)
 }
 
-fn read_status(process: &ProcessHandle, word: usize) -> Result<i32, Status> {
+fn read_status(process: &Process, word: usize) -> Result<i32, Status> {
     process
         .read(RemotePtr::new(word))
         .map_err(|_| Status::BAD_ADDRESS)
 }
 
-fn write_status(process: &ProcessHandle, word: usize, status: i32) -> Result<(), Status> {
+fn write_status(process: &Process, word: usize, status: i32) -> Result<(), Status> {
     process
         .write(RemotePtr::new(word), &status)
         .map_err(|_| Status::BAD_ADDRESS)
@@ -631,7 +632,7 @@ fn block_thread(
     let word = wait_status_word(user_thread);
     events
         .block(
-            block_timeout(flags, timeout),
+            guest::limit(server, block_timeout(flags, timeout)),
             &server.workers,
             || read_status(&process, word),
             |status| write_status(&process, word, status),
@@ -708,7 +709,10 @@ pub(crate) fn wait_for_exec(server: &Server, pid: i32) {
         .map(|team| Arc::clone(&team.events));
     if let Some(events) = events
         && events.is_exec()
-        && !events.wait_for_exec(Timeout::After(EXEC_WAIT), &server.workers)
+        && !events.wait_for_exec(
+            guest::limit(server, Timeout::After(EXEC_WAIT)),
+            &server.workers,
+        )
     {
         eprintln!("Team {pid}: the image before exec did not end; going on without it");
         events.set_exec(false);

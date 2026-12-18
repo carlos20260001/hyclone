@@ -49,7 +49,7 @@ use haiku_abi::{
     B_BUFFER_OVERFLOW, B_CURRENT_TEAM, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY,
     HAIKU_AT_FDCWD, HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
 };
-use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
+use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{Status, TeamId};
 use hyclone_proto::ServercallId;
 use hyclone_vfs::{
@@ -57,6 +57,7 @@ use hyclone_vfs::{
 };
 
 use crate::{
+    guest::Process,
     ipc::{caller, int, size, uint, write},
     kmessage::KMessage,
     server::Server,
@@ -321,7 +322,7 @@ mod dirent {
 
 /// Reads `length` bytes at `address`, refusing more than [`MAX_PATH`]
 /// before allocating.
-fn read_string(process: &ProcessHandle, address: i64, length: usize) -> Result<Vec<u8>, Status> {
+fn read_string(process: &Process, address: i64, length: usize) -> Result<Vec<u8>, Status> {
     if length > MAX_PATH {
         return Err(NAME_TOO_LONG);
     }
@@ -334,7 +335,7 @@ fn read_string(process: &ProcessHandle, address: i64, length: usize) -> Result<V
 
 /// Reads a `std::pair<const char*, size_t>` at `address`: the address and
 /// size of a string.
-fn read_pair(process: &ProcessHandle, address: i64) -> Result<(i64, usize), Status> {
+fn read_pair(process: &Process, address: i64) -> Result<(i64, usize), Status> {
     let [pointer, length]: [u64; 2] = process
         .read(RemotePtr::new(size(address)))
         .map_err(|_| Status::BAD_ADDRESS)?;
@@ -344,7 +345,7 @@ fn read_pair(process: &ProcessHandle, address: i64) -> Result<(i64, usize), Stat
 }
 
 /// Reads the string a pair at `address` describes.
-fn read_pair_string(process: &ProcessHandle, address: i64) -> Result<Vec<u8>, Status> {
+fn read_pair_string(process: &Process, address: i64) -> Result<Vec<u8>, Status> {
     let (pointer, length) = read_pair(process, address)?;
     read_string(process, pointer, length)
 }
@@ -352,7 +353,7 @@ fn read_pair_string(process: &ProcessHandle, address: i64) -> Result<Vec<u8>, St
 /// Writes `bytes` and a NUL at `address`, if they fit in `capacity` bytes
 /// (else `overflow`).
 fn write_c_string(
-    process: &ProcessHandle,
+    process: &Process,
     address: i64,
     capacity: usize,
     bytes: &[u8],

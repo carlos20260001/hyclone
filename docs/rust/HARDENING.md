@@ -102,7 +102,21 @@ In the order they are needed:
 5. **Servercall fuzz target** (R2a S-phase): dispatches arbitrary calls
    against a simulated guest memory (a `ProcessHandle` stand-in behind a
    trait), so the fuzzer explores arguments and sequences without a real
-   process.
+   process. **Done** (2026-12-18): `fuzz/fuzz_targets/servercalls.rs` over
+   `hyclone_server_core::fuzzing::Servercalls`. The seam is the core's
+   `guest` module: in the server, its `Peer`, `Guests` and `Process` are
+   `hyclone-auth`'s types themselves; only `cfg(test)` and `cfg(fuzzing)`
+   builds add simulated processes (memory a byte vector, `EFAULT` outside
+   it), and a server for them cuts every wait short. The server binary
+   refuses to compile with `cfg(fuzzing)` and asserts at compile time that
+   its core has no simulated guests. Three processes (one a child known
+   through `fork`), six connection slots, process death, pid reuse,
+   connections ending and threads answering requests; after each input,
+   nothing may be left (teams, connections, objects, areas, shared files,
+   I/O contexts, requests). Left out only when they would wait for ever:
+   `receive_data`, `send_data` to a full mailbox, `wait_for_resume` while
+   suspended, `wait_for_fork_unlock` before the unlock. First run, 10
+   minutes: 572 282 inputs, no crash, leak or hang (fuzz/README.md).
 6. **Thread dumps on guest-test timeouts** (R2g): when an end-to-end test
    times out, `gdb -batch -p <server> -ex "thread apply all bt"` is saved
    with the logs.
@@ -149,7 +163,8 @@ Port done 2026-12-12 (ARCHITECTURE.md §18). Phases open.
 - [ ] A guest can make `read_port_etc` lose a message by passing a bad
       buffer (taken first, copied after). Parity; check whether the system
       keeps the message, and match it.
-- [ ] Fuzz target for the 20 calls (tooling item 5).
+- [x] Fuzz target for the 20 calls (tooling item 5):
+      `servercalls`, first 10-minute run clean.
 - [ ] Hostile tests: a flood of creates, a full port of 256 KiB messages,
       a team deleting another's port while it reads, a dying team mid
       `write_port_etc`.
@@ -267,7 +282,8 @@ Port done 2026-12-12 (ARCHITECTURE.md §19). Phases partly done.
       fail with `B_NO_MEMORY` (O_EXCL). Parity with the C++ server; the
       system has no such namespace. Could be closed with an `O_TMPFILE` +
       `linkat` or a random name.
-- [ ] Fuzz target for the 13 calls (tooling item 5).
+- [x] Fuzz target for the 13 calls (tooling item 5):
+      `servercalls`, first 10-minute run clean.
 - [x] Differential tests against the C++ server: the socket-level
       harness (`tests/differential_areas.rs`, ARCHITECTURE.md §19), 127
       steps, every difference a documented one (2026-12-13). It found a
@@ -362,7 +378,8 @@ thread id and a status the server writes into that thread's team),
       (`/proc/<pid>/task/<tid>`) first.
 - [ ] `kill_team`/`kill_thread`: no servercall in either server; when S3
       adds them, only the caller's own teams under the system's rules.
-- [ ] Fuzz target for the 24 calls (tooling item 5).
+- [x] Fuzz target for the 24 calls (tooling item 5):
+      `servercalls`, first 10-minute run clean.
 - [x] Differential tests against the C++ server: the socket-level
       harness (`tests/differential_teams.rs`, ARCHITECTURE.md §20), 129
       steps over the 24 calls, wake-ups across connections and the
@@ -445,7 +462,8 @@ Status (2026-12-13, ARCHITECTURE.md §21):
       team); the target's loader does the clone, so a hostile sender can
       make another team map one of its shared areas. Decide whether to
       restrict it to teams that agreed (the system has no such check).
-- [ ] Fuzz target for the three calls (tooling item 5).
+- [x] Fuzz target for the three calls (tooling item 5):
+      `servercalls`, first 10-minute run clean.
 - [ ] `unsafe` audit of `PidFd::send_thread_signal` by a second reader.
 
 **D items**
@@ -542,8 +560,9 @@ activation changes that make the server extract or remove packages, and
       server: the mount table is the grant. Decide whether to restrict it
       (P2's mount table).
 - [ ] Any team may mount and unmount (parity), and unmount volumes in use.
-- [ ] Fuzz target for the file-system calls (the ioctl buffer parser
-      first).
+- [x] Fuzz target for the file-system calls (the ioctl buffer parser
+      first): `package_activation`, then `servercalls` over a scratch
+      prefix; first 10-minute runs clean.
 - [ ] Hostile-client tests for `mount` of `systemfs` over `/` and for many
       teams filling entry refs.
 
