@@ -1,0 +1,474 @@
+//! Model checks of the kernel objects' locking with loom
+//! (docs/rust/HARDENING.md, tooling item 7). Built only with `--cfg loom`
+//! in the crate's test build (`tools/run-checks.sh loom`), where
+//! `crate::sync` gives loom's mutexes, condition variables and threads, so
+//! each model runs once per interleaving loom explores.
+//!
+//! What every model checks:
+//!
+//! - **No deadlock.** loom fails a run in which every thread is blocked.
+//!   Most models use a pool of one worker slot, so a waiter must give its
+//!   slot back while it waits, and must not hold the object's lock while it
+//!   takes the slot again (antipattern pass 15), or the call that would wake
+//!   it can never run.
+//! - **No lost wake-up.** Each waiter is joined, so a wake-up that reached
+//!   nobody, or the wrong waiter, leaves a thread blocked: a deadlock again.
+//! - **Deletion wakes every waiter**, which then fails with the object's
+//!   "bad id" status.
+//! - **The pool's count**: every slot is free again at the end.
+//!
+//! What loom cannot check here: waits with a deadline. Its
+//! `Condvar::wait_timeout` never times out (time does not advance in a
+//! model) while `Instant` is the real clock, so only `Timeout::Never` and
+//! `Timeout::Immediate` are modelled; the timed paths are covered by the
+//! ordinary tests. loom also does not model spurious wake-ups (the wait
+//! loops re-check their condition anyway), and a model is bounded: at most
+//! [`PREEMPTIONS`] preemptions per run unless `LOOM_MAX_PREEMPTIONS` says
+//! otherwise.
+
+use loom::{
+    model::Builder as Model,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+use crate::{Mail, Message, Port, Semaphore, Status, TeamEvents, ThreadEvents, Timeout, Workers};
+
+/// The preemption bound when `LOOM_MAX_PREEMPTIONS` is not set. Bugs of
+/// this kind need few preemptions to show; three keeps every model under
+/// a minute.
+const PREEMPTIONS: usize = 3;
+
+/// Runs `model` under loom, bounded by [`PREEMPTIONS`] unless the
+/// environment sets a bound.
+fn check(model: impl Fn() + Sync + Send + 'static) {
+    let mut builder = Model::new();
+    builder.preemption_bound.get_or_insert(PREEMPTIONS);
+    builder.check(model);
+}
+
+fn message(code: i32) -> Message {
+    Message {
+        code,
+        ..Message::default()
+    }
+}
+
+fn mail(code: i32) -> Mail {
+    Mail {
+        sender: 1,
+        code,
+        data: Vec::new(),
+    }
+}
+
+/// Spins (letting the other threads run) until `events` has a request out
+/// that is not answered, and returns its ticket.
+fn wait_for_request(events: &ThreadEvents) -> crate::RequestTicket {
+    loop {
+        if let Ok((ticket, _)) = events.acknowledge_request() {
+            return ticket;
+        }
+        thread::yield_now();
+    }
+}
+
+/// Pass 15's deadlock, as a model: with one slot, A waits on a semaphore;
+/// B, holding the slot, releases it and then reads the count (so it needs
+/// the semaphore's lock while A retakes its slot).
+#[test]
+fn a_semaphore_waiter_gives_its_slot_back_and_retakes_it_unlocked() {
+    check(|| {
+        let workers = Workers::new(1);
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiter = {
+            let (workers, semaphore) = (workers.clone(), Arc::clone(&semaphore));
+            thread::spawn(move || workers.run(|| semaphore.acquire(1, Timeout::Never, &workers)))
+        };
+        let count = workers.run(|| {
+            semaphore.release(1).unwrap();
+            semaphore.count()
+        });
+        assert!(count <= 1);
+        assert_eq!(waiter.join().unwrap(), Ok(()));
+        assert_eq!(semaphore.count(), 0);
+        assert_eq!(semaphore.waiting(), 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Two waiters and two releases of one unit: both waiters get a unit,
+/// whatever the order (`release` wakes everyone; a waiter that finds no
+/// unit waits again).
+#[test]
+fn every_released_unit_reaches_a_semaphore_waiter() {
+    check(|| {
+        let workers = Workers::new(1);
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiters: Vec<_> = (0..2)
+            .map(|_| {
+                let (workers, semaphore) = (workers.clone(), Arc::clone(&semaphore));
+                thread::spawn(move || {
+                    workers.run(|| semaphore.acquire(1, Timeout::Never, &workers))
+                })
+            })
+            .collect();
+        for _ in 0..2 {
+            workers.run(|| semaphore.release(1)).unwrap();
+        }
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), Ok(()));
+        }
+        assert_eq!(semaphore.count(), 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Deleting a semaphore wakes both of its waiters, wherever they are.
+#[test]
+fn deleting_a_semaphore_wakes_every_waiter() {
+    check(|| {
+        let workers = Workers::new(1);
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiters: Vec<_> = (0..2)
+            .map(|_| {
+                let (workers, semaphore) = (workers.clone(), Arc::clone(&semaphore));
+                thread::spawn(move || {
+                    workers.run(|| semaphore.acquire(1, Timeout::Never, &workers))
+                })
+            })
+            .collect();
+        workers.run(|| semaphore.delete());
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), Err(Status::BAD_SEM_ID));
+        }
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// A port of one message, one slot: the second write waits for the reader,
+/// and the reader waits for the writes; both hand the slot over.
+#[test]
+fn a_full_port_and_an_empty_one_hand_the_slot_over() {
+    check(|| {
+        let workers = Workers::new(1);
+        let port = Arc::new(Port::new(1, 1, "p").unwrap());
+        let reader = {
+            let (workers, port) = (workers.clone(), Arc::clone(&port));
+            thread::spawn(move || {
+                let mut codes = Vec::new();
+                for _ in 0..2 {
+                    let read = workers.run(|| port.read(Timeout::Never, &workers));
+                    codes.push(read.unwrap().code);
+                }
+                codes
+            })
+        };
+        for code in 1..=2 {
+            workers
+                .run(|| port.write(message(code), Timeout::Never, &workers))
+                .unwrap();
+        }
+        assert_eq!(reader.join().unwrap(), [1, 2]);
+        assert_eq!(port.info().queue_count, 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// `message_info` looks without taking, so it passes the wake-up on: with
+/// a reader and a looker both waiting, one message must still reach the
+/// reader, whichever of them the write wakes.
+#[test]
+fn a_port_looker_passes_the_wake_up_to_a_reader() {
+    check(|| {
+        let workers = Workers::new(2);
+        let port = Arc::new(Port::new(1, 1, "p").unwrap());
+        let reader = {
+            let (workers, port) = (workers.clone(), Arc::clone(&port));
+            thread::spawn(move || workers.run(|| port.read(Timeout::Never, &workers)))
+        };
+        let looker = {
+            let (workers, port) = (workers.clone(), Arc::clone(&port));
+            thread::spawn(move || workers.run(|| port.message_info(Timeout::Never, &workers)))
+        };
+        workers
+            .run(|| port.write(message(7), Timeout::Never, &workers))
+            .unwrap();
+        assert_eq!(reader.join().unwrap().map(|m| m.code), Ok(7));
+        // The looker saw the message, or waits for another: deletion ends
+        // its wait.
+        port.delete();
+        let looked = looker.join().unwrap();
+        assert!(matches!(looked, Ok(_) | Err(Status::BAD_PORT_ID)));
+        assert_eq!(workers.free(), 2);
+    });
+}
+
+/// Deleting ports wakes a reader of an empty one and a writer to a full
+/// one; closing wakes a writer too.
+#[test]
+fn deleting_or_closing_a_port_wakes_its_waiters() {
+    check(|| {
+        let workers = Workers::new(1);
+        let empty = Arc::new(Port::new(1, 1, "empty").unwrap());
+        let full = Arc::new(Port::new(1, 1, "full").unwrap());
+        full.write(message(1), Timeout::Immediate, &workers)
+            .unwrap();
+        let reader = {
+            let (workers, empty) = (workers.clone(), Arc::clone(&empty));
+            thread::spawn(move || workers.run(|| empty.read(Timeout::Never, &workers)))
+        };
+        let writer = {
+            let (workers, full) = (workers.clone(), Arc::clone(&full));
+            thread::spawn(move || workers.run(|| full.write(message(2), Timeout::Never, &workers)))
+        };
+        workers.run(|| {
+            empty.delete();
+            full.close().unwrap();
+        });
+        assert_eq!(reader.join().unwrap(), Err(Status::BAD_PORT_ID));
+        assert_eq!(writer.join().unwrap(), Err(Status::BAD_PORT_ID));
+        // A closed port still hands out what it holds.
+        assert_eq!(
+            full.read(Timeout::Immediate, &workers).map(|m| m.code),
+            Ok(1)
+        );
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// The pool's limit holds: two spawned calls on one slot never run at the
+/// same time, and both run.
+#[test]
+fn the_pool_runs_one_call_per_slot() {
+    check(|| {
+        let workers = Workers::new(1);
+        let running = Arc::new(AtomicUsize::new(0));
+        let ran = Arc::new(AtomicUsize::new(0));
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let (running, ran) = (Arc::clone(&running), Arc::clone(&ran));
+                workers
+                    .spawn(move || {
+                        assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0);
+                        ran.fetch_add(1, Ordering::SeqCst);
+                        running.fetch_sub(1, Ordering::SeqCst);
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for call in calls {
+            call.join().unwrap();
+        }
+        assert_eq!(ran.load(Ordering::SeqCst), 2);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// `send_data` waits for the mailbox to empty, `receive_data` for a
+/// message; on one slot each must hand it to the other.
+#[test]
+fn mail_is_handed_over_on_one_slot() {
+    check(|| {
+        let workers = Workers::new(1);
+        let events = Arc::new(ThreadEvents::new());
+        let sender = {
+            let (workers, events) = (workers.clone(), Arc::clone(&events));
+            thread::spawn(move || {
+                for code in 1..=2 {
+                    workers.run(|| events.send(mail(code), &workers)).unwrap();
+                }
+            })
+        };
+        for code in 1..=2 {
+            let received = workers.run(|| events.receive(&workers)).unwrap();
+            assert_eq!(received.code, code);
+        }
+        sender.join().unwrap();
+        assert!(!events.has_mail());
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Removing a thread wakes its receiver and the thread waiting to be
+/// resumed.
+#[test]
+fn removing_a_thread_wakes_every_waiter() {
+    check(|| {
+        let workers = Workers::new(1);
+        let events = Arc::new(ThreadEvents::new());
+        events.suspend();
+        let receiver = {
+            let (workers, events) = (workers.clone(), Arc::clone(&events));
+            thread::spawn(move || workers.run(|| events.receive(&workers)))
+        };
+        let resumer = {
+            let (workers, events) = (workers.clone(), Arc::clone(&events));
+            thread::spawn(move || workers.run(|| events.wait_for_resume(&workers)))
+        };
+        workers.run(|| events.remove());
+        assert_eq!(receiver.join().unwrap(), Err(Status::BAD_THREAD_ID));
+        resumer.join().unwrap();
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// `block_thread` against `unblock_thread`, with the guest's `wait_status`
+/// word as an atomic: whether the unblock comes before the block's check or
+/// during its wait, the blocked thread ends with the unblock's status.
+#[test]
+fn an_unblock_is_never_lost() {
+    check(|| {
+        let workers = Workers::new(1);
+        let events = Arc::new(ThreadEvents::new());
+        let word = Arc::new(AtomicI32::new(1));
+        let blocked = {
+            let (workers, events, word) = (workers.clone(), Arc::clone(&events), Arc::clone(&word));
+            thread::spawn(move || {
+                workers.run(|| {
+                    events.block(
+                        Timeout::Never,
+                        &workers,
+                        || Ok(word.load(Ordering::SeqCst)),
+                        |status| {
+                            word.store(status, Ordering::SeqCst);
+                            Ok(())
+                        },
+                    )
+                })
+            })
+        };
+        workers
+            .run(|| {
+                events.unblock(-7, |status| {
+                    word.store(status, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+            .unwrap();
+        assert_eq!(blocked.join().unwrap(), Ok(-7));
+        assert_eq!(word.load(Ordering::SeqCst), -7);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// A request is answered while its requester waits, on one slot.
+#[test]
+fn a_request_gets_its_answer() {
+    check(|| {
+        let workers = Workers::new(1);
+        let events = Arc::new(ThreadEvents::new());
+        let requester = {
+            let (workers, events) = (workers.clone(), Arc::clone(&events));
+            thread::spawn(move || {
+                workers.run(|| events.request(vec![1], Timeout::Never, &workers, || Ok(())))
+            })
+        };
+        let ticket = wait_for_request(&events);
+        workers
+            .run(|| events.answer_request(ticket, Ok(42)))
+            .unwrap();
+        assert_eq!(requester.join().unwrap(), Ok(42));
+        assert!(!events.has_request());
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Antipattern pass 31: a request answered just before its thread is
+/// removed keeps its answer. The interleaving this model found: the thread
+/// answers (`answer_request` stores the reply and wakes the requester), the
+/// thread is removed before the requester runs again (`remove` dropped the
+/// request with its answer and set `gone`), and the requester then found
+/// no request and returned `B_BAD_THREAD_ID`: a reply the guest gave was
+/// lost. The C++ server's requester holds a future the reply has already
+/// set, so it gets the reply.
+#[test]
+fn an_answer_survives_the_threads_removal() {
+    check(|| {
+        let workers = Workers::new(1);
+        let events = Arc::new(ThreadEvents::new());
+        let requester = {
+            let (workers, events) = (workers.clone(), Arc::clone(&events));
+            thread::spawn(move || {
+                workers.run(|| events.request(vec![1], Timeout::Never, &workers, || Ok(())))
+            })
+        };
+        let ticket = wait_for_request(&events);
+        workers.run(|| {
+            events.answer_request(ticket, Ok(42)).unwrap();
+            events.remove();
+        });
+        assert_eq!(requester.join().unwrap(), Ok(42));
+        assert!(!events.has_request());
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Two requesters take turns (the second waits for the first to end), and
+/// removing the thread ends whichever is still out.
+#[test]
+fn requests_take_turns_and_removal_ends_them() {
+    check(|| {
+        let workers = Workers::new(1);
+        let events = Arc::new(ThreadEvents::new());
+        let requesters: Vec<_> = (1..=2)
+            .map(|byte| {
+                let (workers, events) = (workers.clone(), Arc::clone(&events));
+                thread::spawn(move || {
+                    workers.run(|| events.request(vec![byte], Timeout::Never, &workers, || Ok(())))
+                })
+            })
+            .collect();
+        let ticket = wait_for_request(&events);
+        let args = events.request_args(ticket).unwrap();
+        workers
+            .run(|| events.answer_request(ticket, Ok(i64::from(args[0]))))
+            .unwrap();
+        workers.run(|| events.remove());
+        let mut results: Vec<_> = requesters.into_iter().map(|r| r.join().unwrap()).collect();
+        results.sort_by_key(Result::is_err);
+        // The answered request gets its answer even when the thread goes
+        // before its requester wakes; the other was out, or waiting its
+        // turn, when the thread went.
+        assert!(matches!(results[0], Ok(1 | 2)));
+        assert_eq!(results[1], Err(Status::BAD_THREAD_ID));
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// A forked child waits for the unlock; a team waiting for an exec to end
+/// is woken by the mark clearing; removal ends both waits.
+#[test]
+fn team_waits_end_on_unlock_exec_or_removal() {
+    check(|| {
+        let workers = Workers::new(1);
+        let team = Arc::new(TeamEvents::new());
+        team.set_exec(true);
+        let child = {
+            let (workers, team) = (workers.clone(), Arc::clone(&team));
+            thread::spawn(move || workers.run(|| team.wait_for_fork_unlock(&workers)))
+        };
+        let exec = {
+            let (workers, team) = (workers.clone(), Arc::clone(&team));
+            thread::spawn(move || workers.run(|| team.wait_for_exec(Timeout::Never, &workers)))
+        };
+        workers.run(|| {
+            team.unlock_fork();
+            team.set_exec(false);
+        });
+        assert_eq!(child.join().unwrap(), Ok(()));
+        assert!(exec.join().unwrap());
+
+        let gone = Arc::new(TeamEvents::new());
+        let orphan = {
+            let (workers, gone) = (workers.clone(), Arc::clone(&gone));
+            thread::spawn(move || workers.run(|| gone.wait_for_fork_unlock(&workers)))
+        };
+        workers.run(|| gone.remove());
+        assert_eq!(orphan.join().unwrap(), Err(Status::BAD_TEAM_ID));
+        assert_eq!(workers.free(), 1);
+    });
+}

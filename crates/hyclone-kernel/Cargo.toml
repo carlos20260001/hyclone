@@ -13,5 +13,10 @@ crate-type = ["rlib"]
 [dependencies]
 haiku-abi.workspace = true
 
+# The model checker of tests/loom.rs (docs/rust/HARDENING.md, tooling item 7):
+# only in a `--cfg loom` test build, never in the server.
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7.3"
+
 [lints]
 workspace = true

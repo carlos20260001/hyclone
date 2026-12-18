@@ -1,9 +1,10 @@
-use std::{
-    sync::{Condvar, Mutex, MutexGuard, PoisonError},
-    time::Instant,
-};
+use std::{sync::PoisonError, time::Instant};
 
-use crate::{Status, Timeout, Workers, port::truncate_name};
+use crate::{
+    Status, Timeout, Workers,
+    port::truncate_name,
+    sync::{Condvar, Mutex, MutexGuard},
+};
 
 /// What `get_sem_info` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]

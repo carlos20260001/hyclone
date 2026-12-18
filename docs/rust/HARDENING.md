@@ -106,10 +106,24 @@ In the order they are needed:
 6. **Thread dumps on guest-test timeouts** (R2g): when an end-to-end test
    times out, `gdb -batch -p <server> -ex "thread apply all bt"` is saved
    with the logs.
-7. **Model checking of the kernel objects** (optional): `loom` over
-   `Port`, `Semaphore` and `Workers` behind a `cfg(loom)` build, if the
-   stress harness ever finds a stall it cannot explain. It is a
-   development dependency only.
+7. **Model checking of the kernel objects** (done 2026-12-18): `loom`
+   0.7.3 over `Port`, `Semaphore`, `Workers`, `ThreadEvents` and
+   `TeamEvents`, in `hyclone-kernel/src/models.rs`; run with
+   `tools/run-checks.sh loom`. `hyclone-kernel/src/sync.rs` gives the
+   standard library's types in every build except the crate's own test
+   build with `--cfg loom`, so the server is unchanged; loom is a
+   development dependency, vendored. Each model runs with one or two
+   worker slots and joins every waiter, so loom fails it on a deadlock
+   (pass 15's rule included: a waiter gives its slot back and never holds
+   the object's lock while it takes the slot again), a lost wake-up, or a
+   deletion that leaves a waiter behind. Bound: 3 preemptions per run by
+   default (`LOOM_MAX_PREEMPTIONS` overrides). Not checked by loom: waits
+   with a deadline (its `wait_timeout` never times out and `Instant` is the
+   real clock, so only `Timeout::Never` and `Timeout::Immediate` are
+   modelled), spurious wake-ups, and the server's registries and sockets
+   above these objects (ThreadSanitizer and the stress tests cover those).
+   Its first run found antipattern pass 31's lost reply. The 14 models
+   take under 3 s at that bound, 7 minutes at 5.
 
 ## R2a: ports and semaphores
 
