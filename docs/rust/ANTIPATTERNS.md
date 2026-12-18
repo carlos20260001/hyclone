@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 30.**
+Goal: at least 100 passes. **Passes done: 31.**
 
 ## Open findings
 
@@ -705,6 +705,50 @@ climb the parents).
   in `KMessage` padding sent to guests; no extracted attributes; a crash
   mounting packagefs on a directory not named `system`.
 
+### Pass 31 — 2026-12-18
+
+Scope: the kernel objects' wait and wake-up protocols (`Port`,
+`Semaphore`, `Workers`, `ThreadEvents`, `TeamEvents`), checked with loom
+(HARDENING.md tooling item 7) rather than read: 14 models in
+`hyclone-kernel/src/models.rs`, every interleaving up to 3 preemptions.
+New category: **teardown that drops state a waiter still needs** (a
+`remove` or `delete` that clears what a woken waiter has not yet taken).
+
+- **fixed** (new category, a bug loom found on its first run): a reply
+  to a server request could be lost when the thread went away. The
+  interleaving: the requester waits for its answer with the lock
+  released; the guest thread answers (`answer_request` stores the reply
+  and wakes the requester); before the requester runs again, the thread
+  is unregistered (`ThreadEvents::remove` set `gone` and dropped the
+  request with its answer); the requester then found no request and
+  returned `B_BAD_THREAD_ID`. The C++ requester holds a future that the
+  reply has already set, so it gets the reply. `remove` now withdraws only
+  an unanswered request, and `request` returns an answer it finds before
+  looking at `gone`. Model `an_answer_survives_the_threads_removal`
+  failed before the fix (`Err(B_BAD_THREAD_ID)`, expected `Ok(42)`), as
+  did `requests_take_turns_and_removal_ends_them`; both pass after.
+- **fine** (pass 15's rule, now proved for every interleaving within the
+  bound rather than one schedule): on one worker slot, every waiter
+  (semaphore, port read and write, mail, `block_thread`, requests, fork
+  and exec waits) gives its slot back and takes it again without the
+  object's lock. Checked that the model can fail: with the old shape put
+  back in `Semaphore::acquire` (the slot retaken while the lock is held),
+  `a_semaphore_waiter_gives_its_slot_back_and_retakes_it_unlocked`
+  deadlocks.
+- **fine** (lost wake-ups): `Port::message_info` passes the wake-up on
+  after looking; without that `notify_one`, the model
+  `a_port_looker_passes_the_wake_up_to_a_reader` deadlocks (checked).
+  `Semaphore::release` wakes everyone; `block`/`unblock` check the guest's
+  word under the thread's lock, so an unblock before the wait is not lost.
+- **fine** (deletion): `delete_sem`, `delete_port`, `close_port`, thread
+  and team removal wake every waiter, which fail with the "bad id"
+  status.
+- **noted** (what loom cannot check here): timed waits (loom's
+  `wait_timeout` never times out; `Instant` is the real clock), spurious
+  wake-ups, and anything above the kernel objects (registries, sockets).
+  A failing model aborts the test binary (the panic happens inside loom's
+  scheduler), so the models after it do not run; fix it and run again.
+
 ## Tools in use
 
 Added 2026-12-13, run in the checks image
@@ -730,12 +774,44 @@ added, so that nothing in the chain is a look-alike or a hijacked package:
 | cargo-deny | known vulnerabilities (RustSec), licences, crate sources, wildcards | `EmbarkStudios/cargo-deny`; crates.io owner `embark-studios` | 0.22.3 |
 | RustSec advisory database | what cargo-deny checks against | `rustsec/advisory-db`, the Rust Secure Code working group (`cargo-audit` owners include `github:rustsec:working-group`) | commit `9af89d8` (2026-12-11) |
 | cargo-fuzz / libfuzzer-sys | fuzzing (already in `fuzz/`) | `rust-fuzz/cargo-fuzz`, `rust-fuzz/libfuzzer`; owners include `github:rust-fuzz:publishers` | as vendored |
-| loom | model checking of the kernel objects' locking | `tokio-rs/loom`; owners `carllerche`, `github:tokio-rs:core`. Its dependencies: `tracing`, `tracing-subscriber` (`github:tokio-rs:publish-tracing`), `cfg-if` (`rust-lang-owner`), `scoped-tls` (`alexcrichton`), `generator` (`Xudong-Huang`, its author; ~98 M downloads) | 0.7.3, a test-only dependency under `cfg(loom)` |
+| loom | model checking of the kernel objects' locking | `tokio-rs/loom`; owners `carllerche`, `github:tokio-rs:core`. Its dependencies: `tracing`, `tracing-subscriber` (`github:tokio-rs:publish-tracing`), `cfg-if` (`rust-lang-owner`), `scoped-tls` (`alexcrichton`), `generator` (`Xudong-Huang`, its author; ~98 M downloads) | 0.7.3, a test-only dependency under `cfg(loom)`, vendored (below) |
+
+loom's whole dependency tree, as the lock file resolved it on 2026-12-18
+(26 crates, all vendored in `vendor/`, used only by the `--cfg loom` test
+build), with each crate's crates.io owners:
+
+- tokio-rs: `loom` 0.7.3 (`carllerche`, `github:tokio-rs:core`; published
+  by Darksonn), `tracing` 0.1.45, `tracing-core` 0.1.37, `tracing-log`
+  0.2.0, `tracing-subscriber` 0.3.24 (`hawkw`, `davidbarsky`,
+  `carllerche`, `github:tokio-rs:publish-tracing`), `valuable` 0.1.1
+  (`carllerche`, `hawkw`, `github:tokio-rs:core`), and `tracing`'s
+  author's `matchers` 0.2.0 and `sharded-slab` 0.1.7 (`hawkw`).
+- The Rust project (`rust-lang-owner`): `cfg-if` 1.0.5, `lazy_static`
+  1.5.1, `log` 0.4.35, `regex-automata` 0.4.19, `regex-syntax` 0.8.12.
+- Their authors: `aho-corasick` 1.1.5 and `memchr` 2.8.4 (`BurntSushi`),
+  `generator` 0.8.17 (`Xudong-Huang`), `once_cell` 1.21.4 (`matklad`,
+  `vorner`), `pin-project-lite` 0.2.19 (`taiki-e`), `scoped-tls` 1.0.1
+  (`alexcrichton`), `thread_local` 1.1.10 (`Amanieu`), `windows-sys`
+  0.61.2 and `windows-link` 0.2.1 / 0.101.0 (`kennykerr`, the Windows
+  crates' author; never compiled here).
+- `nu-ansi-term` 0.50.3: the Nushell project (`sophiajt`, `sholderbach`,
+  `github:nushell:publishing`).
+- `smallvec` 1.16.6: the Servo project's crate (`SimonSapin`, `Ms2ger`,
+  `github:servo:cargo-publish`) with a newer owner, `alejandro-vaz`.
+  Checked: the 1.16 releases were published by `jdm` (Servo's lead) until
+  1.16.3, then by `alejandro-vaz`; the repository was transferred from
+  `servo/rust-smallvec` to a `smallvec` organisation (GitHub redirects the
+  old name), and 1.16.6 was published from it by trusted publishing. A
+  hand-over, not a look-alike.
+
+`cargo vendor --locked` ran in a networked copy of the repository without
+`.cargo/`; only the 26 new directories and the lock file were copied back,
+and the existing ten vendored crates were compared and are unchanged.
 
 `cargo-audit` (`rustsec/rustsec`) was checked too, and left out: cargo-deny
 covers the same advisory check, and one tool is less to trust.
 
-Run with `tools/run-checks.sh deny|miri|tsan|all`. Status on 2026-12-13:
+Run with `tools/run-checks.sh deny|miri|tsan|loom|all`. Status on 2026-12-13:
 
 - **cargo-deny:** runs. Its first run found **RUSTSEC-2026-0344**: the
   zstd decoder `ruzstd` 0.8.3, which `hpkg` uses on untrusted packages,
@@ -769,7 +845,11 @@ Run with `tools/run-checks.sh deny|miri|tsan|all`. Status on 2026-12-13:
   extraction name anything but a single path component. The fuzz
   workspace now has a lock file, which pins `libfuzzer-sys` and its
   dependencies (owners checked like the tools above).
-- **Fuzz target for the servercall dispatcher, loom:** not started; the
+- **loom** (2026-12-18): 14 models of the kernel objects, all passing
+  within 3 preemptions (under 3 s for all 14, in the checks image); with
+  `LOOM_MAX_PREEMPTIONS=5` they pass too, in 7 minutes. The first run
+  found the lost reply of pass 31.
+- **Fuzz target for the servercall dispatcher:** not started; the
   dispatcher target needs a stand-in for guest memory first.
 
 ## Tools considered

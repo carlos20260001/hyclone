@@ -48,6 +48,8 @@ thiserror = "2"
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
+# `--cfg loom`: hyclone-kernel's model-checking build (tools/run-checks.sh loom).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"

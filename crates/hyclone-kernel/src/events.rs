@@ -10,12 +10,12 @@
 //! ([`Workers::blocking`]), and ends when the thread or team is removed, so no
 //! waiter is left behind by a dead team.
 
-use std::{
-    sync::{Condvar, Mutex, MutexGuard, PoisonError},
-    time::Instant,
-};
+use std::{sync::PoisonError, time::Instant};
 
-use crate::{Status, Timeout, Workers};
+use crate::{
+    Status, Timeout, Workers,
+    sync::{Condvar, Mutex, MutexGuard},
+};
 
 /// A message `send_data` left for a thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,13 +117,16 @@ impl ThreadEvents {
     }
 
     /// Marks the thread gone (it was unregistered) and wakes everything
-    /// waiting on it, or for it, as the C++ `UnregisterThread` does.
+    /// waiting on it, or for it, as the C++ `UnregisterThread` does. A
+    /// request the thread has answered stays for its requester to take, as
+    /// the C++ requester's future keeps a reply already given (antipattern
+    /// pass 31); one still unanswered is withdrawn.
     pub fn remove(&self) {
         let mut state = self.lock();
         state.gone = true;
         state.suspended = false;
         state.mail = None;
-        state.request = None;
+        state.request.take_if(|r| r.answer.is_none());
         self.changed.notify_all();
     }
 
@@ -333,14 +336,14 @@ impl ThreadEvents {
         // A requester waiting for this one to end may go on.
         self.changed.notify_all();
         notified?;
-        if state.gone {
-            return Err(Status::BAD_THREAD_ID);
-        }
         match request {
+            // Answered: the answer counts even if the thread has gone since
+            // (`remove` leaves an answered request in place).
             Some(PendingRequest {
                 answer: Some(answer),
                 ..
             }) => answer,
+            _ if state.gone => Err(Status::BAD_THREAD_ID),
             Some(_) => Err(Status::TIMED_OUT),
             None => Err(Status::BAD_THREAD_ID),
         }

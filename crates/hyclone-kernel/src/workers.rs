@@ -1,8 +1,6 @@
-use std::{
-    io,
-    sync::{Arc, Condvar, Mutex, PoisonError},
-    thread::{Builder, JoinHandle},
-};
+use std::{io, sync::PoisonError};
+
+use crate::sync::{Arc, Builder, Condvar, JoinHandle, Mutex};
 
 /// Limits how many servercalls run at once, like the C++ server's
 /// `server_remaining_workers`: every call runs on its own thread, but only

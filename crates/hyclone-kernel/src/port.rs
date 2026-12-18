@@ -1,10 +1,9 @@
-use std::{
-    collections::VecDeque,
-    sync::{Condvar, Mutex, MutexGuard, PoisonError},
-    time::Instant,
-};
+use std::{collections::VecDeque, sync::PoisonError, time::Instant};
 
-use crate::{Status, Timeout, Workers};
+use crate::{
+    Status, Timeout, Workers,
+    sync::{Condvar, Mutex, MutexGuard},
+};
 
 /// The longest queue a port may have (`HAIKU_PORT_MAX_QUEUE_LENGTH`).
 pub const MAX_QUEUE_LENGTH: i32 = 4096;

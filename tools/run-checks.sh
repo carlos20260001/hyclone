@@ -2,7 +2,7 @@
 # Runs the analysis tools of docs/rust/ANTIPATTERNS.md ("Tools in use") in
 # the checks image (tools/airos-objects/Containerfile.checks), offline:
 #
-#   tools/run-checks.sh deny|miri|tsan|all
+#   tools/run-checks.sh deny|miri|tsan|loom|all
 #
 # DEPS (default ../hyclone-deps) holds the cargo home and the target
 # directories; each check gets its own target directory.
@@ -68,8 +68,19 @@ PY
                --target x86_64-unknown-linux-gnu -p hyclone-server-core'
 }
 
+# Model checking of the kernel objects' locking (hyclone-kernel's models
+# module): every interleaving of each model, up to LOOM_MAX_PREEMPTIONS
+# preemptions (the models' default is 3). Only the models run: the crate's
+# other unit tests use real threads and time, which loom's types refuse
+# outside a model.
+loom() {
+    PODMAN_EXTRA="${LOOM_MAX_PREEMPTIONS:+-e LOOM_MAX_PREEMPTIONS=$LOOM_MAX_PREEMPTIONS}" \
+        run rust-target-loom 'RUSTFLAGS="--cfg loom" \
+        cargo test --release -p hyclone-kernel --lib models::'
+}
+
 case $which in
-deny | miri | tsan) "$which" ;;
-all) deny && miri && tsan ;;
-*) echo "usage: $0 deny|miri|tsan|all" >&2; exit 2 ;;
+deny | miri | tsan | loom) "$which" ;;
+all) deny && miri && tsan && loom ;;
+*) echo "usage: $0 deny|miri|tsan|loom|all" >&2; exit 2 ;;
 esac

@@ -27,9 +27,13 @@ mod image;
 mod port;
 mod semaphore;
 mod status;
+mod sync;
 mod team;
 mod timeout;
 mod workers;
+
+#[cfg(all(loom, test))]
+mod models;
 
 pub use area::{
     AREA_NAME_LENGTH, Area, AreaInfo, Areas, Backing, FileKey, ForkCopy, MAX_AREAS,
