@@ -848,7 +848,10 @@ Run with `tools/run-checks.sh deny|miri|tsan|loom|all`. Status on 2026-12-13:
 - **loom** (2026-12-18): 14 models of the kernel objects, all passing
   within 3 preemptions (under 3 s for all 14, in the checks image); with
   `LOOM_MAX_PREEMPTIONS=5` they pass too, in 7 minutes. The first run
-  found the lost reply of pass 31.
+  found the lost reply of pass 31. cargo-deny passes with loom's crates
+  (advisories, bans, licences, sources); offline it cannot check them for
+  yanked releases (16 `index-failure` warnings: the cached index has no
+  entry for them until a networked `cargo` run fetches one).
 - **Fuzz target for the servercall dispatcher:** not started; the
   dispatcher target needs a stand-in for guest memory first.
 
