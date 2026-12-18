@@ -47,6 +47,8 @@ thiserror = "2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# cargo-fuzz builds with `--cfg fuzzing` (fuzz/README.md).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]

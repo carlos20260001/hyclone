@@ -45,14 +45,19 @@ use std::{
 };
 
 use haiku_abi::{B_ABSOLUTE_TIMEOUT, B_DO_NOT_RESCHEDULE, B_RELATIVE_TIMEOUT, B_TIMEOUT};
-use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
+use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
     IdTable, MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Semaphore, Status,
     TeamId, Teams, Timeout,
 };
 use hyclone_proto::ServercallId;
 
-use crate::{area, server::Server, sys};
+use crate::{
+    area,
+    guest::{self, Process},
+    server::Server,
+    sys,
+};
 
 /// The largest message a port takes, in bytes (the system's
 /// `PORT_MAX_MESSAGE_SIZE`).
@@ -89,6 +94,13 @@ impl Objects {
             }
         }
         Some(port)
+    }
+
+    /// Whether no port or semaphore is registered (for the fuzz driver's
+    /// checks).
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ports.is_empty() && self.port_names.is_empty() && self.semaphores.is_empty()
     }
 
     pub(crate) fn find_port(&self, name: &[u8]) -> Option<i32> {
@@ -277,13 +289,13 @@ pub(crate) fn size(arg: i64) -> usize {
 }
 
 /// The calling process, to read and write its memory.
-pub(crate) fn caller(server: &Server, pid: i32) -> Result<ProcessHandle, Status> {
+pub(crate) fn caller(server: &Server, pid: i32) -> Result<Process, Status> {
     server.registry.handle(pid).map_err(|_| Status::BAD_VALUE)
 }
 
 /// Reads a name of `length` bytes at `address`, only as far as an object
 /// keeps it ([`MAX_NAME`] bytes), so a long length allocates nothing.
-fn read_name(process: &ProcessHandle, address: i64, length: i64) -> Result<Vec<u8>, Status> {
+fn read_name(process: &Process, address: i64, length: i64) -> Result<Vec<u8>, Status> {
     let mut name = vec![0; size(length).min(MAX_NAME)];
     process
         .read_bytes(size(address), &mut name)
@@ -292,11 +304,7 @@ fn read_name(process: &ProcessHandle, address: i64, length: i64) -> Result<Vec<u
 }
 
 /// Writes `value` at the guest `address`.
-pub(crate) fn write<T: Plain>(
-    process: &ProcessHandle,
-    address: i64,
-    value: &T,
-) -> Result<(), Status> {
+pub(crate) fn write<T: Plain>(process: &Process, address: i64, value: &T) -> Result<(), Status> {
     process
         .write(RemotePtr::new(size(address)), value)
         .map_err(|_| Status::BAD_ADDRESS)
@@ -304,12 +312,15 @@ pub(crate) fn write<T: Plain>(
 
 /// A port call's timeout: relative with `B_TIMEOUT`, otherwise none (the
 /// C++ server ignores `B_ABSOLUTE_TIMEOUT` on ports).
-fn port_timeout(flags: u32, timeout: i64) -> Timeout {
-    if flags & B_TIMEOUT != 0 {
-        Timeout::relative_micros(timeout)
-    } else {
-        Timeout::Never
-    }
+fn port_timeout(server: &Server, flags: u32, timeout: i64) -> Timeout {
+    guest::limit(
+        server,
+        if flags & B_TIMEOUT != 0 {
+            Timeout::relative_micros(timeout)
+        } else {
+            Timeout::Never
+        },
+    )
 }
 
 /// `acquire_sem_etc`'s timeout. Only the relative and absolute flags are
@@ -384,7 +395,7 @@ pub(crate) fn dispatch(
         ServercallId::GetNextPortInfo => done(get_next_port_info(server, pid, int(a1), a2, a3)),
         ServercallId::PortCount => port(server, int(a1)).map(|p| i64::from(p.info().queue_count)),
         ServercallId::PortBufferSizeEtc => port(server, int(a1)).and_then(|p| {
-            p.buffer_size(port_timeout(uint(a2), a3), &server.workers)
+            p.buffer_size(port_timeout(server, uint(a2), a3), &server.workers)
                 .map(|size| i64::try_from(size).unwrap_or(i64::MAX))
         }),
         ServercallId::SetPortOwner => done(set_port_owner(server, int(a1), int(a2))),
@@ -394,21 +405,21 @@ pub(crate) fn dispatch(
             int(a1),
             int(a2),
             (a3, size(a4)),
-            port_timeout(uint(a5), a6),
+            port_timeout(server, uint(a5), a6),
         )),
         ServercallId::ReadPortEtc => read_port_etc(
             server,
             pid,
             int(a1),
             (a2, a3, size(a4)),
-            port_timeout(uint(a5), a6),
+            port_timeout(server, uint(a5), a6),
         ),
         ServercallId::GetPortMessageInfoEtc => done(get_port_message_info_etc(
             server,
             pid,
             int(a1),
             (a2, size(a3)),
-            port_timeout(uint(a4), a5),
+            port_timeout(server, uint(a4), a5),
         )),
         _ => return None,
     })
@@ -463,7 +474,7 @@ fn acquire_sem(
     if count < 1 {
         return Err(Status::BAD_VALUE);
     }
-    let timeout = semaphore_timeout(flags, timeout)?;
+    let timeout = guest::limit(server, semaphore_timeout(flags, timeout)?);
     sem.acquire(count, timeout, &server.workers)
 }
 

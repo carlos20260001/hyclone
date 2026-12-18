@@ -45,6 +45,7 @@ use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{Image, MAX_IMAGE_NAME, MAX_IMAGES, Status, TeamId, Workers, image_name};
 
 use crate::{
+    guest,
     ipc::{caller, int, size, write},
     server::Server,
 };
@@ -227,16 +228,22 @@ impl AppLoads {
         self.posted.notify_all();
     }
 
-    /// Waits up to [`APP_LOAD_TIMEOUT`] for team `pid`'s load status, with
-    /// the worker slot given back, and takes it. Only the poster's parent
-    /// (or the poster itself) sees the notice; to any other `caller` it
-    /// never comes.
+    /// Waits up to `timeout` ([`APP_LOAD_TIMEOUT`] in the server) for team
+    /// `pid`'s load status, with the worker slot given back, and takes it.
+    /// Only the poster's parent (or the poster itself) sees the notice; to
+    /// any other `caller` it never comes.
     ///
     /// # Errors
     ///
     /// `ESRCH` when none comes in time.
-    pub(crate) fn wait(&self, pid: i32, caller: i32, workers: &Workers) -> Result<i32, Status> {
-        let deadline = Instant::now().checked_add(APP_LOAD_TIMEOUT);
+    pub(crate) fn wait(
+        &self,
+        pid: i32,
+        caller: i32,
+        timeout: Duration,
+        workers: &Workers,
+    ) -> Result<i32, Status> {
+        let deadline = Instant::now().checked_add(timeout);
         let mut pending = self.lock();
         loop {
             let now = Instant::now();
@@ -364,7 +371,7 @@ pub(crate) fn image_relocated(server: &Server, pid: i32, id: i32) -> Result<(), 
     if kind == haiku_image_type_B_APP_IMAGE {
         server
             .app_loads
-            .notify(pid, hyclone_auth::parent_of(pid), B_OK);
+            .notify(pid, guest::parent_of(server, pid), B_OK);
     }
     Ok(())
 }
@@ -376,7 +383,7 @@ pub(crate) fn notify_loading_app(server: &Server, pid: i32, status: i64) {
     let status = int(status);
     server
         .app_loads
-        .notify(pid, hyclone_auth::parent_of(pid), status.min(B_OK));
+        .notify(pid, guest::parent_of(server, pid), status.min(B_OK));
 }
 
 /// `wait_for_app_load`: waits for team `team` to load, and returns its
@@ -384,7 +391,12 @@ pub(crate) fn notify_loading_app(server: &Server, pid: i32, status: i64) {
 pub(crate) fn wait_for_app_load(server: &Server, pid: i32, team: i32) -> Result<i64, Status> {
     server
         .app_loads
-        .wait(team, pid, &server.workers)
+        .wait(
+            team,
+            pid,
+            guest::limit_duration(server, APP_LOAD_TIMEOUT),
+            &server.workers,
+        )
         .map(i64::from)
 }
 
@@ -394,7 +406,7 @@ mod tests {
 
     use hyclone_kernel::Workers;
 
-    use super::{AppLoads, ExtendedImageInfoAbi, ImageInfoAbi};
+    use super::{APP_LOAD_TIMEOUT, AppLoads, ExtendedImageInfoAbi, ImageInfoAbi};
 
     #[test]
     fn an_image_round_trips_through_the_abi() {
@@ -422,11 +434,14 @@ mod tests {
         let loads = Arc::new(AppLoads::default());
         let workers = Workers::new(1);
         loads.notify(5, Some(1), -3);
-        assert_eq!(workers.run(|| loads.wait(5, 1, &workers)), Ok(-3));
+        assert_eq!(
+            workers.run(|| loads.wait(5, 1, APP_LOAD_TIMEOUT, &workers)),
+            Ok(-3)
+        );
         // A waiter that comes first is woken by the notification.
         let waiter = {
             let (loads, workers) = (Arc::clone(&loads), workers.clone());
-            thread::spawn(move || workers.run(|| loads.wait(6, 1, &workers)))
+            thread::spawn(move || workers.run(|| loads.wait(6, 1, APP_LOAD_TIMEOUT, &workers)))
         };
         thread::sleep(Duration::from_millis(30));
         loads.notify(6, Some(1), 0);
@@ -440,11 +455,14 @@ mod tests {
         // A third team waits first: it must not take the parent's notice.
         {
             let (loads, workers) = (Arc::clone(&loads), workers.clone());
-            thread::spawn(move || workers.run(|| loads.wait(7, 99, &workers)));
+            thread::spawn(move || workers.run(|| loads.wait(7, 99, APP_LOAD_TIMEOUT, &workers)));
         }
         thread::sleep(Duration::from_millis(30));
         loads.notify(7, Some(1), -5);
         thread::sleep(Duration::from_millis(30));
-        assert_eq!(workers.run(|| loads.wait(7, 1, &workers)), Ok(-5));
+        assert_eq!(
+            workers.run(|| loads.wait(7, 1, APP_LOAD_TIMEOUT, &workers)),
+            Ok(-5)
+        );
     }
 }

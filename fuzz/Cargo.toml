@@ -38,3 +38,10 @@ path = "fuzz_targets/package_activation.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "servercalls"
+path = "fuzz_targets/servercalls.rs"
+test = false
+doc = false
+bench = false

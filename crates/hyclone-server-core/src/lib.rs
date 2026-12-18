@@ -14,13 +14,18 @@
 
 mod area;
 mod dispatch;
+#[cfg(any(test, fuzzing))]
+mod driver;
 mod fs_calls;
+mod guest;
 mod image;
 mod ipc;
 mod kmessage;
 mod requests;
 mod runtime;
 mod server;
+#[cfg(any(test, fuzzing))]
+mod simulated;
 mod sys;
 mod team_calls;
 mod thread_info;
@@ -37,6 +42,14 @@ pub use thread_info::ThreadInfo;
 /// Entry points for the fuzz targets in `fuzz/`; not part of the API.
 #[doc(hidden)]
 pub mod fuzzing {
+    #[cfg(any(test, fuzzing))]
+    pub use crate::driver::{BASE, MAX_OPS, MEMORY, Servercalls};
+
+    /// Whether this build has simulated guests (`cfg(test)` or
+    /// `cfg(fuzzing)`): never in a build the server binary links, which
+    /// asserts it.
+    pub const SIMULATED_GUESTS: bool = cfg!(any(test, fuzzing));
+
     /// The names of the changes `PACKAGE_FS_OPERATION_CHANGE_ACTIVATION`'s
     /// parser accepts from the request `buffer` the guest placed at
     /// `address`, or the status it refuses the request with.

@@ -2,12 +2,13 @@
 //! ported yet return `ENOSYS`, as the C++ dispatcher does for unknown ids.
 
 use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS};
-use hyclone_auth::{AttachResult, Peer, RemotePtr};
+use hyclone_auth::{AttachResult, RemotePtr};
 use hyclone_kernel::{GuestIds, Status, TeamId, Teams, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
     area, fs_calls,
+    guest::Peer,
     ipc::{self, Orphans},
     requests,
     server::{Connection, Server},

@@ -18,7 +18,6 @@ use std::{
     thread::Builder,
 };
 
-use hyclone_auth::{Peer, Registry};
 use hyclone_kernel::{Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 use hyclone_vfs::Vfs;
@@ -27,6 +26,7 @@ use crate::{
     area::{AreaTable, SharedMemory},
     dispatch,
     fs_calls::IoContexts,
+    guest::{Guests, Peer},
     image::AppLoads,
     ipc::Objects,
     requests::Requests,
@@ -72,7 +72,7 @@ pub(crate) struct Connection {
 /// The server's state, shared by all connections.
 #[derive(Debug)]
 pub struct Server {
-    pub(crate) registry: Registry,
+    pub(crate) registry: Guests,
     pub(crate) teams: Mutex<Teams>,
     pub(crate) connections: Mutex<HashMap<u64, Connection>>,
     /// Ports and semaphores. Lock order: `teams` before `objects` (see
@@ -107,7 +107,7 @@ impl Server {
     #[must_use]
     pub fn new(workers: usize) -> Self {
         Self {
-            registry: Registry::new(),
+            registry: Guests::new(),
             teams: Mutex::new(Teams::new()),
             connections: Mutex::new(HashMap::new()),
             objects: Mutex::new(Objects::default()),
@@ -122,6 +122,16 @@ impl Server {
             next_connection: AtomicU64::new(1),
             active: AtomicUsize::new(0),
             max_connections: MAX_CONNECTIONS,
+        }
+    }
+
+    /// A server whose guests are simulated processes (see `simulated`):
+    /// only the crate's tests and fuzz builds have them.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn simulated(workers: usize) -> Self {
+        Self {
+            registry: Guests::Simulated(crate::simulated::World::default()),
+            ..Self::new(workers)
         }
     }
 

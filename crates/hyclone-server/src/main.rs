@@ -21,6 +21,16 @@ use std::{path::PathBuf, process::ExitCode, sync::Arc, thread};
 use hyclone_server_core::{RuntimeDir, SHM, Server, default_path};
 use hyclone_vfs::{UserMap, Vfs};
 
+// The server core's simulated guests (its fuzz driver's processes, whose
+// identity and memory are made up) exist only in its own tests and in fuzz
+// builds. The server must never be built with them.
+#[cfg(fuzzing)]
+compile_error!("hyclone_server cannot be built with cfg(fuzzing): it would have simulated guests");
+const _: () = assert!(
+    !hyclone_server_core::fuzzing::SIMULATED_GUESTS,
+    "the server core was built with simulated guests"
+);
+
 /// The prefix's host directory: `$HPREFIX` (created if missing), else
 /// `$HOME/.hprefix` if it exists; canonical.
 fn prefix() -> Option<PathBuf> {

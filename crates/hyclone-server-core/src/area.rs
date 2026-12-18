@@ -74,13 +74,14 @@ use haiku_abi::{
     B_32_BIT_FULL_LOCK, B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_FULL_LOCK, B_LAZY_LOCK,
     B_NAME_TOO_LONG, B_NO_LOCK, B_NO_MEMORY,
 };
-use hyclone_auth::{Plain, ProcessHandle, RemotePtr};
+use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
     AREA_NAME_LENGTH, AreaInfo, Areas, Backing, FileKey, ForkCopy, Status, TeamId, ThreadId,
 };
 use hyclone_proto::ServercallId;
 
 use crate::{
+    guest::Process,
     ipc::{caller, int, size, uint, write},
     server::Server,
     sys::{self, OpenAt, Unlink},
@@ -624,7 +625,7 @@ fn get_next_area_info(
     if server.teams().team(TeamId(team)).is_none() {
         return Err(Status::BAD_VALUE);
     }
-    let process: ProcessHandle = caller(server, pid)?;
+    let process: Process = caller(server, pid)?;
     // The cookie is a pointer-sized address.
     let after: u64 = process
         .read(RemotePtr::new(size(cookie)))

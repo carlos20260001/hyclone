@@ -389,6 +389,29 @@ pub(crate) fn clock_ticks() -> u64 {
     u64::try_from(ticks).ok().filter(|&t| t > 0).unwrap_or(100)
 }
 
+/// The bytes of a plain value, for simulated guests' memory (only in the
+/// crate's tests and fuzz builds, see `simulated`).
+#[cfg(any(test, fuzzing))]
+pub(crate) fn plain_bytes<T: hyclone_auth::Plain>(value: &T) -> &[u8] {
+    // SAFETY: `value` is a valid T of size_of::<T>() bytes, borrowed for
+    // the slice's lifetime, and `T: Plain` has no padding, so every byte
+    // is initialised.
+    unsafe { std::slice::from_raw_parts(std::ptr::from_ref(value).cast::<u8>(), size_of::<T>()) }
+}
+
+/// The plain value whose bytes are `bytes`, if there are exactly as many
+/// as it has (only in the crate's tests and fuzz builds, see `simulated`).
+#[cfg(any(test, fuzzing))]
+pub(crate) fn plain_from<T: hyclone_auth::Plain>(bytes: &[u8]) -> Option<T> {
+    if bytes.len() != size_of::<T>() {
+        return None;
+    }
+    // SAFETY: `bytes` has size_of::<T>() readable bytes (checked above),
+    // `read_unaligned` needs no alignment, and `T: Plain` accepts every
+    // bit pattern.
+    Some(unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<T>()) })
+}
+
 #[cfg(test)]
 mod tests {
     use std::{io, os::fd::AsRawFd, os::unix::net::UnixListener};
