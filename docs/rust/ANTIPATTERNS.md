@@ -769,8 +769,13 @@ Run with `tools/run-checks.sh deny|miri|tsan|all`. Status on 2026-12-13:
   extraction name anything but a single path component. The fuzz
   workspace now has a lock file, which pins `libfuzzer-sys` and its
   dependencies (owners checked like the tools above).
-- **Fuzz target for the servercall dispatcher, loom:** not started; the
-  dispatcher target needs a stand-in for guest memory first.
+- **Fuzz target for the servercall dispatcher** (2026-12-18): `servercalls`
+  (fuzz/README.md), over simulated guests that exist only in `cfg(test)`
+  and `cfg(fuzzing)` builds. First run, 10 minutes, offline in the checks
+  image as an unprivileged container user: 572 282 inputs (about 950 a
+  second; each sets up a scratch prefix), 7 427 edges, no crash, no
+  out-of-memory, no hang, nothing left behind. No new crate.
+- **loom:** not started.
 
 ## Tools considered
 
