@@ -1469,7 +1469,10 @@ fn ioctl(
 /// `address`: each name must point into the request and end there (the
 /// C++ checks; it also reads `itemCount` from a request too short to hold
 /// it). An unknown change type is skipped, as the C++ server logs it.
-fn activation_changes(buffer: &[u8], address: i64) -> Result<Vec<(Activation, Vec<u8>)>, Status> {
+pub(crate) fn activation_changes(
+    buffer: &[u8],
+    address: i64,
+) -> Result<Vec<(Activation, Vec<u8>)>, Status> {
     use package_ops::activation as a;
     let count = take::<4>(buffer, 0)
         .map(u32::from_ne_bytes)

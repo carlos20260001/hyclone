@@ -763,7 +763,14 @@ Run with `tools/run-checks.sh deny|miri|tsan|all`. Status on 2026-12-13:
   allowed beyond the default. One request test waited in a channel
   `recv()`, a raw futex wait where ThreadSanitizer never delivers the
   held-back request signal; it waits in short sleeps now.
-- **Fuzz target for the dispatcher, loom:** not started.
+- **Fuzzing the new code** (2026-12-18, 10 minutes each, offline in the
+  checks image): `hpkgvfs_tree` ran 462 195 inputs and `package_activation`
+  127 114 045, with no crash, no out-of-memory, and no package that made
+  extraction name anything but a single path component. The fuzz
+  workspace now has a lock file, which pins `libfuzzer-sys` and its
+  dependencies (owners checked like the tools above).
+- **Fuzz target for the servercall dispatcher, loom:** not started; the
+  dispatcher target needs a stand-in for guest memory first.
 
 ## Tools considered
 

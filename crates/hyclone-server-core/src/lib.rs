@@ -34,6 +34,23 @@ pub use server::{MAX_CONNECTIONS, Server};
 pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE};
 pub use thread_info::ThreadInfo;
 
+/// Entry points for the fuzz targets in `fuzz/`; not part of the API.
+#[doc(hidden)]
+pub mod fuzzing {
+    /// The names of the changes `PACKAGE_FS_OPERATION_CHANGE_ACTIVATION`'s
+    /// parser accepts from the request `buffer` the guest placed at
+    /// `address`, or the status it refuses the request with.
+    ///
+    /// # Errors
+    ///
+    /// The parser's status code, as the guest would get it.
+    pub fn activation_changes(buffer: &[u8], address: i64) -> Result<Vec<Vec<u8>>, i32> {
+        crate::fs_calls::activation_changes(buffer, address)
+            .map(|changes| changes.into_iter().map(|(_, name)| name).collect())
+            .map_err(|status| status.code())
+    }
+}
+
 use std::{io, path::PathBuf};
 
 /// Why the server could not start.

@@ -15,10 +15,26 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 hpkg = { path = "../crates/hpkg" }
+hpkgvfs = { path = "../crates/hpkgvfs" }
+hyclone-server-core = { path = "../crates/hyclone-server-core" }
 
 [[bin]]
 name = "hpkg_package"
 path = "fuzz_targets/hpkg_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hpkgvfs_tree"
+path = "fuzz_targets/hpkgvfs_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package_activation"
+path = "fuzz_targets/package_activation.rs"
 test = false
 doc = false
 bench = false
