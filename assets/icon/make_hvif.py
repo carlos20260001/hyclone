@@ -20,7 +20,9 @@ What it does:
    preview sheet.
 
 ``--check`` regenerates everything in memory and fails if the files on disk
-differ, without writing anything.
+differ, without writing anything.  ``--dump`` prints the decoded
+``hyclone.hvif`` as text; ``cpp-check/run.sh`` compares that with what the
+icon library's own C++ importer reads.
 """
 
 import math
@@ -1044,7 +1046,45 @@ def make_sheet(renders):
 # ---------------------------------------------------------------------------
 
 
+def _f32(v):
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+def dump(decoded):
+    """Print the decoded icon in the format of cpp-check/dump_hvif.cpp."""
+    lines = []
+    for st in decoded["styles"]:
+        if st["type"] == "solid":
+            lines.append("style solid %d %d %d %d" % st["rgba"])
+            continue
+        m = ("none" if st["matrix"] is None
+             else " ".join("%.9g" % v for v in st["matrix"]))
+        stops = " ".join("%d:%d,%d,%d,%d" % ((off,) + tuple(c))
+                         for off, c in st["stops"])
+        lines.append("style gradient %d matrix %s stops %s"
+                     % (st["kind"], m, stops))
+    for p in decoded["paths"]:
+        lines.append("path closed %d points %d"
+                     % (1 if p["closed"] else 0, len(p["points"])))
+        for cp in p["points"]:
+            lines.append(" pt" + "".join(" %.4f %.4f" % (_f32(x), _f32(y))
+                                          for x, y in cp))
+    for sh in decoded["shapes"]:
+        tr = ("none" if sh["translate"] is None
+              else "%.4f %.4f" % tuple(_f32(v) for v in sh["translate"]))
+        lines.append("shape style %d paths %s hinting %d translate %s "
+                     "matrix %s transformers 0" % (
+                         sh["style"], " ".join(str(r) for r in sh["paths"]),
+                         1 if sh["flags"] & SHAPE_FLAG_HINTING else 0, tr,
+                         "none" if sh["matrix"] is None else "set"))
+    return "\n".join(lines) + "\n"
+
+
 def main(argv):
+    if "--dump" in argv:
+        with open(os.path.join(HERE, "hyclone.hvif"), "rb") as f:
+            sys.stdout.write(dump(decode_hvif(f.read())))
+        return 0
     check_only = "--check" in argv
     design = build_design()
     hvif = encode_hvif(design)
