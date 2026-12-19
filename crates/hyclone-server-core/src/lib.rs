@@ -21,6 +21,8 @@ mod guest;
 mod image;
 mod ipc;
 mod kmessage;
+mod messaging;
+mod notify;
 mod requests;
 mod runtime;
 mod server;

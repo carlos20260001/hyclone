@@ -147,6 +147,13 @@ impl Released {
     }
 }
 
+impl Released {
+    /// Takes `other`'s files into this one.
+    pub(crate) fn absorb(&mut self, mut other: Released) {
+        self.files.append(&mut other.files);
+    }
+}
+
 impl Drop for Released {
     fn drop(&mut self) {
         self.release();
@@ -166,6 +173,108 @@ impl Server {
             files,
         }
     }
+}
+
+/// The team the server's own areas belong to (the messaging areas): the
+/// kernel's, 0, as the C++ server registers them. No guest is team 0, so
+/// no guest can unregister, resize, share or transfer them; any team may
+/// read their information and clone them (they are `B_CLONEABLE_AREA`).
+pub(crate) const KERNEL_TEAM: i32 = 0;
+
+/// Registers a cloneable area of `size` bytes named `name` for the kernel
+/// team, backed by a new file in the shared-memory directory (as the C++
+/// `MessagingArea::Create` does with `RegisterArea` and
+/// `CreateSharedFile`), and returns its id and the open file, for the
+/// server to map. Nothing is left behind on failure.
+///
+/// # Errors
+///
+/// `B_NO_MEMORY`: no shared-memory directory, no area id, or the file
+/// cannot be made.
+pub(crate) fn create_kernel_area(
+    server: &Server,
+    name: &[u8],
+    size: usize,
+) -> Result<(i32, File), Status> {
+    let shm = server.shm.as_ref().ok_or(NO_MEMORY)?;
+    let mut area_name = [0u8; AREA_NAME_LENGTH];
+    let length = name.len().min(AREA_NAME_LENGTH - 1);
+    area_name[..length].copy_from_slice(&name[..length]);
+    let info = AreaInfo {
+        name: area_name,
+        size,
+        lock: B_FULL_LOCK.cast_unsigned(),
+        protection: haiku_abi::B_CLONEABLE_AREA.cast_unsigned(),
+        team: KERNEL_TEAM,
+        ram_size: 0,
+        copy_count: 0,
+        in_count: 0,
+        out_count: 0,
+        address: 0,
+    };
+    let id = server
+        .areas()
+        .register(KERNEL_TEAM, info, haiku_abi::REGION_NO_PRIVATE_MAP)?;
+    let file_name = id.to_string().into_bytes();
+    let made = || -> Result<(FileKey, File), Status> {
+        let file = File::from(
+            sys::open_file_at(shm.dir.as_fd(), &file_name, OpenAt::CreateNew)
+                .map_err(|_| NO_MEMORY)?,
+        );
+        let created = (|| {
+            file.set_len(u64::try_from(size).map_err(|_| NO_MEMORY)?)
+                .map_err(|_| NO_MEMORY)?;
+            identity(&file).map_err(|_| NO_MEMORY)
+        })();
+        match created {
+            Ok(key) => Ok((key, file)),
+            Err(status) => {
+                shm.remove(&file_name);
+                Err(status)
+            }
+        }
+    };
+    let (key, file) = match made() {
+        Ok(made) => made,
+        Err(status) => {
+            delete_kernel_areas(server, &[id]);
+            return Err(status);
+        }
+    };
+    let shared = server
+        .areas()
+        .share(KERNEL_TEAM, id, key, Backing::Name(file_name), true, 0);
+    match shared {
+        Ok(files) => drop(server.released(files)),
+        Err((status, backing)) => {
+            drop(server.released(vec![backing]));
+            delete_kernel_areas(server, &[id]);
+            return Err(status);
+        }
+    }
+    Ok((id, file))
+}
+
+/// Unregisters the kernel team's areas `ids` and removes their files once
+/// the lock is released.
+pub(crate) fn delete_kernel_areas(server: &Server, ids: &[i32]) {
+    let released = take_kernel_areas(server, ids);
+    drop(released);
+}
+
+/// Takes the kernel team's areas `ids` out of the registry and returns
+/// their files, for the caller to drop once its locks are released.
+pub(crate) fn take_kernel_areas(server: &Server, ids: &[i32]) -> Released {
+    let mut files = Vec::new();
+    {
+        let mut areas = server.areas();
+        for &id in ids {
+            if let Ok(released) = areas.unregister(KERNEL_TEAM, id) {
+                files.extend(released);
+            }
+        }
+    }
+    server.released(files)
 }
 
 /// `haiku_area_info` as read from and written into a guest, its padding

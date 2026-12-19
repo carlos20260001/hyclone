@@ -29,6 +29,7 @@ use crate::{
     guest::{Guests, Peer},
     image::AppLoads,
     ipc::Objects,
+    notify::Notify,
     requests::Requests,
     sys::{self, AcceptFailure},
 };
@@ -89,6 +90,9 @@ pub struct Server {
     pub(crate) app_loads: AppLoads,
     /// Requests to guest threads (R2d); its own lock, a leaf.
     pub(crate) requests: Requests,
+    /// System listeners and the messaging service (R2f, see `notify` and
+    /// `messaging`): leaves, shared with what delivers notifications.
+    pub(crate) notify: Arc<Notify>,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     /// The guest's file system tree (R2e); without one, the file-system
@@ -115,6 +119,7 @@ impl Server {
             shm: None,
             app_loads: AppLoads::default(),
             requests: Requests::default(),
+            notify: Arc::new(Notify::default()),
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             vfs: None,

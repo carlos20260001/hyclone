@@ -389,6 +389,115 @@ pub(crate) fn clock_ticks() -> u64 {
     u64::try_from(ticks).ok().filter(|&t| t > 0).unwrap_or(100)
 }
 
+/// A file mapped shared into the server (a messaging area), `len` bytes,
+/// read and written word by word with atomic operations, since the guest
+/// that maps the same file (the registrar) reads and writes it at the same
+/// time. Every access is bounds-checked: one outside the mapping or a
+/// misaligned word does nothing (and reads 0). Unmapped on drop.
+#[derive(Debug)]
+pub(crate) struct SharedMapping {
+    base: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the mapping is plain shared memory owned by this value; every
+// access goes through atomic operations or volatile-free copies into it
+// that never create references, so moving it to another thread, or
+// sharing it, cannot cause a data race in this process's memory model.
+unsafe impl Send for SharedMapping {}
+// SAFETY: as above: `&self` methods only perform atomic accesses.
+unsafe impl Sync for SharedMapping {}
+
+impl SharedMapping {
+    /// Maps the first `len` bytes of `fd` (a regular file at least that
+    /// long), readable and writable, shared.
+    pub(crate) fn map(fd: BorrowedFd<'_>, len: usize) -> io::Result<Self> {
+        if len == 0 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: a new mapping chosen by the kernel (no address given), of
+        // a descriptor this call borrows; no existing memory is touched.
+        let address = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let base = std::ptr::NonNull::new(address.cast::<u8>())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+        Ok(Self { base, len })
+    }
+
+    /// The atomic word at `offset`, if it lies in the mapping and is
+    /// aligned.
+    fn word(&self, offset: usize) -> Option<&std::sync::atomic::AtomicI32> {
+        if !offset.is_multiple_of(4) || offset.checked_add(4)? > self.len {
+            return None;
+        }
+        // SAFETY: `offset + 4 <= len`, so the 4 bytes lie in the mapping,
+        // which lives as long as `self`; the mapping is page-aligned and
+        // `offset` a multiple of 4, so the pointer is aligned for an
+        // `AtomicI32`; the memory is only ever accessed atomically by this
+        // process (the guest's accesses are another process's).
+        Some(unsafe {
+            std::sync::atomic::AtomicI32::from_ptr(self.base.as_ptr().add(offset).cast::<i32>())
+        })
+    }
+
+    /// The word at `offset` (0 outside the mapping).
+    pub(crate) fn load(&self, offset: usize) -> i32 {
+        self.word(offset)
+            .map_or(0, |w| w.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Stores `value` at `offset` (nothing outside the mapping).
+    pub(crate) fn store(&self, offset: usize, value: i32) {
+        if let Some(w) = self.word(offset) {
+            w.store(value, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Adds `delta` to the word at `offset` and returns its old value
+    /// (`None` outside the mapping).
+    pub(crate) fn fetch_add(&self, offset: usize, delta: i32) -> Option<i32> {
+        self.word(offset)
+            .map(|w| w.fetch_add(delta, std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Copies `bytes` to `offset`, a word at a time with atomic stores (the
+    /// last word padded with the bytes already there), if it all lies in
+    /// the mapping and `offset` is aligned.
+    pub(crate) fn copy_in(&self, offset: usize, bytes: &[u8]) {
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return;
+        };
+        if end > self.len || !offset.is_multiple_of(4) {
+            return;
+        }
+        for (index, chunk) in bytes.chunks(4).enumerate() {
+            let at = offset + index * 4;
+            let mut value = self.load(at).to_ne_bytes();
+            value[..chunk.len()].copy_from_slice(chunk);
+            self.store(at, i32::from_ne_bytes(value));
+        }
+    }
+}
+
+impl Drop for SharedMapping {
+    fn drop(&mut self) {
+        // SAFETY: `base` and `len` are the mapping `map` made, unmapped
+        // once, here; no reference into it outlives `self`.
+        unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
+    }
+}
+
 /// The bytes of a plain value, for simulated guests' memory (only in the
 /// crate's tests and fuzz builds, see `simulated`).
 #[cfg(any(test, fuzzing))]

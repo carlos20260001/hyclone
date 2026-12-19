@@ -161,6 +161,12 @@ impl Semaphore {
         self.lock().team
     }
 
+    /// Gives the semaphore to `team` (the debugger, for a team's debugger
+    /// write lock: `register_nub`), so it goes with that team.
+    pub fn set_owner(&self, team: i32) {
+        self.lock().team = team;
+    }
+
     /// The semaphore's state, for `get_sem_info`.
     #[must_use]
     pub fn info(&self) -> SemaphoreInfo {
