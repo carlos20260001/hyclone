@@ -339,7 +339,7 @@ impl<'a> Run<'a> {
     /// A new process for `PROCESSES[index]`, existing from now on.
     fn spawn(&self, index: usize) -> Arc<Simulated> {
         let (pid, parent, threads) = PROCESSES.get(index).copied().unwrap_or_default();
-        let (uid, gid) = self.server.owner;
+        let (uid, gid) = self.server.users.host_owner();
         // The third process belongs to another user.
         let other = u32::from(index == 2);
         let ids = Ids {

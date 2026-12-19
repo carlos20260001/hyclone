@@ -21,6 +21,8 @@ pub const SOCKET: &str = "server.sock";
 pub const SHM: &str = "shm";
 /// The directory of `ramfs` volumes.
 pub const RAMFS: &str = "ramfs";
+/// The log of a detached server.
+pub const LOG: &str = "server.log";
 
 /// The runtime directory: `HYCLONE_RUNTIME_DIR` when it is an absolute path,
 /// otherwise `/run/user/<uid>/hyclone` (as `shared_headers/hyclone_paths.h`).
@@ -120,6 +122,38 @@ impl RuntimeDir {
         sys::set_mode(ramfs.as_fd(), 0o700).map_err(|_| refuse())?;
         clear(&ramfs);
         Ok((ramfs, path))
+    }
+
+    /// Detaches the server from its terminal and parent (the C++ server
+    /// without `--foreground`): `daemon(0, 0)`, then the standard error
+    /// stream goes to [`LOG`] in this directory (truncated, mode 0600, no
+    /// symlink followed). The process that returns is a new one, so call
+    /// this before the socket exists and before any thread is started:
+    /// clients name the serving process as their only allowed tracer
+    /// (`get_server_pid`). Paths given relative to the working directory
+    /// must be resolved first (it becomes `/`).
+    ///
+    /// # Errors
+    ///
+    /// `daemon` failed (the process did not detach). A log that cannot be
+    /// opened is reported on the old standard error and not an error.
+    pub fn detach(&self) -> Result<(), ServerError> {
+        sys::daemonize().map_err(ServerError::io("detach from", &self.path))?;
+        if let Err(e) = sys::redirect_stderr_to(self.dir.as_fd(), LOG.as_bytes()) {
+            eprintln!(
+                "hyclone_server: cannot open {}: {e}",
+                self.path.join(LOG).display()
+            );
+        }
+        Ok(())
+    }
+
+    /// The socket systemd passed (socket activation), if any: take it
+    /// before [`RuntimeDir::detach`], which changes the process id the
+    /// activation variables name; [`RuntimeDir::listen`] then uses it.
+    #[must_use]
+    pub fn take_activation(&self) -> Option<UnixListener> {
+        sys::activation_socket()
     }
 
     /// The listening socket: systemd's (socket activation) or a new one at

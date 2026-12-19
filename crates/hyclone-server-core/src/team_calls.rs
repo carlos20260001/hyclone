@@ -68,9 +68,9 @@ use hyclone_kernel::{
     IdTable, MAX_NAME, Mail, Status, Team, TeamId, TeamInfo, Teams, ThreadEvents, ThreadId, Timeout,
 };
 use hyclone_proto::ServercallId;
+use hyclone_vfs::UserMap;
 
 use crate::{
-    dispatch::guest_id,
     guest::{self, Process},
     image,
     ipc::{Orphans, caller, int, size, uint, write},
@@ -236,9 +236,8 @@ impl TeamInfoAbi {
     }
 
     /// Fills what is still 0 (or, for the uid, -1) from `/proc`, as
-    /// `server_fill_team_info` does; `owner` is the server's user and group,
-    /// the guest's 0.
-    fn fill_from_proc(&mut self, owner: (u32, u32)) {
+    /// `server_fill_team_info` does, with ids through the user map.
+    fn fill_from_proc(&mut self, users: &UserMap) {
         if self.team == 0 {
             self.team = i32::try_from(std::process::id()).unwrap_or(0);
         }
@@ -266,8 +265,8 @@ impl TeamInfoAbi {
         if self.uid == u32::MAX {
             use std::os::unix::fs::MetadataExt;
             if let Ok(meta) = std::fs::metadata(&proc) {
-                self.uid = guest_id(meta.uid(), owner.0);
-                self.gid = guest_id(meta.gid(), owner.1);
+                self.uid = users.guest_uid(meta.uid());
+                self.gid = users.guest_gid(meta.gid());
             }
         }
     }
@@ -389,7 +388,7 @@ fn get_team_info(server: &Server, pid: i32, team: i32, address: i64) -> Result<(
         TeamInfoAbi::of(teams.team(team_id(pid, team)).ok_or(Status::BAD_TEAM_ID)?)
     };
     // /proc is read with no lock held.
-    info.fill_from_proc(server.owner);
+    info.fill_from_proc(&server.users);
     write(&caller(server, pid)?, address, &info)
 }
 
@@ -417,7 +416,7 @@ fn get_next_team_info(server: &Server, pid: i32, cookie: i64, address: i64) -> R
         write(&process, cookie, &-1i32)?;
         return Err(Status::BAD_VALUE);
     };
-    info.fill_from_proc(server.owner);
+    info.fill_from_proc(&server.users);
     write(&process, cookie, &next)?;
     write(&process, address, &info)
 }
@@ -758,15 +757,16 @@ pub(crate) fn team_emptied_locked(server: &Server, teams: &mut Teams, pid: i32) 
 /// [`unlock_forked`] only after the child's shared files are copied, as
 /// `Process::Fork` does, since the child opens them as soon as it runs.
 pub(crate) fn forked_locked(teams: &mut Teams, parent: i32, child: i32) {
-    let Some((images, info)) = teams
+    let Some((images, info, groups)) = teams
         .team(TeamId(parent))
-        .map(|team| (team.images.clone(), team.info))
+        .map(|team| (team.images.clone(), team.info, team.groups.clone()))
     else {
         return;
     };
     if let Some(team) = teams.team_mut(TeamId(child)) {
         team.images = images;
         team.info = info;
+        team.groups = groups;
     }
 }
 

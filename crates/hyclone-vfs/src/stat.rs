@@ -7,7 +7,7 @@ use haiku_abi::{
     B_STAT_SIZE, B_STAT_UID, HAIKU_UTIME_NOW,
 };
 
-use crate::sys::Time;
+use crate::{sys::Time, users::UserMap};
 
 /// A node's information (`haiku_stat`), with the VFS's device and inode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,50 +60,6 @@ pub fn host_inode(dev: u64, ino: u64) -> i64 {
     result
 }
 
-/// How host user and group ids map to the guest's: the server's own
-/// user and group are the guest's 0 (`server_usermap.cpp` maps its owner
-/// to the system's single user); others pass through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UserMap {
-    /// The host user the server runs as.
-    pub uid: u32,
-    /// The host group the server runs as.
-    pub gid: u32,
-}
-
-impl UserMap {
-    /// The map for a server running as this process's user and group.
-    #[must_use]
-    pub fn of_this_process() -> Self {
-        let (uid, gid) = crate::sys::current_user();
-        Self { uid, gid }
-    }
-
-    /// The guest's view of a host user.
-    #[must_use]
-    pub fn guest_uid(self, host: u32) -> u32 {
-        if host == self.uid { 0 } else { host }
-    }
-
-    /// The guest's view of a host group.
-    #[must_use]
-    pub fn guest_gid(self, host: u32) -> u32 {
-        if host == self.gid { 0 } else { host }
-    }
-
-    /// The host user for a guest's.
-    #[must_use]
-    pub fn host_uid(self, guest: u32) -> u32 {
-        if guest == 0 { self.uid } else { guest }
-    }
-
-    /// The host group for a guest's.
-    #[must_use]
-    pub fn host_gid(self, guest: u32) -> u32 {
-        if guest == 0 { self.gid } else { guest }
-    }
-}
-
 /// Saturating conversion of a host count to the guest's `int64`.
 fn wide(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
@@ -111,7 +67,7 @@ fn wide(value: u64) -> i64 {
 
 impl Stat {
     /// A host node's information in the device `dev`.
-    pub(crate) fn from_host(host: &libc::stat, dev: i32, users: UserMap) -> Self {
+    pub(crate) fn from_host(host: &libc::stat, dev: i32, users: &UserMap) -> Self {
         Self {
             dev,
             ino: host_inode(host.st_dev, host.st_ino),
@@ -259,7 +215,7 @@ impl FsInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{UserMap, host_inode};
+    use super::host_inode;
 
     #[test]
     fn inode_hash_matches_the_cpp_one() {
@@ -278,18 +234,5 @@ mod tests {
             expected = expected.wrapping_mul(65599);
         }
         assert_eq!(host_inode(0xff, 0), expected);
-    }
-
-    #[test]
-    fn the_owner_is_the_guests_root() {
-        let users = UserMap {
-            uid: 1000,
-            gid: 100,
-        };
-        assert_eq!(users.guest_uid(1000), 0);
-        assert_eq!(users.guest_uid(5), 5);
-        assert_eq!(users.host_uid(0), 1000);
-        assert_eq!(users.guest_gid(100), 0);
-        assert_eq!(users.host_gid(7), 7);
     }
 }

@@ -141,6 +141,34 @@ pub(crate) fn open_file_at(dir: BorrowedFd<'_>, name: &[u8], how: OpenAt) -> io:
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// `daemon(0, 0)`: the process forks, the parent exits, and the child
+/// becomes a session leader with its working directory at `/` and its
+/// standard streams on `/dev/null` (as the C++ server detaches).
+///
+/// Must be called while the process has one thread: only the calling
+/// thread exists in the child.
+pub(crate) fn daemonize() -> io::Result<()> {
+    // SAFETY: daemon touches no memory of ours; the caller guarantees the
+    // process is single-threaded, so the child is a consistent copy.
+    check(unsafe { libc::daemon(0, 0) }).map(drop)
+}
+
+/// Opens (creating or truncating, mode 0600) the file `name` in `dir`,
+/// never through a symlink, and makes it the standard error stream.
+pub(crate) fn redirect_stderr_to(dir: BorrowedFd<'_>, name: &[u8]) -> io::Result<()> {
+    let name = cstring(name)?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mode: libc::c_uint = 0o600;
+    // SAFETY: `name` is NUL-terminated and outlives the call; the mode is
+    // the variadic third argument openat expects with O_CREAT.
+    let fd = check(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode) })?;
+    // SAFETY: openat returned a new descriptor this function now owns.
+    let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: dup2 onto the standard error number replaces that descriptor
+    // atomically; `file` stays open until the call returns.
+    check(unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) }).map(drop)
+}
+
 /// Whether this process may open the file behind `fd` for reading, and for
 /// writing too if `write`: `faccessat` on its `/proc/self/fd` link with the
 /// effective ids. It checks what an `open` through that link would, without

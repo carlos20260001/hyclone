@@ -31,8 +31,9 @@ use haiku_abi::{B_FS_HAS_ATTR, B_FS_IS_PERSISTENT, B_FS_IS_SHARED};
 use crate::{
     packages::{MountType, PACKAGES, PackageVolume},
     path::VfsPath,
-    stat::{FsInfo, UserMap},
+    stat::FsInfo,
     sys::{self, Unlink},
+    users::{HostDb, MAX_DB, UserMap},
     vfs::{ATTRIBUTES, Hidden, INSTALLED_PACKAGES, Vfs},
 };
 
@@ -89,6 +90,34 @@ fn replace_file(dir: BorrowedFd<'_>, name: &[u8], bytes: &[u8]) -> io::Result<()
         Err(e) => return Err(e),
     }
     sys::create_file(dir, name, 0o644)?.write_all(bytes)
+}
+
+/// Rewrites the prefix's `boot/system/etc/passwd` and `group` from the
+/// user map (the C++ `server_setup_usermap`; see `users`). Runs before the
+/// volumes are mounted, as in the C++ server, so the home directory comes
+/// from the new `passwd`. The files are read and replaced through
+/// descriptors: a symlink in their place is replaced, never followed, and
+/// a file that is not a regular one counts as empty.
+///
+/// # Errors
+///
+/// The `etc` directory cannot be made, or a file cannot be written.
+pub fn write_user_files(prefix: &Path, users: &UserMap, db: &HostDb) -> io::Result<()> {
+    std::fs::create_dir_all(prefix)?;
+    let prefix_fd = sys::open_root(prefix)?;
+    let etc = make_dirs(prefix_fd.as_fd(), &[b"boot", b"system", b"etc"])?;
+    let read = |name: &[u8]| -> Vec<u8> {
+        let mut text = Vec::new();
+        if let Ok(file) = sys::open_file(etc.as_fd(), name, false)
+            && file.take(MAX_DB).read_to_end(&mut text).is_err()
+        {
+            text.clear();
+        }
+        text
+    };
+    let (passwd, group) = users.prefix_files(db, &read(b"passwd"), &read(b"group"));
+    replace_file(etc.as_fd(), b"passwd", &passwd)?;
+    replace_file(etc.as_fd(), b"group", &group)
 }
 
 /// The home directory of user 0 in the prefix's `passwd`.

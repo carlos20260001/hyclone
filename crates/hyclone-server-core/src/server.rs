@@ -13,14 +13,14 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
     },
     thread::Builder,
 };
 
 use hyclone_kernel::{TeamId, Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
-use hyclone_vfs::Vfs;
+use hyclone_vfs::{UserMap, Vfs};
 
 use crate::{
     area::{AreaTable, SharedMemory},
@@ -107,13 +107,21 @@ pub struct Server {
     /// Who debugs whom (R2f, see `debug`): a leaf.
     pub(crate) debug: Debug,
     pub(crate) workers: Workers,
-    pub(crate) owner: (u32, u32),
+    /// How host ids map to the guest's (`users` of `hyclone-vfs`): the
+    /// minimal map unless [`Server::with_users`] gave the full one.
+    pub(crate) users: UserMap,
     /// The guest's file system tree (R2e); without one, the file-system
     /// calls are `ENOSYS`.
     pub(crate) vfs: Option<Arc<Vfs>>,
     /// Each team's root, working directory and descriptors (see
     /// `fs_calls`). Lock order: `teams` before `io`; a leaf.
     pub(crate) io: Mutex<IoContexts>,
+    /// The scheduler mode guests set and read (`set_scheduler_mode`);
+    /// nothing else uses it, as in the C++ server.
+    pub(crate) scheduler_mode: AtomicI32,
+    /// Whether `shutdown` ends the server process (the binary's choice,
+    /// [`Server::with_shutdown`]); otherwise it is refused.
+    exit_on_shutdown: AtomicBool,
     next_connection: AtomicU64,
     active: AtomicUsize,
     max_connections: usize,
@@ -137,9 +145,14 @@ impl Server {
             notify,
             debug: Debug::default(),
             workers: Workers::new(workers),
-            owner: crate::sys::user(),
+            users: {
+                let (uid, gid) = crate::sys::user();
+                UserMap::owner(uid, gid)
+            },
             vfs: None,
             io: Mutex::new(IoContexts::new()),
+            scheduler_mode: AtomicI32::new(0),
+            exit_on_shutdown: AtomicBool::new(false),
             next_connection: AtomicU64::new(1),
             active: AtomicUsize::new(0),
             max_connections: MAX_CONNECTIONS,
@@ -172,6 +185,39 @@ impl Server {
     pub fn with_shared_memory(mut self, dir: OwnedFd, path: &Path) -> Self {
         self.shm = Some(Arc::new(SharedMemory::new(dir, path)));
         self
+    }
+
+    /// The same server, mapping user and group ids with `users` (give the
+    /// VFS the same map).
+    #[must_use]
+    pub fn with_users(mut self, users: UserMap) -> Self {
+        self.users = users;
+        self
+    }
+
+    /// The same server, ending its process when a guest calls `shutdown`,
+    /// as the C++ server does (every guest is the system's root).
+    #[must_use]
+    pub fn with_shutdown(self) -> Self {
+        self.exit_on_shutdown.store(true, Ordering::Relaxed);
+        self
+    }
+
+    /// `shutdown`: ends the process with status 0 if the binary allowed it
+    /// (no reply is sent, as in the C++ server); otherwise refused.
+    pub(crate) fn shutdown(&self, restart: bool) -> Result<(), hyclone_kernel::Status> {
+        if !self.exit_on_shutdown.load(Ordering::Relaxed) {
+            return Err(hyclone_kernel::Status::NOT_ALLOWED);
+        }
+        eprintln!(
+            "Shutdown requested by a guest{}",
+            if restart {
+                " (restart is not supported)"
+            } else {
+                ""
+            }
+        );
+        std::process::exit(0)
     }
 
     /// The same server, serving the guest file system tree `vfs`.

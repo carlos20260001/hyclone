@@ -58,14 +58,7 @@ impl Scratch {
 
     fn vfs(&self) -> Vfs {
         let me = fs::metadata("/proc/self").unwrap();
-        Vfs::standard(
-            &self.prefix(),
-            UserMap {
-                uid: me.uid(),
-                gid: me.gid(),
-            },
-        )
-        .unwrap()
+        Vfs::standard(&self.prefix(), UserMap::owner(me.uid(), me.gid())).unwrap()
     }
 }
 
@@ -457,10 +450,13 @@ fn activation_changes_remove_and_extract() {
     )
     .unwrap();
     assert!(tool.is_file());
-    let before = fs::metadata(&tool).unwrap().ino();
+    // Held open, so its inode number cannot be reused by the new file.
+    let old = fs::File::open(&tool).unwrap();
+    let before = old.metadata().unwrap().ino();
     vfs.change_package_activation(&root, volume, &[(Activation::Reactivate, name)])
         .unwrap();
     assert_ne!(fs::metadata(&tool).unwrap().ino(), before);
+    drop(old);
 }
 
 #[test]
