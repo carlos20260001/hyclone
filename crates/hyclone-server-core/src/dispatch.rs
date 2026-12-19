@@ -7,9 +7,9 @@ use hyclone_kernel::{GuestIds, Status, TeamId, Teams, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
-    area, fs_calls,
+    area, debug, fs_calls,
     guest::Peer,
-    ipc::{self, Orphans, int, uint},
+    ipc::{self, Orphans, int, size, uint},
     messaging, node_monitor,
     notify::{self, Event, Notices, TeamEvent, ThreadEvent},
     requests,
@@ -22,6 +22,7 @@ use crate::{
 /// thread joins it when a servercall first needs it.)
 struct Context {
     pid: i32,
+    tid: i32,
 }
 
 /// A handler's outcome; [`reply`] turns it into the wire's status word.
@@ -102,6 +103,28 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     context.pid,
                     (int(a1), uint(a2)),
                 )),
+                ServercallId::DebugOutput => reply(debug::debug_output(
+                    server,
+                    (context.pid, context.tid),
+                    a1,
+                    size(a2),
+                )),
+                ServercallId::InstallDefaultDebugger => {
+                    reply(debug::install_default_debugger(server, int(a1)))
+                }
+                ServercallId::InstallTeamDebugger => value(debug::install_team_debugger(
+                    server,
+                    context.pid,
+                    int(a1),
+                    int(a2),
+                )),
+                ServercallId::RegisterNub => reply(debug::register_nub(
+                    server,
+                    context.pid,
+                    int(a1),
+                    int(a2),
+                    int(request.args[2]),
+                )),
                 ServercallId::StopWatchingSystem => reply(notify::stop_watching(
                     server,
                     context.pid,
@@ -134,9 +157,9 @@ fn claim_is_peers(peer: &Peer, pid: i64, tid: i64) -> bool {
 /// The established connection's process and thread, if its process is still
 /// held.
 fn context(server: &Server, connection: u64) -> Option<Context> {
-    let Connection { pid, .. } = *server.connections().get(&connection)?;
+    let Connection { pid, tid, .. } = *server.connections().get(&connection)?;
     server.teams().team(TeamId(pid))?;
-    Some(Context { pid })
+    Some(Context { pid, tid })
 }
 
 /// The guest's view of a host id: the server's own user and group are the

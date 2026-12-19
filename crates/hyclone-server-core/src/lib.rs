@@ -13,6 +13,7 @@
 //! other call returns `ENOSYS`.
 
 mod area;
+mod debug;
 mod dispatch;
 #[cfg(any(test, fuzzing))]
 mod driver;
@@ -33,12 +34,13 @@ mod sys;
 mod team_calls;
 mod thread_info;
 
+pub use debug::MAX_OUTPUT as MAX_DEBUG_OUTPUT;
 pub use fs_calls::{MAX_DIRENT, MAX_FDS, MAX_IOCTL_BUFFER};
 pub use image::APP_LOAD_TIMEOUT;
 pub use ipc::MAX_MESSAGE_SIZE;
 pub use requests::{REQUEST_TIMEOUT, request_signal};
 pub use runtime::{RAMFS, RuntimeDir, SHM, SOCKET, default_path};
-pub use server::{MAX_CONNECTIONS, Server};
+pub use server::{MAX_CONNECTIONS, REAP_INTERVAL, Server};
 pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE};
 pub use thread_info::ThreadInfo;
 

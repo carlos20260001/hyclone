@@ -43,7 +43,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use hyclone_kernel::Status;
+use hyclone_kernel::{Message, Port, Semaphore, Status, Timeout, Workers};
 
 use crate::{kmessage::KMessage, messaging::Messaging, server::Server};
 
@@ -97,6 +97,16 @@ pub(crate) enum Event {
     Team(TeamEvent, i32),
     /// A thread event: the thread and its team.
     Thread(ThreadEvent, i32, i32),
+    /// A message for a team's debugger (R2f, `debug`): written to its port
+    /// without waiting, under its write lock if that can be taken at once.
+    Debugger {
+        /// The debugger's port.
+        port: Arc<Port>,
+        /// The debugged team's debugger write lock, if it has one.
+        lock: Option<Arc<Semaphore>>,
+        /// The message.
+        message: Message,
+    },
 }
 
 impl Event {
@@ -124,6 +134,7 @@ impl Event {
             Self::Thread(ThreadEvent::Renamed, thread, team) => {
                 (5, b"thread", thread, team, WATCH_THREAD_PROPERTIES)
             }
+            Self::Debugger { .. } => return None,
         })
     }
 }
@@ -268,6 +279,15 @@ impl Notify {
 
     /// Delivers `event` (no lock may be held by the caller but leaves).
     fn deliver(&self, event: Event) {
+        if let Event::Debugger {
+            port,
+            lock,
+            message,
+        } = event
+        {
+            deliver_to_debugger(&port, lock.as_deref(), message);
+            return;
+        }
         let Some((opcode, kind, object, team, flags)) = event.system() else {
             return;
         };
@@ -279,6 +299,20 @@ impl Notify {
         message.add_i32(b"opcode", opcode);
         message.add_i32(kind, object);
         self.messaging.send(message.bytes(), &targets);
+    }
+}
+
+/// Writes `message` to a debugger's `port` without waiting: under the
+/// debugged team's write lock if it can be taken at once (the C++ server
+/// waits for it, and for room in the port, for ever), else without it (a
+/// message is written whole either way). A full or deleted port loses the
+/// message.
+fn deliver_to_debugger(port: &Port, lock: Option<&Semaphore>, message: Message) {
+    let workers = Workers::new(1);
+    let locked = lock.is_some_and(|lock| lock.acquire(1, Timeout::Immediate, &workers).is_ok());
+    let _ = port.write(message, Timeout::Immediate, &workers);
+    if locked && let Some(lock) = lock {
+        let _ = lock.release(1);
     }
 }
 

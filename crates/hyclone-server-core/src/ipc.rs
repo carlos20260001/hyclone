@@ -200,6 +200,12 @@ impl Server {
         let removed = teams.remove_team(TeamId(pid));
         crate::fs_calls::team_removed_locked(self, pid);
         let mut orphans = self.orphan_objects(pid);
+        let nub_port = removed.as_ref().map_or(-1, |t| t.info.debugger_nub_port);
+        let (debugger, nub) = self.end_debugging_locked(pid, nub_port);
+        orphans.ports.extend(nub);
+        if let Some(event) = debugger {
+            orphans.notices.push(event);
+        }
         orphans.notices.push(Event::Team(TeamEvent::Removed, pid));
         for thread in removed.iter().flat_map(|team| team.threads()) {
             orphans

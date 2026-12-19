@@ -103,10 +103,16 @@ impl Registry {
     /// sweep (and holds at least 64), so calling it after every attach costs
     /// O(1) liveness checks per attach.
     pub fn sweep(&self) -> Vec<i32> {
-        let mut table = self.table();
-        if table.processes.len() < table.next_sweep.max(MIN_SWEEP) {
+        if self.len() < self.table().next_sweep.max(MIN_SWEEP) {
             return Vec::new();
         }
+        self.sweep_now()
+    }
+
+    /// [`Registry::sweep`] now, whatever the table's size: one liveness
+    /// check per held process (for a periodic look for the dead).
+    pub fn sweep_now(&self) -> Vec<i32> {
+        let mut table = self.table();
         let mut dead = Vec::new();
         table.processes.retain(|&pid, pidfd| {
             let alive = pidfd.is_alive();

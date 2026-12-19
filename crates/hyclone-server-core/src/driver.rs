@@ -575,6 +575,7 @@ impl<'a> Run<'a> {
             server.nodes.is_empty(),
             "a node listener or host watch is left"
         );
+        assert!(server.debug.is_empty(), "a debugger record is left");
         self.replies
     }
 }

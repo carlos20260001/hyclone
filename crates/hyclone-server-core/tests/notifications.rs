@@ -600,3 +600,30 @@ fn mounts_are_announced_and_watches_are_bounded_per_team() {
         "a thread of the same team stops its team's listener"
     );
 }
+
+#[test]
+fn debug_output_and_the_default_debugger() {
+    let harness = Harness::new(1);
+    let mut client = harness.client();
+    let line = b"hello from the guest\n\x1b[31m";
+    assert_eq!(
+        client.call(Call::DebugOutput, &[address(line), length(line)]),
+        0
+    );
+    // A huge length reads only the first bytes: those of a real buffer.
+    let big = vec![b'x'; hyclone_server_core::MAX_DEBUG_OUTPUT];
+    assert_eq!(
+        client.call(Call::DebugOutput, &[address(&big[..]), 1 << 40]),
+        0
+    );
+    assert_eq!(
+        client.call(Call::DebugOutput, &[16, 4]),
+        i64::from(haiku_abi::B_BAD_ADDRESS)
+    );
+    assert_eq!(
+        client.call(Call::InstallDefaultDebugger, &[999_999]),
+        i64::from(B_BAD_PORT_ID)
+    );
+    let port = client.create_port(b"default debugger");
+    assert_eq!(client.call(Call::InstallDefaultDebugger, &[port]), 0);
+}

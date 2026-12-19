@@ -302,6 +302,14 @@ impl Guests {
         }
     }
 
+    /// `Registry::sweep_now`.
+    pub(crate) fn sweep_now(&self) -> Vec<i32> {
+        match self {
+            Self::Kernel(registry) => registry.sweep_now(),
+            Self::Simulated(world) => world.sweep(),
+        }
+    }
+
     /// `Registry::detach`.
     pub(crate) fn detach(&self, pid: i32) {
         match self {
