@@ -1513,10 +1513,8 @@ pub(crate) fn activation_changes(
             0 => Activation::Activate,
             1 => Activation::Deactivate,
             2 => Activation::Reactivate,
-            _ => {
-                eprintln!("Unknown activation change type: {kind}");
-                continue;
-            }
+            // Skipped without a log line: a guest decides how many.
+            _ => continue,
         };
         changes.push((change, name));
     }

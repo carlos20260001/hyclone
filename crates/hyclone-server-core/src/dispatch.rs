@@ -3,7 +3,7 @@
 
 use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS};
 use hyclone_auth::{AttachResult, RemotePtr};
-use hyclone_kernel::{GuestIds, Status, TeamId, Teams, ThreadId, status_word};
+use hyclone_kernel::{GuestIds, RateLimit, Status, TeamId, Teams, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
@@ -18,6 +18,11 @@ use crate::{
     team_calls,
     thread_info::ThreadInfo,
 };
+
+/// Refused `connect` and `request_ack` claims: any client can make them
+/// in a loop.
+static REFUSED_CLAIMS: RateLimit =
+    RateLimit::new("refused claims", 32, 10, std::time::Duration::from_secs(60));
 
 /// The context of a call on an established connection. (The calling
 /// thread joins it when a servercall first needs it.)
@@ -52,7 +57,9 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 return i64::from(B_NOT_ALLOWED);
             };
             if !claim_is_peers(peer, a1, a2) {
-                eprintln!("Connection {connection} claimed pid {pid} tid {tid}: refused");
+                REFUSED_CLAIMS.log(format_args!(
+                    "Connection {connection} claimed pid {pid} tid {tid}: refused"
+                ));
                 return i64::from(B_NOT_ALLOWED);
             }
             value(requests::acknowledge(server, connection, (pid, tid)))
@@ -167,7 +174,9 @@ fn context(server: &Server, connection: u64) -> Option<Context> {
 
 fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) -> CallResult {
     if !claim_is_peers(peer, pid, tid) {
-        eprintln!("Connection {connection} claimed pid {pid} tid {tid}: refused");
+        REFUSED_CLAIMS.log(format_args!(
+            "Connection {connection} claimed pid {pid} tid {tid}: refused"
+        ));
         return Err(Status::NOT_ALLOWED);
     }
     // The claim matched the peer's own thread, so it fits.

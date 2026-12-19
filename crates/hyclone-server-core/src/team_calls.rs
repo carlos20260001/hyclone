@@ -65,7 +65,8 @@ use haiku_abi::{
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
-    IdTable, MAX_NAME, Mail, Status, Team, TeamId, TeamInfo, Teams, ThreadEvents, ThreadId, Timeout,
+    IdTable, MAX_NAME, Mail, RateLimit, Status, Team, TeamId, TeamInfo, Teams, ThreadEvents,
+    ThreadId, Timeout,
 };
 use hyclone_proto::ServercallId;
 use hyclone_vfs::UserMap;
@@ -78,6 +79,9 @@ use crate::{
     sys::{self, Policy},
     thread_info::ThreadInfo,
 };
+
+/// `exec` waits that ran out: a guest can exec in a loop.
+static EXEC_WAITS: RateLimit = RateLimit::new("exec waits", 32, 10, Duration::from_secs(60));
 
 /// The largest `send_data` buffer, in bytes (the system's
 /// `THREAD_MAX_MESSAGE_SIZE`).
@@ -719,7 +723,9 @@ pub(crate) fn wait_for_exec(server: &Server, pid: i32) {
             &server.workers,
         )
     {
-        eprintln!("Team {pid}: the image before exec did not end; going on without it");
+        EXEC_WAITS.log(format_args!(
+            "Team {pid}: the image before exec did not end; going on without it"
+        ));
         events.set_exec(false);
     }
 }

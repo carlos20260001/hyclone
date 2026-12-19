@@ -18,7 +18,7 @@ use std::{
     thread::Builder,
 };
 
-use hyclone_kernel::{TeamId, Teams, Workers};
+use hyclone_kernel::{RateLimit, TeamId, Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 use hyclone_vfs::{UserMap, Vfs};
 
@@ -55,6 +55,15 @@ pub const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1)
 /// How long `serve` waits after `accept` fails for lack of descriptors or
 /// memory, so it does not spin.
 const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Rejected connections: a client can connect in a loop, and a server out
+/// of threads rejects every attempt.
+static REJECTED: RateLimit = RateLimit::new(
+    "rejected connections",
+    32,
+    10,
+    std::time::Duration::from_secs(60),
+);
 
 /// A place among [`MAX_CONNECTIONS`], held while a connection is served.
 struct ConnectionPlace(Arc<Server>);
@@ -282,15 +291,15 @@ impl Server {
             let peer = match Peer::of(&stream) {
                 Ok(peer) => peer,
                 Err(e) => {
-                    eprintln!("Rejecting connection: {e}");
+                    REJECTED.log(format_args!("Rejecting connection: {e}"));
                     continue;
                 }
             };
             let Some(place) = self.take_place() else {
-                eprintln!(
+                REJECTED.log(format_args!(
                     "Rejecting connection: {} connections already",
                     self.max_connections
-                );
+                ));
                 continue;
             };
             let id = self.next_connection.fetch_add(1, Ordering::Relaxed);
@@ -303,7 +312,7 @@ impl Server {
                 });
             if let Err(e) = spawned {
                 // The closure, with the stream and the place, was dropped.
-                eprintln!("Rejecting connection: no thread for it: {e}");
+                REJECTED.log(format_args!("Rejecting connection: no thread for it: {e}"));
             }
         }
     }
