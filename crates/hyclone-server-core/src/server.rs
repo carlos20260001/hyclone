@@ -18,7 +18,7 @@ use std::{
     thread::Builder,
 };
 
-use hyclone_kernel::{RateLimit, TeamId, Teams, Workers};
+use hyclone_kernel::{Condition, RateLimit, TeamId, Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 use hyclone_vfs::{UserMap, Vfs};
 
@@ -56,8 +56,8 @@ pub const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1)
 /// memory, so it does not spin.
 const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Rejected connections: a client can connect in a loop, and a server out
-/// of threads rejects every attempt.
+/// Peers refused by authentication: each attempt is an event (another
+/// user's process, or one gone before it was checked), possibly in a loop.
 static REJECTED: RateLimit = RateLimit::new(
     "rejected connections",
     32,
@@ -131,6 +131,10 @@ pub struct Server {
     /// Whether `shutdown` ends the server process (the binary's choice,
     /// [`Server::with_shutdown`]); otherwise it is refused.
     exit_on_shutdown: AtomicBool,
+    /// The server is turning connections away (all places taken, or no
+    /// thread for one): logged when it starts and when a connection is
+    /// served again, not per attempt.
+    rejecting: Condition,
     next_connection: AtomicU64,
     active: AtomicUsize,
     max_connections: usize,
@@ -162,6 +166,7 @@ impl Server {
             io: Mutex::new(IoContexts::new()),
             scheduler_mode: AtomicI32::new(0),
             exit_on_shutdown: AtomicBool::new(false),
+            rejecting: Condition::new(),
             next_connection: AtomicU64::new(1),
             active: AtomicUsize::new(0),
             max_connections: MAX_CONNECTIONS,
@@ -296,8 +301,8 @@ impl Server {
                 }
             };
             let Some(place) = self.take_place() else {
-                REJECTED.log(format_args!(
-                    "Rejecting connection: {} connections already",
+                self.rejecting.observe(format_args!(
+                    "Rejecting connections: {} connections already",
                     self.max_connections
                 ));
                 continue;
@@ -310,9 +315,17 @@ impl Server {
                     let place = place;
                     place.0.handle(id, stream, &peer);
                 });
-            if let Err(e) = spawned {
+            match spawned {
                 // The closure, with the stream and the place, was dropped.
-                REJECTED.log(format_args!("Rejecting connection: no thread for it: {e}"));
+                Err(e) => {
+                    self.rejecting.observe(format_args!(
+                        "Rejecting connections: no thread for one: {e}"
+                    ));
+                }
+                Ok(_) => {
+                    self.rejecting
+                        .clear(|seen| format!("Serving connections again ({seen} rejected)"));
+                }
             }
         }
     }

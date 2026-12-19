@@ -458,8 +458,9 @@ impl<'a> Extraction<'a> {
                 Ok((node, modified))
             };
             match read() {
+                // Not logged per package: it is the state of an earlier
+                // run, and would be repeated at every start.
                 Ok((node, modified)) => {
-                    PACKAGE_LOG.log(format_args!("Preinstalled package: {}", show(&name)));
                     tree.merge(node);
                     installed.insert(name, modified);
                 }
@@ -738,6 +739,9 @@ impl Vfs {
             .iter()
             .map(|(name, time)| (name.clone(), *time))
             .collect();
+        // Only changes are logged per package; what an earlier run left
+        // as it is, is counted.
+        let mut kept = 0usize;
         for (name, installed_time) in installed {
             match enabled.remove(&name) {
                 None => {
@@ -752,9 +756,7 @@ impl Vfs {
                     extraction.tree.remove_package(&name);
                     extraction.install(&name, package);
                 }
-                Some(_) => {
-                    PACKAGE_LOG.log(format_args!("Keeping installed package: {}", show(&name)))
-                }
+                Some(_) => kept += 1,
             }
         }
         for (name, package) in enabled {
@@ -763,7 +765,7 @@ impl Vfs {
         }
         extraction.finish();
         PACKAGE_LOG.log(format_args!(
-            "Done extracting packagefs at {}",
+            "Done extracting packagefs at {} ({kept} installed packages unchanged)",
             show(mount.point.as_bytes())
         ));
         Ok(())

@@ -10,12 +10,19 @@
 //! [`shown`] bounds what a message shows of guest-controlled bytes and
 //! escapes anything not printable.
 //!
+//! A condition that persists (the server out of threads, a peer that keeps
+//! failing) is a [`Condition`]: it is logged when it appears and when it
+//! clears, never on each observation in between.
+//!
 //! The limiter's lock is a leaf held for a few instructions: the message
 //! is written after it is released.
 
 use std::{
     fmt,
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -106,6 +113,53 @@ impl RateLimit {
     }
 }
 
+/// A condition logged on its transitions only: [`Condition::observe`]
+/// writes when it appears, [`Condition::clear`] when it goes, with how
+/// many times it was seen; nothing in between. One per condition and per
+/// object; it starts clear, so nothing is carried over from an earlier run.
+#[derive(Debug, Default)]
+pub struct Condition {
+    present: AtomicBool,
+    seen: AtomicU64,
+}
+
+impl Condition {
+    /// A clear condition.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            present: AtomicBool::new(false),
+            seen: AtomicU64::new(0),
+        }
+    }
+
+    /// The condition was seen; returns whether this is its appearance (and
+    /// so whether `message` was written).
+    pub fn observe(&self, message: fmt::Arguments<'_>) -> bool {
+        // Saturating: a condition seen forever cannot wrap the count.
+        let _ = self
+            .seen
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
+        let appeared = !self.present.swap(true, Ordering::AcqRel);
+        if appeared {
+            eprintln!("{message}");
+        }
+        appeared
+    }
+
+    /// The condition no longer holds; returns how many times it was seen
+    /// if it was present (and the line, which `message` gets the count
+    /// for, was written), or `None` if it was clear.
+    pub fn clear(&self, message: impl FnOnce(u64) -> String) -> Option<u64> {
+        if !self.present.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let seen = self.seen.swap(0, Ordering::Relaxed);
+        eprintln!("{}", message(seen));
+        Some(seen)
+    }
+}
+
 /// At most `max` bytes of `bytes`, printable ASCII as is and every other
 /// byte escaped (`\n`, `\xff`), with the number of bytes left out.
 #[must_use]
@@ -122,7 +176,24 @@ pub fn shown(bytes: &[u8], max: usize) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{RateLimit, Verdict, shown};
+    use super::{Condition, RateLimit, Verdict, shown};
+
+    #[test]
+    fn a_condition_is_logged_when_it_appears_and_clears_only() {
+        let condition = Condition::new();
+        assert_eq!(condition.clear(|_| String::new()), None);
+        // A persistent condition seen on every pass of a loop.
+        let appearances = (0..10_000)
+            .filter(|_| condition.observe(format_args!("down")))
+            .count();
+        assert_eq!(appearances, 1);
+        assert_eq!(condition.clear(|n| format!("up after {n}")), Some(10_000));
+        assert_eq!(condition.clear(|_| String::new()), None);
+        // It can appear again, counted afresh.
+        assert!(condition.observe(format_args!("down")));
+        assert!(!condition.observe(format_args!("down")));
+        assert_eq!(condition.clear(|n| format!("up after {n}")), Some(2));
+    }
 
     #[test]
     fn a_burst_then_a_few_per_window_and_the_dropped_count() {

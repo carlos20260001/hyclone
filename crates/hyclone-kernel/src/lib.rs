@@ -51,7 +51,7 @@ pub use deliveries::{
 pub use events::{MAX_REQUEST_SIZE, Mail, RequestTicket, TeamEvents, ThreadEvents};
 pub use ids::IdTable;
 pub use image::{Image, MAX_IMAGE_NAME, MAX_IMAGES, TeamInfo, image_name};
-pub use log::{RateLimit, Verdict, shown};
+pub use log::{Condition, RateLimit, Verdict, shown};
 pub use messaging::{
     AREA_SIZE, AreaMemory, LOCK_COUNTER, Ring, SEND_MESSAGE, fits, init_header, send_message_data,
 };
