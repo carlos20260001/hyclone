@@ -1055,8 +1055,116 @@ mod tests {
             .call(0, C::Fork, &[OTHER])
     }
 
+    /// R2f: the messaging service, system notifications and their teams'
+    /// events.
+    fn messaging() -> Seed {
+        Seed::new()
+            .call(0, C::CreateSem, &[Small(0), At(NAME), Small(3)])
+            .call(0, C::CreateSem, &[Small(0), At(NAME), Small(3)])
+            .call(0, C::RegisterMessagingService, &[Recent(1), Recent(0)])
+            .call(0, C::CreatePort, &[Small(4), At(NAME), Small(4)])
+            .call(
+                0,
+                C::StartWatchingSystem,
+                &[Small(-1), Small(0x1f), Recent(0), Small(1)],
+            )
+            .call(
+                4,
+                C::StartWatchingSystem,
+                &[PARENT, Small(0x0c), Recent(1), Small(2)],
+            )
+            .call(1, C::RenameThread, &[PARENT_SECOND, At(DATA), Small(5)])
+            .call(0, C::Fork, &[CHILD])
+            .op(&[0xf7, 2])
+            .op(&[0xf3, 1])
+            .call(
+                4,
+                C::StopWatchingSystem,
+                &[PARENT, Small(0x0c), Recent(4), Small(2)],
+            )
+            .call(
+                0,
+                C::StopWatchingSystem,
+                &[Small(-1), Small(0x01), Recent(5), Small(1)],
+            )
+            .call(0, C::UnregisterMessagingService, &[])
+            .call(0, C::RegisterMessagingService, &[Recent(9), Recent(10)])
+    }
+
+    /// R2f: node monitoring, with a mount to announce.
+    fn nodes() -> Seed {
+        let pair = |n: usize| At(PAIRS + 16 * n);
+        Seed::new()
+            .call(
+                0,
+                C::StartWatching,
+                &[Small(-1), Small(-1), Small(0x10), Small(5), Small(1)],
+            )
+            .call(
+                0,
+                C::RegisterFd,
+                &[Small(3), AT_FDCWD, At(SYSTEM), Small(12), Small(1)],
+            )
+            .call(
+                0,
+                C::ReadStat,
+                &[
+                    AT_FDCWD,
+                    At(SYSTEM),
+                    Small(12),
+                    Small(1),
+                    At(OUT),
+                    size::<haiku_stat>(),
+                ],
+            )
+            .call(
+                0,
+                C::StartWatching,
+                &[Small(1), Small(1), Small(0x0f), Small(5), Small(2)],
+            )
+            .call(
+                0,
+                C::StartWatching,
+                &[Small(1), Small(1), Wide(0xf001), Small(5), Small(3)],
+            )
+            .call(
+                0,
+                C::Mount,
+                &[pair(0), pair(1), pair(2), Small(0), At(FS_ARGS), Small(19)],
+            )
+            .call(0, C::Unmount, &[At(SYSTEM), Small(12)])
+            .call(
+                0,
+                C::StopWatching,
+                &[Small(1), Small(1), Small(5), Small(2)],
+            )
+            .call(4, C::StopNotifying, &[Small(5), Small(1)])
+            .call(0, C::StopNotifying, &[Small(5), Small(3)])
+    }
+
+    /// R2f: the debugger calls; 1000 debugs 3000 (another user, but 1000
+    /// is the guest's root).
+    fn debugger() -> Seed {
+        Seed::new()
+            .call(0, C::DebugOutput, &[At(DATA), Small(12)])
+            .call(0, C::CreatePort, &[Small(4), At(NAME), Small(4)])
+            .call(0, C::InstallDefaultDebugger, &[Recent(0)])
+            .op(&[0xf5, 0, 9])
+            .call(0, C::InstallTeamDebugger, &[OTHER, Recent(1)])
+            .call(4, C::CreateSem, &[Small(1), At(NAME), Small(3)])
+            .call(4, C::RegisterNub, &[Small(9), OTHER, Recent(0)])
+            .call(0, C::InstallTeamDebugger, &[OTHER, Recent(4)])
+            .call(4, C::CreatePort, &[Small(4), At(NAME), Small(4)])
+            .call(4, C::InstallTeamDebugger, &[PARENT, Recent(0)])
+            .op(&[0xf1, 2])
+            .call(0, C::InstallTeamDebugger, &[OTHER, Recent(6)])
+    }
+
     fn seeds() -> Vec<(&'static str, Seed)> {
         vec![
+            ("messaging", messaging()),
+            ("nodes", nodes()),
+            ("debugger", debugger()),
             ("ports", ports()),
             ("semaphores", semaphores()),
             ("areas", areas()),
@@ -1108,6 +1216,29 @@ mod tests {
         assert!(replies[8] < 0, "{replies:?}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R2f's seeds reach their handlers: the messaging service registers
+    /// (with shared memory), the debugger installs and is refused a second
+    /// time, and a team of another user cannot debug the guest's root.
+    #[test]
+    fn the_messaging_and_debugger_seeds_reach_the_handlers() {
+        let dir = std::env::temp_dir().join(format!("hcdriver-msg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let replies = Servercalls::new()
+            .with_shared_memory(&dir)
+            .run(&messaging().0);
+        assert!(replies[6] > 0, "register_messaging_service: {replies:?}");
+        assert_eq!(replies[8..10], [0, 0], "start_watching_system: {replies:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "areas left");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let replies = Servercalls::new().run(&debugger().0);
+        assert_eq!(replies[4..7], [0, replies[5], 0], "{replies:?}");
+        assert_eq!(replies[7], 9, "install_team_debugger: {replies:?}");
+        let not_allowed = i64::from(haiku_abi::B_NOT_ALLOWED);
+        assert_eq!(replies[10], not_allowed, "a second debugger: {replies:?}");
+        assert_eq!(replies[12], not_allowed, "another user's team: {replies:?}");
     }
 
     /// With a prefix, the file-system calls reach the VFS. (The seed only
