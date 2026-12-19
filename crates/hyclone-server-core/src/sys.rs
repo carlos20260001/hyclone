@@ -401,8 +401,8 @@ pub(crate) struct SharedMapping {
 }
 
 // SAFETY: the mapping is plain shared memory owned by this value; every
-// access goes through atomic operations or volatile-free copies into it
-// that never create references, so moving it to another thread, or
+// access is an atomic operation on a word of it (copies too), and no
+// reference to its bytes is ever made, so moving it to another thread, or
 // sharing it, cannot cause a data race in this process's memory model.
 unsafe impl Send for SharedMapping {}
 // SAFETY: as above: `&self` methods only perform atomic accesses.

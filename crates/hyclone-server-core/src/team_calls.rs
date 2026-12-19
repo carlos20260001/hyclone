@@ -52,10 +52,9 @@
 //!   image registers.
 //! - A `connect` that waits for its team's `exec` gives up after
 //!   [`EXEC_WAIT`] and clears the mark (the C++ server waits forever).
-//! - Not ported: `get_extended_team_info`, which needs the team's working
-//!   directory and its stat through the VFS (R2e), and the thread and team
-//!   notifications (`THREAD_NAME_CHANGED`, `TEAM_ADDED`, ...; R2f). The
-//!   first stays `ENOSYS`.
+//! - `get_extended_team_info` is in `fs_calls` (R2e); the team and thread
+//!   notifications (`TEAM_ADDED`, `THREAD_NAME_CHANGED`, ...) in `notify`
+//!   (R2f).
 
 use std::{mem::offset_of, sync::Arc, time::Duration};
 

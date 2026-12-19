@@ -1,6 +1,6 @@
 # R2f: messaging, notifications, node monitoring, debugger
 
-- **Status:** not started.
+- **Status:** ported (2026-12-19, ARCHITECTURE.md §23): every R2f call, with unit, socket, loom, fuzz and differential tests. Open: the G1 check below (the registrar on the Rust server comes with the switch tests, R2g) and HARDENING.md R2f's open items.
 - **Needs:** R2e.
 
 ## Goal

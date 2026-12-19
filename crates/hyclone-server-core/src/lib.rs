@@ -9,8 +9,10 @@
 //! the area calls (R2b, `area`), the image, team and thread calls (R2c,
 //! `image`, `team_calls`), and requests to guest threads with
 //! `request_ack`, `request_read` and `request_reply` (R2d, `requests`),
-//! and the file-system calls over `hyclone-vfs` (R2e, `fs_calls`). Every
-//! other call returns `ENOSYS`.
+//! the file-system calls over `hyclone-vfs` (R2e, `fs_calls`), and the
+//! messaging service, notifications, node monitoring and debugger calls
+//! (R2f, `messaging`, `notify`, `node_monitor`, `debug`). Every other call
+//! returns `ENOSYS`.
 
 mod area;
 mod debug;
