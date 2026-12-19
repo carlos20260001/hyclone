@@ -236,6 +236,42 @@ pub(crate) enum Unlink {
     Directory,
 }
 
+/// A new anonymous memory file of `size` bytes whose size can never change
+/// again: sealed with `F_SEAL_SHRINK` and `F_SEAL_GROW`, then
+/// `F_SEAL_SEAL`, so no process that reaches it (through
+/// `/proc/<pid>/fd`) can shrink it under a mapping, which would make the
+/// next access past the new end fault. It stays writable.
+pub(crate) fn sealed_memory_file(name: &[u8], size: u64) -> io::Result<std::fs::File> {
+    let name = cstring(name)?;
+    // SAFETY: `name` is NUL-terminated and outlives the call.
+    let fd = check(unsafe {
+        libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+    })?;
+    // SAFETY: memfd_create returned a new descriptor that nothing else owns.
+    let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    file.set_len(size)?;
+    // SAFETY: fcntl on a descriptor this function owns, with an integer
+    // argument: no memory is passed.
+    check(unsafe {
+        libc::fcntl(
+            file.as_raw_fd(),
+            libc::F_ADD_SEALS,
+            libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL,
+        )
+    })?;
+    Ok(file)
+}
+
+/// `symlinkat(target, dir, name)`: creates the symbolic link `name` in
+/// `dir`, pointing at `target`; an existing name is an error.
+pub(crate) fn symlink_at(target: &[u8], dir: BorrowedFd<'_>, name: &[u8]) -> io::Result<()> {
+    let target = cstring(target)?;
+    let name = cstring(name)?;
+    // SAFETY: both strings are NUL-terminated and outlive the call; `dir` is
+    // a descriptor the caller keeps open for it.
+    check(unsafe { libc::symlinkat(target.as_ptr(), dir.as_raw_fd(), name.as_ptr()) }).map(drop)
+}
+
 /// `unlinkat(dir, name, flags)`.
 pub(crate) fn unlink_at(dir: BorrowedFd<'_>, name: &[u8], what: Unlink) -> io::Result<()> {
     let name = cstring(name)?;

@@ -638,18 +638,19 @@ debugger's port.
 - [ ] Watches count against the user's `max_user_watches`, shared with
       the desktop; no global cap beyond 4096 per team.
 
-- [ ] **A guest can crash the server by shrinking a messaging area's
-      file (high; found in the R2f review, 2026-12-19).** The server maps
-      the messaging areas (`sys::SharedMapping`), and its accesses are
-      bounds-checked against the mapping's length, but the file behind it
-      lies in `shm/`, where any guest of the user opens it by path (the
-      registrar must). `ftruncate` of that file makes the server's next
-      access past the new end raise `SIGBUS`, which no bounds check
-      prevents. The C++ server maps them too (same exposure, not a
-      regression). Fix before R2g: back the areas with a sealed memfd
-      (`F_SEAL_SHRINK | F_SEAL_GROW`) that guests reach through
-      `/proc/<server>/fd/<n>`, or access them without mapping; a test
-      truncates the file under a running delivery.
+- [x] **A guest could crash the server by shrinking a messaging area's
+      file (high; found in the R2f review, fixed 2026-12-19).** The
+      server maps the messaging areas, and the file behind each lay in
+      `shm/`, where any guest of the user opens it by path; `ftruncate`
+      made the server's next access past the new end fault (`SIGBUS`),
+      which no bounds check prevents. The C++ server has the same
+      exposure. Kernel areas are now sealed memfds (`F_SEAL_SHRINK`,
+      `F_SEAL_GROW`, `F_SEAL_SEAL`), and their name in `shm/` is a link to
+      the server's descriptor (`/proc/<server>/fd/<n>`): guests open the
+      same path as before, and any resize is refused with `EPERM`. Test
+      `a_guest_cannot_shrink_a_messaging_area`. A forked registrar's copy
+      of a clone of such an area fails (the copy opens names with
+      `O_NOFOLLOW`) and leaves the area unshared, as any failed copy.
 
 **D items**
 

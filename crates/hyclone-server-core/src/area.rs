@@ -60,7 +60,7 @@ use std::{
     fs::File,
     mem::offset_of,
     os::{
-        fd::{AsFd, OwnedFd},
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::{
             ffi::OsStrExt,
             fs::{FileExt, MetadataExt},
@@ -182,10 +182,12 @@ impl Server {
 pub(crate) const KERNEL_TEAM: i32 = 0;
 
 /// Registers a cloneable area of `size` bytes named `name` for the kernel
-/// team, backed by a new file in the shared-memory directory (as the C++
-/// `MessagingArea::Create` does with `RegisterArea` and
-/// `CreateSharedFile`), and returns its id and the open file, for the
-/// server to map. Nothing is left behind on failure.
+/// team, as the C++ `MessagingArea::Create` does with `RegisterArea` and
+/// `CreateSharedFile`, and returns its id and the open file, for the
+/// server to map. The memory is a sealed memfd whose size cannot change,
+/// reached from the shared-memory directory through a link to the
+/// server's descriptor: **the caller must keep the file open for as long
+/// as the area exists.** Nothing is left behind on failure.
 ///
 /// # Errors
 ///
@@ -216,23 +218,20 @@ pub(crate) fn create_kernel_area(
         .areas()
         .register(KERNEL_TEAM, info, haiku_abi::REGION_NO_PRIVATE_MAP)?;
     let file_name = id.to_string().into_bytes();
+    // The memory is a sealed memfd, so no guest can shrink it under the
+    // server's mapping (a guest of the user can open anything in `shm/`;
+    // `ftruncate` of a plain file there made the server's next access
+    // fault). Its name in `shm/` is a link to the server's descriptor,
+    // `/proc/<server>/fd/<n>`, so guests open it by the same path as
+    // before; the caller keeps the returned file open while the area
+    // exists, or the link leads nowhere.
     let made = || -> Result<(FileKey, File), Status> {
-        let file = File::from(
-            sys::open_file_at(shm.dir.as_fd(), &file_name, OpenAt::CreateNew)
-                .map_err(|_| NO_MEMORY)?,
-        );
-        let created = (|| {
-            file.set_len(u64::try_from(size).map_err(|_| NO_MEMORY)?)
-                .map_err(|_| NO_MEMORY)?;
-            identity(&file).map_err(|_| NO_MEMORY)
-        })();
-        match created {
-            Ok(key) => Ok((key, file)),
-            Err(status) => {
-                shm.remove(&file_name);
-                Err(status)
-            }
-        }
+        let length = u64::try_from(size).map_err(|_| NO_MEMORY)?;
+        let file = sys::sealed_memory_file(b"kernel-area", length).map_err(|_| NO_MEMORY)?;
+        let key = identity(&file).map_err(|_| NO_MEMORY)?;
+        let target = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
+        sys::symlink_at(target.as_bytes(), shm.dir.as_fd(), &file_name).map_err(|_| NO_MEMORY)?;
+        Ok((key, file))
     };
     let (key, file) = match made() {
         Ok(made) => made,

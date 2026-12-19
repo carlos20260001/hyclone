@@ -151,6 +151,9 @@ impl Server {
 #[derive(Debug)]
 struct MappedArea {
     mapping: SharedMapping,
+    /// The sealed memory file behind the mapping, kept open while the area
+    /// exists: the area's name in `shm/` is a link to this descriptor.
+    _file: std::fs::File,
     lock: Arc<Semaphore>,
     /// The service's queue: a wait for the benaphore ends once it is
     /// closed.
@@ -251,14 +254,15 @@ pub(crate) fn register(server: &Server, pid: i32, lock: i32, counter: i32) -> Re
             area::create_kernel_area(server, b"messaging", AREA_SIZE).and_then(|(id, file)| {
                 ids.push(id);
                 SharedMapping::map(file.as_fd(), AREA_SIZE)
-                    .map(|mapping| (id, mapping))
+                    .map(|mapping| (id, mapping, file))
                     .map_err(|_| Status::NO_MEMORY)
             });
         match made {
-            Ok((id, mapping)) => pool.push((
+            Ok((id, mapping, file)) => pool.push((
                 id,
                 MappedArea {
                     mapping,
+                    _file: file,
                     lock: Arc::clone(&lock),
                     queue: Arc::clone(&queue),
                     workers: Workers::new(1),
@@ -403,6 +407,44 @@ mod tests {
         );
         assert_eq!(unregister(&server, 40), Ok(()));
         assert!(server.areas().is_empty());
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A guest that opens a messaging area by its path cannot change its
+    /// size: shrinking it used to make the server's next access fault
+    /// (HARDENING.md R2f). Deliveries go on afterwards.
+    #[test]
+    fn a_guest_cannot_shrink_a_messaging_area() {
+        let (server, dir) = server(44);
+        let lock = semaphore(&server, 44, 0);
+        let counter = semaphore(&server, 44, 0);
+        let first = register(&server, 44, lock, counter).unwrap();
+        let path = dir.join(first.to_string());
+        // The name in shm/ leads to the server's own descriptor.
+        let target = std::fs::read_link(&path).unwrap();
+        assert!(
+            target.starts_with(format!("/proc/{}/fd/", std::process::id())),
+            "{target:?}"
+        );
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        for size in [0, 4, u64::try_from(hyclone_kernel::AREA_SIZE).unwrap() * 2] {
+            let refused = opened.set_len(size).unwrap_err();
+            assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "set_len({size})");
+        }
+        // Still the area's size, and still delivered into.
+        assert_eq!(
+            opened.metadata().unwrap().len(),
+            u64::try_from(hyclone_kernel::AREA_SIZE).unwrap()
+        );
+        let area = map(&dir, first);
+        server.notify.messaging.send(b"after", &[(1, 2)]);
+        wait_for("the command", || area.load(16) == 1);
+        assert_eq!(unregister(&server, 44), Ok(()));
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
