@@ -10,6 +10,11 @@
 //! [`shown`] bounds what a message shows of guest-controlled bytes and
 //! escapes anything not printable.
 //!
+//! A message that repeats unchanged (a guest reporting the same missing
+//! call at every start) is written the first time only: [`Repeats`]
+//! remembers what was written (bounded) and counts the repeats, with one
+//! summary line per window.
+//!
 //! A condition that persists (the server out of threads, a peer that keeps
 //! failing) is a [`Condition`]: it is logged when it appears and when it
 //! clears, never on each observation in between.
@@ -18,7 +23,9 @@
 //! is written after it is released.
 
 use std::{
+    collections::HashSet,
     fmt,
+    hash::{BuildHasher, RandomState},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -160,6 +167,82 @@ impl Condition {
     }
 }
 
+/// What [`Repeats::check`] decided for one message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repeat {
+    /// Not seen before: write it.
+    New,
+    /// Written before: do not write it again. `summary` is the number of
+    /// repeats dropped since the last summary when one is due (at most one
+    /// per window), to be written as one line.
+    Again {
+        /// The repeats to report now, if a summary is due.
+        summary: Option<u64>,
+    },
+}
+
+#[derive(Debug)]
+struct Seen {
+    /// Made at the first message (`RandomState::new` is not const). The
+    /// hash only tells messages apart: a collision hides one line.
+    hasher: RandomState,
+    hashes: HashSet<u64>,
+    dropped: u64,
+    last_summary: Option<Instant>,
+}
+
+/// The messages already written in this run, by a hash of their bytes, at
+/// most `capacity` of them (beyond, new messages are written but not
+/// remembered); repeats are counted, saturating.
+#[derive(Debug)]
+pub struct Repeats {
+    capacity: usize,
+    window: Duration,
+    seen: Mutex<Option<Seen>>,
+}
+
+impl Repeats {
+    /// Remembers up to `capacity` messages; one summary per `window`.
+    #[must_use]
+    pub const fn new(capacity: usize, window: Duration) -> Self {
+        Self {
+            capacity,
+            window,
+            seen: Mutex::new(None),
+        }
+    }
+
+    /// The decision for `message` at `now`.
+    pub fn check(&self, message: &[u8], now: Instant) -> Repeat {
+        let mut guard = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = guard.get_or_insert_with(|| Seen {
+            hasher: RandomState::new(),
+            hashes: HashSet::new(),
+            dropped: 0,
+            last_summary: None,
+        });
+        let hash = seen.hasher.hash_one(message);
+        if !seen.hashes.contains(&hash) {
+            if seen.hashes.len() < self.capacity {
+                seen.hashes.insert(hash);
+            }
+            return Repeat::New;
+        }
+        seen.dropped = seen.dropped.saturating_add(1);
+        let due = seen
+            .last_summary
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.window);
+        if due {
+            seen.last_summary = Some(now);
+            Repeat::Again {
+                summary: Some(std::mem::take(&mut seen.dropped)),
+            }
+        } else {
+            Repeat::Again { summary: None }
+        }
+    }
+}
+
 /// At most `max` bytes of `bytes`, printable ASCII as is and every other
 /// byte escaped (`\n`, `\xff`), with the number of bytes left out.
 #[must_use]
@@ -176,7 +259,37 @@ pub fn shown(bytes: &[u8], max: usize) -> String {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Condition, RateLimit, Verdict, shown};
+    use super::{Condition, RateLimit, Repeat, Repeats, Verdict, shown};
+
+    #[test]
+    fn repeats_are_written_once_and_summarised_per_window() {
+        let repeats = Repeats::new(2, Duration::from_secs(60));
+        let now = Instant::now();
+        assert_eq!(repeats.check(b"stub: x", now), Repeat::New);
+        assert_eq!(
+            repeats.check(b"stub: x", now),
+            Repeat::Again { summary: Some(1) }
+        );
+        // The same message on every pass of a loop: no line, no summary
+        // until the window ends.
+        for _ in 0..1000 {
+            assert_eq!(
+                repeats.check(b"stub: x", now),
+                Repeat::Again { summary: None }
+            );
+        }
+        assert_eq!(
+            repeats.check(b"stub: x", now + Duration::from_secs(61)),
+            Repeat::Again {
+                summary: Some(1001)
+            }
+        );
+        // Bounded: beyond the capacity, new messages are written but not
+        // remembered.
+        assert_eq!(repeats.check(b"b", now), Repeat::New);
+        assert_eq!(repeats.check(b"c", now), Repeat::New);
+        assert_eq!(repeats.check(b"c", now), Repeat::New);
+    }
 
     #[test]
     fn a_condition_is_logged_when_it_appears_and_clears_only() {
