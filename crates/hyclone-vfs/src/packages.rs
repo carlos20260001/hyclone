@@ -611,6 +611,15 @@ fn replace_libroot(root: BorrowedFd<'_>, source: &PathBuf) {
         ));
         return;
     }
+    // The same bytes already there (every start after the first): nothing
+    // is written, so the file's data and times stay as they are.
+    if let Ok(current) = sys::open_file(lib.as_fd(), b"libroot.so", false) {
+        let limit = u64::try_from(bytes.len()).map_or(u64::MAX, |n| n.saturating_add(1));
+        let mut existing = Vec::new();
+        if current.take(limit).read_to_end(&mut existing).is_ok() && existing == bytes {
+            return;
+        }
+    }
     let replace = || -> io::Result<()> {
         let lib_mode = sys::fstat(lib.as_fd())?.st_mode & 0o7777;
         sys::chmod_node(lib.as_fd(), lib_mode | 0o200)?;

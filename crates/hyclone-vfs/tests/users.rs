@@ -3,7 +3,7 @@
 
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -101,4 +101,57 @@ fn guest_entries_stay_and_a_symlink_is_replaced_not_followed() {
     // Written twice, the same.
     write_user_files(&prefix, &UserMap::of_host(&db), &db).unwrap();
     assert_eq!(fs::read_to_string(etc.join("passwd")).unwrap(), passwd);
+}
+
+/// What a write leaves on a node even when its bytes do not change.
+fn footprint(path: &std::path::Path) -> (u64, i64, i64, i64, i64) {
+    let meta = fs::symlink_metadata(path).unwrap();
+    (
+        meta.ino(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
+}
+
+#[test]
+fn a_restart_with_unchanged_users_rewrites_nothing() {
+    let scratch = Scratch::new();
+    let prefix = scratch.0.join("prefix");
+    let db = db();
+    let start = || {
+        write_user_files(&prefix, &UserMap::of_host(&db), &db).unwrap();
+        drop(Vfs::standard(&prefix, UserMap::of_host(&db)).unwrap());
+    };
+    start();
+    let watched: Vec<PathBuf> = [
+        "boot/system/etc/passwd",
+        "boot/system/etc/group",
+        "boot/system/etc/shadow",
+        "boot/system/etc",
+        "boot/system",
+        "boot/system/settings/network",
+        "bin",
+        "etc",
+        "tmp",
+        ".",
+    ]
+    .iter()
+    .map(|relative| prefix.join(relative))
+    .collect();
+    let mut network: Vec<PathBuf> = fs::read_dir(prefix.join("boot/system/settings/network"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    network.sort();
+    let all: Vec<PathBuf> = watched.into_iter().chain(network).collect();
+    let before: Vec<_> = all.iter().map(|path| footprint(path)).collect();
+    // Coarse file system clocks: a rewrite must be able to show.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    start();
+    let after: Vec<_> = all.iter().map(|path| footprint(path)).collect();
+    for ((path, before), after) in all.iter().zip(&before).zip(&after) {
+        assert_eq!(before, after, "{} was written again", path.display());
+    }
 }
