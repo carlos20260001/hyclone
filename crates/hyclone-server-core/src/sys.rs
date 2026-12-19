@@ -498,6 +498,93 @@ impl Drop for SharedMapping {
     }
 }
 
+/// An inotify instance, non-blocking and close-on-exec.
+pub(crate) fn inotify_init() -> io::Result<OwnedFd> {
+    // SAFETY: no arguments but flags.
+    let fd = check(unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) })?;
+    // SAFETY: a new descriptor this function now owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Watches the node `node` (an `O_PATH` descriptor) for `mask`, through
+/// its `/proc/self/fd` link, so no name is looked up again: the watch is
+/// on the node the descriptor holds. Returns the watch descriptor.
+pub(crate) fn inotify_watch(
+    inotify: BorrowedFd<'_>,
+    node: BorrowedFd<'_>,
+    mask: u32,
+) -> io::Result<i32> {
+    let path = cstring(format!("/proc/self/fd/{}", node.as_raw_fd()).as_bytes())?;
+    // SAFETY: `path` is NUL-terminated and outlives the call; the
+    // descriptors are valid.
+    check(unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) })
+}
+
+/// Removes the watch `wd`.
+pub(crate) fn inotify_unwatch(inotify: BorrowedFd<'_>, wd: i32) {
+    // SAFETY: a valid descriptor and a watch number; an unknown one fails.
+    unsafe { libc::inotify_rm_watch(inotify.as_raw_fd(), wd) };
+}
+
+/// An event counter for waking a thread blocked in [`poll_two`],
+/// non-blocking and close-on-exec.
+pub(crate) fn eventfd() -> io::Result<OwnedFd> {
+    // SAFETY: no arguments but an initial count and flags.
+    let fd = check(unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) })?;
+    // SAFETY: a new descriptor this function now owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Adds one to the event counter `fd`, waking its poller.
+pub(crate) fn eventfd_signal(fd: BorrowedFd<'_>) {
+    let one = 1u64.to_ne_bytes();
+    // SAFETY: an 8-byte buffer that outlives the call; a failed write (the
+    // counter at its maximum) still leaves it readable.
+    unsafe { libc::write(fd.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+}
+
+/// Waits until `first` or `second` is readable, or `timeout_ms` passes
+/// (-1: no limit). Returns whether each is readable.
+pub(crate) fn poll_two(
+    first: BorrowedFd<'_>,
+    second: BorrowedFd<'_>,
+    timeout_ms: i32,
+) -> io::Result<(bool, bool)> {
+    let mut fds = [
+        libc::pollfd {
+            fd: first.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: second.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // SAFETY: `fds` is a valid array of two pollfd, writable, outliving the
+    // call; its length is passed.
+    check(unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) })?;
+    let ready = |p: &libc::pollfd| p.revents != 0;
+    Ok((ready(&fds[0]), ready(&fds[1])))
+}
+
+/// Reads what is there from a non-blocking descriptor into `buffer`: the
+/// byte count, 0 when nothing is waiting.
+pub(crate) fn read_some(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: `buffer` is writable for its length, which is passed.
+    let n = unsafe { libc::read(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+    if n < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::WouldBlock {
+            Ok(0)
+        } else {
+            Err(error)
+        };
+    }
+    usize::try_from(n).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+}
+
 /// The bytes of a plain value, for simulated guests' memory (only in the
 /// crate's tests and fuzz builds, see `simulated`).
 #[cfg(any(test, fuzzing))]

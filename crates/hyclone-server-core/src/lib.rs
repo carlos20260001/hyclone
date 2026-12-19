@@ -22,6 +22,7 @@ mod image;
 mod ipc;
 mod kmessage;
 mod messaging;
+mod node_monitor;
 mod notify;
 mod requests;
 mod runtime;

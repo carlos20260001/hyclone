@@ -27,10 +27,20 @@ struct Harness {
     dir: PathBuf,
     path: PathBuf,
     shm: PathBuf,
+    prefix: PathBuf,
 }
 
 impl Harness {
     fn new(workers: usize) -> Self {
+        Self::build(workers, false)
+    }
+
+    /// The same, over a fresh prefix's standard volumes.
+    fn with_vfs(workers: usize) -> Self {
+        Self::build(workers, true)
+    }
+
+    fn build(workers: usize, vfs: bool) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "hcnote-{}-{}",
@@ -43,9 +53,25 @@ impl Harness {
         let path = dir.join("s");
         let listener = UnixListener::bind(&path).unwrap();
         let fd = std::os::fd::OwnedFd::from(std::fs::File::open(&shm).unwrap());
-        let server = Arc::new(Server::new(workers).with_shared_memory(fd, &shm));
+        let mut server = Server::new(workers).with_shared_memory(fd, &shm);
+        let prefix = dir.join("prefix");
+        if vfs {
+            use std::os::unix::fs::MetadataExt;
+            let me = std::fs::metadata("/proc/self").unwrap();
+            let users = hyclone_vfs::UserMap {
+                uid: me.uid(),
+                gid: me.gid(),
+            };
+            server = server.with_vfs(hyclone_vfs::Vfs::standard(&prefix, users).unwrap());
+        }
+        let server = Arc::new(server);
         thread::spawn(move || server.serve(&listener));
-        Self { dir, path, shm }
+        Self {
+            dir,
+            path,
+            shm,
+            prefix,
+        }
     }
 
     fn client(&self) -> Client {
@@ -381,4 +407,196 @@ fn a_hostile_registrar_cannot_break_the_server() {
     // The garbage area was passed over: the next area got the events.
     let next = std::fs::read(harness.shm.join(first.to_string())).unwrap();
     assert!(word(&next, 12) > 0, "a next area was linked");
+}
+
+/// `B_NODE_MONITOR`.
+const NODE_MONITOR: u32 = u32::from_be_bytes(*b"NDMN");
+/// `B_WATCH_DIRECTORY`.
+const WATCH_DIRECTORY: i64 = 0x0008;
+/// `B_WATCH_MOUNT`.
+const WATCH_MOUNT: i64 = 0x0010;
+
+/// The device and node of the guest path `path`, remembered as an entry
+/// ref (as a guest's `BDirectory` does through its descriptor).
+fn node_of(client: &mut Client, path: &[u8]) -> (i64, i64) {
+    let mut stat = [0u8; 128];
+    let at_fdcwd = i64::from(haiku_abi::HAIKU_AT_FDCWD);
+    assert_eq!(
+        client.call(
+            Call::ReadStat,
+            &[
+                at_fdcwd,
+                address(path),
+                length(path),
+                0,
+                i64::try_from(
+                    std::ptr::from_mut(&mut stat)
+                        .cast::<u8>()
+                        .expose_provenance()
+                )
+                .unwrap(),
+                i64::try_from(size_of::<haiku_abi::haiku_stat>()).unwrap(),
+            ],
+        ),
+        0
+    );
+    let dev = i64::from(i32::from_ne_bytes(stat[..4].try_into().unwrap()));
+    let ino = i64::from_ne_bytes(stat[8..16].try_into().unwrap());
+    assert_eq!(
+        client.call(
+            Call::RegisterFd,
+            &[77, at_fdcwd, address(path), length(path), 0]
+        ),
+        0
+    );
+    assert_eq!(client.call(Call::RegisterEntryRef, &[dev, ino, 77]), 0);
+    (dev, ino)
+}
+
+#[test]
+fn entries_created_and_removed_on_the_host_are_announced() {
+    let harness = Harness::with_vfs(1);
+    let registrar = Registrar {
+        shm: harness.shm.clone(),
+    };
+    let mut client = harness.client();
+    let first = register(&mut client);
+    let port = client.create_port(b"node watcher");
+    std::fs::create_dir_all(harness.prefix.join("watched")).unwrap();
+    let (dev, dir) = node_of(&mut client, b"/watched");
+    assert_eq!(
+        client.call(Call::StartWatching, &[dev, dir, WATCH_DIRECTORY, port, 5]),
+        0
+    );
+    // A second listener on the same node shares the host watch.
+    assert_eq!(
+        client.call(Call::StartWatching, &[dev, dir, WATCH_DIRECTORY, port, 6]),
+        0
+    );
+    std::fs::write(harness.prefix.join("watched/new"), b"x").unwrap();
+    let sent = registrar.wait(first, "the creation", |s| !s.is_empty());
+    let created = &sent[0];
+    assert_eq!(created.what, NODE_MONITOR);
+    assert_eq!(created.int("opcode"), Some(1));
+    assert_eq!(created.int("device"), Some(dev));
+    assert_eq!(created.int("directory"), Some(dir));
+    assert!(
+        created
+            .fields
+            .contains(&("name".to_owned(), Field::Text(b"new\0".to_vec())))
+    );
+    let port32 = i32::try_from(port).unwrap();
+    assert_eq!(created.targets, [(port32, 5), (port32, 6)]);
+    let node = created.int("node").unwrap();
+    // The first listener goes: the second still hears the removal, which
+    // names the node that was created.
+    assert_eq!(client.call(Call::StopWatching, &[dev, dir, port, 5]), 0);
+    assert_eq!(
+        client.call(Call::StopWatching, &[dev, dir, port, 5]),
+        i64::from(B_BAD_VALUE)
+    );
+    std::fs::remove_file(harness.prefix.join("watched/new")).unwrap();
+    let sent = registrar.wait(first, "the removal", |s| s.len() >= 2);
+    assert_eq!(sent[1].int("opcode"), Some(2));
+    assert_eq!(sent[1].int("node"), Some(node));
+    assert_eq!(sent[1].targets, [(port32, 6)]);
+    // The last listener goes: nothing more is announced.
+    assert_eq!(client.call(Call::StopNotifying, &[port, 6]), 0);
+    assert_eq!(
+        client.call(Call::StopNotifying, &[port, 6]),
+        i64::from(B_ENTRY_NOT_FOUND)
+    );
+    std::fs::write(harness.prefix.join("watched/later"), b"x").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(registrar.sent(first).len(), 2);
+}
+
+#[test]
+fn a_watched_symlink_does_not_reach_its_target() {
+    let harness = Harness::with_vfs(2);
+    let registrar = Registrar {
+        shm: harness.shm.clone(),
+    };
+    let mut client = harness.client();
+    let first = register(&mut client);
+    let port = client.create_port(b"node watcher");
+    let outside = harness.dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    // Through /SystemRoot (the host's /), the VFS would follow it out.
+    let target = format!("/SystemRoot{}", outside.display());
+    std::os::unix::fs::symlink(target, harness.prefix.join("link")).unwrap();
+    let (dev, node) = node_of(&mut client, b"/link");
+    assert_eq!(
+        client.call(Call::StartWatching, &[dev, node, WATCH_DIRECTORY, port, 1]),
+        0
+    );
+    std::fs::write(outside.join("secret"), b"x").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        registrar.sent(first).is_empty(),
+        "the host directory was watched"
+    );
+}
+
+#[test]
+fn mounts_are_announced_and_watches_are_bounded_per_team() {
+    let harness = Harness::with_vfs(2);
+    let registrar = Registrar {
+        shm: harness.shm.clone(),
+    };
+    let mut client = harness.client();
+    let first = register(&mut client);
+    let port = client.create_port(b"volume watcher");
+    assert_eq!(
+        client.call(Call::StartWatching, &[-1, -1, WATCH_MOUNT, port, 0]),
+        0
+    );
+    std::fs::create_dir_all(harness.prefix.join("src")).unwrap();
+    std::fs::create_dir_all(harness.prefix.join("mnt")).unwrap();
+    let pair = |s: &'static [u8]| [address(s), length(s)];
+    let (path, device, fs_name) = (pair(b"/mnt"), pair(b""), pair(b"bindfs"));
+    let args = b"source /src";
+    let mounted = client.call(
+        Call::Mount,
+        &[
+            address(&path),
+            address(&device),
+            address(&fs_name),
+            0,
+            address(args),
+            length(args),
+        ],
+    );
+    assert!(mounted > 0);
+    assert_eq!(client.call(Call::Unmount, &[address(b"/mnt"), 4, 0]), 0);
+    let sent = registrar.wait(first, "mount and unmount", |s| s.len() >= 2);
+    assert_eq!(sent[0].int("opcode"), Some(6));
+    assert_eq!(sent[0].int("new device"), Some(mounted));
+    assert_eq!(sent[1].int("opcode"), Some(7));
+    assert_eq!(sent[1].int("device"), Some(mounted));
+
+    // 4096 listeners per team; the next is refused.
+    for token in 1..4096 {
+        assert_eq!(
+            client.call(Call::StartWatching, &[-1, -1, WATCH_MOUNT, port, token]),
+            0
+        );
+    }
+    assert_eq!(
+        client.call(Call::StartWatching, &[-1, -1, WATCH_MOUNT, port, 4096]),
+        i64::from(haiku_abi::B_NO_MEMORY)
+    );
+    // Changing an existing listener's flags still works.
+    assert_eq!(
+        client.call(Call::StartWatching, &[-1, -1, WATCH_MOUNT, port, 7]),
+        0
+    );
+    // Another team is not affected by this one's count.
+    let other = elsewhere(&harness.path, move |c| {
+        c.call(Call::StopNotifying, &[port, 7])
+    });
+    assert_eq!(
+        other, 0,
+        "a thread of the same team stops its team's listener"
+    );
 }

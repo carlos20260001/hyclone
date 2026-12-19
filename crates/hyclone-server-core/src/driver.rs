@@ -563,6 +563,18 @@ impl<'a> Run<'a> {
         drop(areas);
         assert!(server.io().is_empty(), "an I/O context is left");
         assert!(server.requests.is_empty(), "a request is left");
+        assert!(
+            server.notify.system().is_empty(),
+            "a system listener is left"
+        );
+        assert!(
+            !server.notify.messaging.is_registered(),
+            "a messaging service is left"
+        );
+        assert!(
+            server.nodes.is_empty(),
+            "a node listener or host watch is left"
+        );
         self.replies
     }
 }

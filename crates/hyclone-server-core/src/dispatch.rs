@@ -10,7 +10,7 @@ use crate::{
     area, fs_calls,
     guest::Peer,
     ipc::{self, Orphans, int, uint},
-    messaging,
+    messaging, node_monitor,
     notify::{self, Event, Notices, TeamEvent, ThreadEvent},
     requests,
     server::{Connection, Server},
@@ -83,6 +83,24 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     int(a1),
                     uint(a2),
                     (int(request.args[2]), int(request.args[3])),
+                )),
+                ServercallId::StartWatching => reply(node_monitor::start_watching(
+                    server,
+                    context.pid,
+                    (int(a1), a2),
+                    uint(request.args[2]),
+                    (int(request.args[3]), uint(request.args[4])),
+                )),
+                ServercallId::StopWatching => reply(node_monitor::stop_watching(
+                    server,
+                    context.pid,
+                    (int(a1), a2),
+                    (int(request.args[2]), uint(request.args[3])),
+                )),
+                ServercallId::StopNotifying => reply(node_monitor::stop_notifying(
+                    server,
+                    context.pid,
+                    (int(a1), uint(a2)),
                 )),
                 ServercallId::StopWatchingSystem => reply(notify::stop_watching(
                     server,

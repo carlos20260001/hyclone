@@ -582,16 +582,22 @@ fn mount(
     let fs = read_pair_string(&process, fs)?;
     let args = read_string(&process, args, args_size)?;
     let (root, path) = guest_path(server, pid, HAIKU_AT_FDCWD, &path, true)?;
-    // The node monitor's B_DEVICE_MOUNTED would be sent here, with no lock
-    // held (R2f).
     let mounted = server.vfs()?.mount(&root, path, &fs, &args)?;
+    // Announced after the VFS call returned, with no lock held (the G1
+    // deadlock: see `node_monitor`).
+    server.nodes.mounted(
+        mounted.device,
+        (mounted.parent_device, mounted.parent_directory),
+    );
     Ok(i64::from(mounted.device))
 }
 
 fn unmount(server: &Server, pid: i32, path: i64, length: usize) -> Result<(), Status> {
     let path = read_string(&caller(server, pid)?, path, length)?;
     let (root, path) = guest_path(server, pid, HAIKU_AT_FDCWD, &path, true)?;
-    server.vfs()?.unmount(&root, path).map(drop)
+    let device = server.vfs()?.unmount(&root, path)?;
+    server.nodes.unmounted(device);
+    Ok(())
 }
 
 fn read_stat(

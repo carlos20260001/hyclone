@@ -29,6 +29,7 @@ use crate::{
     guest::{Guests, Peer},
     image::AppLoads,
     ipc::Objects,
+    node_monitor::NodeMonitor,
     notify::Notify,
     requests::Requests,
     sys::{self, AcceptFailure},
@@ -93,6 +94,8 @@ pub struct Server {
     /// System listeners and the messaging service (R2f, see `notify` and
     /// `messaging`): leaves, shared with what delivers notifications.
     pub(crate) notify: Arc<Notify>,
+    /// Node monitoring (R2f, see `node_monitor`): its locks are leaves.
+    pub(crate) nodes: Arc<NodeMonitor>,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     /// The guest's file system tree (R2e); without one, the file-system
@@ -110,6 +113,7 @@ impl Server {
     /// A server with no clients. `workers` bounds how many calls run at once.
     #[must_use]
     pub fn new(workers: usize) -> Self {
+        let notify = Arc::new(Notify::default());
         Self {
             registry: Guests::new(),
             teams: Mutex::new(Teams::new()),
@@ -119,7 +123,8 @@ impl Server {
             shm: None,
             app_loads: AppLoads::default(),
             requests: Requests::default(),
-            notify: Arc::new(Notify::default()),
+            nodes: Arc::new(NodeMonitor::new(Arc::clone(&notify))),
+            notify,
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             vfs: None,

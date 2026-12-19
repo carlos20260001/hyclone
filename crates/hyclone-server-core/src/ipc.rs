@@ -169,6 +169,8 @@ pub(crate) struct Orphans {
     ports: Vec<Arc<Port>>,
     semaphores: Vec<Arc<Semaphore>>,
     files: area::Released,
+    /// Host watches of the team's node monitor listeners, given back.
+    watches: crate::node_monitor::Unwatch,
     /// Delivered last, when the fields above are done with.
     pub(crate) notices: Notices,
 }
@@ -182,6 +184,7 @@ impl Drop for Orphans {
             sem.delete();
         }
         self.files.release();
+        drop(std::mem::take(&mut self.watches));
         // `notices` delivers as it drops, after this.
     }
 }
@@ -204,6 +207,7 @@ impl Server {
                 .push(Event::Thread(ThreadEvent::Removed, thread.0, pid));
         }
         self.notify.system().remove_team(pid);
+        orphans.watches = self.nodes.remove_team_locked(pid);
         orphans
     }
 
@@ -221,6 +225,7 @@ impl Server {
             ports,
             semaphores,
             files,
+            watches: crate::node_monitor::Unwatch::default(),
             notices: Notices::new(self),
         }
     }

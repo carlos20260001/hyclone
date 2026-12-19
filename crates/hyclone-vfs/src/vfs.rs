@@ -648,6 +648,26 @@ impl Vfs {
         self.refs().insert(key, path);
     }
 
+    /// Forgets the entry ref last recorded at `path` and returns it (the
+    /// node monitor's removed entries).
+    #[must_use]
+    pub fn take_ref_at(&self, path: &VfsPath) -> Option<RefKey> {
+        self.refs().take_path(path)
+    }
+
+    /// An `O_PATH` descriptor of the node at `path` (no symlink followed,
+    /// not even the last), reached as every node is (see the crate's
+    /// documentation), for the node monitor to watch it with inotify
+    /// through the descriptor, never by name.
+    ///
+    /// # Errors
+    ///
+    /// No such node; as for any lookup.
+    pub fn open_node(&self, path: VfsPath) -> Result<std::os::fd::OwnedFd, Status> {
+        let resolution = self.resolve(&VfsPath::root(), path, false)?;
+        resolution.node.map(|node| node.fd).ok_or(ENTRY_NOT_FOUND)
+    }
+
     /// The path last seen for an entry ref.
     #[must_use]
     pub fn entry_ref(&self, key: RefKey) -> Option<VfsPath> {
