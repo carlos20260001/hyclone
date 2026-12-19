@@ -178,6 +178,27 @@ jobs:
           cp -a hprefix-rust hprefix-g1
           DURATION=60 sh tests/guest/system_servers.sh $PWD/install $PWD/hprefix-g1
 
+      - name: The Rust server (HYCLONE_RUST_SERVER) runs bash, G1 and the security suite
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cmake -S . -B build-rust-server -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
+            -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DHYCLONE_RUST_SERVER=ON \
+            -DCMAKE_INSTALL_PREFIX=$PWD/install-rust-server
+          make -C build-rust-server -j$(nproc) install
+          grep -a -q "HyClone server (Rust)" install-rust-server/bin/hyclone_server
+          TMPDIR=/tmp ctest --test-dir build-rust-server --output-on-failure
+          cp -a hprefix-rust hprefix-rs
+          mkdir -m 700 /tmp/hcrun-rs
+          export HYCLONE_RUNTIME_DIR=/tmp/hcrun-rs/hyclone HPREFIX=$PWD/hprefix-rs HPATH=/boot/system/bin
+          install-rust-server/bin/hyclone_server --foreground > server-rs.log 2>&1 &
+          for i in $(seq 300); do [ -S /tmp/hcrun-rs/hyclone/server.sock ] && break; sleep 0.1; done
+          timeout 120 install-rust-server/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash; id -un' | tee out-rs.txt
+          grep -q "hello from bash" out-rs.txt
+          ! grep -q "fatal stub" server-rs.log
+          kill $! || true
+          cp -a hprefix-rust hprefix-rs-g1
+          DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-server $PWD/hprefix-rs-g1
+
       - name: The server with the Rust package reader extracts the same tree
         run: |
           cmake -S . -B build-rust -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \

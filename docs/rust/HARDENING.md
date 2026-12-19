@@ -61,6 +61,36 @@ Threats from other users are the phase 1 security suite's
 - [ ] **`unsafe` audit:** every new `unsafe` block's SAFETY comment
       re-checked by someone (or a subagent) other than its author.
 
+- [ ] **Bounded logging** (from R2g; ANTIPATTERNS.md pass 33): every log
+      call of the step listed with what triggers it. Nothing a guest can
+      trigger per call, per message, per notification or per failed retry
+      logs unconditionally: it goes through a `RateLimit` (a burst, then a
+      few per window, the dropped count reported) or is removed. A loop
+      or periodic check (accept loop, reaper, delivery and inotify
+      threads, retries, a wait for exec, launch_daemon supervision) logs a
+      condition once when it appears and once when it clears (a
+      `Condition`), never on each pass. A repeated message is written once
+      per run (`Repeats`). No message shows guest-controlled bytes or
+      paths unbounded (`shown`: truncated, non-printable bytes escaped).
+      Nothing carries over between runs: a restarted server or a
+      re-exec'd guest re-emits nothing about earlier state, and nothing
+      the server writes into the prefix grows across runs. The soak run
+      reports the log's growth in bytes a minute.
+      **Where and how it writes:** the server logs to its standard error
+      stream only (under systemd, journald stores, rate-limits, caps and
+      batches it); the one file it logs to is `server.log` in the runtime
+      directory when it detaches (as the C++ server; `/run/user/<uid>`, a
+      tmpfs, truncated at each start). In a container, set a log size
+      limit (Docker's default `json-file` driver has none). No `fsync`,
+      `fdatasync`, `O_SYNC` or `sync_*` per message or small write: sync
+      only data that must survive power loss, in batches (the server has
+      none: grep finds no sync call in its crates). State files are
+      written only when their content changes (compare first: identical
+      bytes still dirty the data and times), with a restart test. Scratch
+      data goes on tmpfs (`shm/`, `ramfs/` in the runtime directory). The
+      server has no debug or trace output of its own; guests' debug output
+      is rate-limited and deduplicated.
+
 ## The D checklist (every step)
 
 - [ ] **Lock inventory:** every mutex, condition variable, worker-slot
@@ -688,6 +718,79 @@ checked again (no mount functions, as phase 1 requires).
 **D:** a soak run (guest `bash`, the system servers of G1, repeated for
 hours) under the call watchdog, with thread dumps on any stall (tooling
 6). No switch to the default (R1 → R2) while a stall is open.
+
+**Done 2026-12-19** (ARCHITECTURE.md §24):
+
+- [x] Security suite with the Rust server installed as `hyclone_server`:
+      23 of 23, the import check (no mount functions) included.
+- [x] Guest `bash`, G1 and the prefix comparison with the option on
+      (§24.4).
+- [x] Soak (`hyclone-deps/r2g-soak.sh`, in the build image, in a private
+      network namespace): the Rust server with `launch_daemon`, the system
+      servers and app_server on the remote screen; for 21 minutes a guest
+      `bash` (`echo; id -un; ls | wc; roster`) after another, every 20th
+      a fork loop and `screenmode`; each guest call under a 60 s watchdog
+      that saves the server's and every guest's threads (state, `wchan`,
+      system call, kernel stack where readable; `gdb` is not in the build
+      image) on a stall. Result: 9 227 iterations, 0 failures, 0 stalls; the
+      server's threads 37 → 36, descriptors 86 → 84, RSS 48 988 → 49 372
+      kB; app_server alive at the end. Log: 28 220 → 29 186 bytes, 46
+      bytes a minute (the one repeat summary a minute; before `Repeats`,
+      the same load wrote about 26 KB a minute until the limiter's
+      window held it); the guests' `var/log/syslog` 454 → 538 bytes.
+- [x] **Logging audit** (the common S item, first applied here): every
+      log call of `hyclone-server-core`, `hyclone-server`, `hyclone-vfs`,
+      `hyclone-auth` (none) and `hyclone-kernel` (only `log.rs`) listed
+      below, with what triggers it and how it is bounded. "Transition":
+      logged when a condition appears or clears; "event": logged per
+      occurrence, under a limiter when a guest can repeat it; "once":
+      start-up or exit.
+
+| Where | What triggers it | Bound |
+|---|---|---|
+| `debug.rs` debug output | a guest's `debug_output`, per call | `Repeats` (each line once per run, a summary a minute), then `RateLimit` 2048 + 120/min; 1 KiB shown, escaped |
+| `dispatch.rs` (2) refused claims | any client's bad `connect`/`request_ack`, per call | `RateLimit` 32 + 10/min; numbers only |
+| `server.rs` rejected peer | authentication failure, per connection | `RateLimit` 32 + 10/min (event) |
+| `server.rs` places full / no thread | persistent condition, per attempt | `Condition` (transition: appears, clears with the count) |
+| `server.rs` listening socket unusable | accept loop | once (the loop ends) |
+| `server.rs` no reaper thread | start-up | once |
+| `server.rs` shutdown | a guest's `shutdown` | once (the process exits) |
+| `team_calls.rs` exec wait ran out | a guest's `exec`, per exec | `RateLimit` 32 + 10/min (event) |
+| `fs_calls.rs` unknown activation type | per ioctl item | removed |
+| `packages.rs` (23) package messages | start-up, and a guest's packagefs `mount` and activation `ioctl` | `RateLimit` 8192 + 60/min; names 256 bytes shown, escaped; packages left unchanged by an earlier run counted, not listed (no replay) |
+| `setup.rs` (6) prefix set-up | start-up | once per start; fixed names |
+| `runtime.rs` log cannot be opened | detaching | once |
+| `sys.rs` activation socket not usable | start-up | once |
+| `main.rs` (16) | start-up, launch_daemon start and end | once per start |
+| `log.rs` | the limiters' own lines | as above |
+
+The reaper, the delivery threads and the inotify thread log nothing.
+
+**Syncs** (`sync_all`, `sync_data`, `fsync`, `fdatasync`, `O_SYNC`,
+`O_DSYNC`, `syncfs` grepped in `hyclone-server-core`, `hyclone-server`,
+`hyclone-vfs`, `hyclone-auth`, `hyclone-kernel`, `hpkgvfs`): none.
+
+**State files**, each written only when its content changes (test:
+`hyclone-vfs/tests/users.rs`, a restart with unchanged users leaves the
+inode, modification and change times of each of them as they were):
+
+| File | Written |
+|---|---|
+| `boot/system/etc/passwd`, `group` | on change (compared first) |
+| `boot/system/settings/network/{hostname,hosts,resolv.conf}` | on change (compared first; were rewritten at every start) |
+| the root links (`bin`, `etc`, `lib`, …) | on change (a link with the right target is kept; were recreated at every start) |
+| `boot/system/etc/shadow` | created once if missing (`etc` made, and `boot/system` made writable for it, only if missing; was chmod'ed at every start) |
+| packagefs state directories | made if missing; the volume root chmod'ed only if not writable (was at every start) |
+| `boot/system/lib/libroot.so` | on change (compared first; was rewritten, about 2.5 MB, at every start and packagefs mount) |
+| extracted packages | only what changed (§22b, `hpkgvfs/tests/tree.rs`: a restart rewrites nothing) |
+| `server.log` (runtime directory, detached only) | truncated at each start; on tmpfs |
+
+Files the server writes into the prefix are replaced, never appended to,
+so nothing grows across runs. The guests'
+own `var/log/syslog` (syslog_daemon) is the system's, which rotates it
+at its own size cap; its growth is in the soak result. The C++ server
+logs every debug output line and a line per connection, unbounded; it is
+not fixed (it goes at R3).
 
 ## R3: the loader
 

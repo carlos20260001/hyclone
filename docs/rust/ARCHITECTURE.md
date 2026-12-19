@@ -822,7 +822,7 @@ runs it on every push.
   ids.
 - `hyclone-server` is the binary. Only `--foreground` is supported, which
   is how the systemd unit and the tests run it. Detaching and starting
-  `launch_daemon` are not ported.
+  `launch_daemon` are not ported. (Both ported in R2g, §24.)
 - `haiku-abi` now binds `haiku_thread_info`; the server writes it as a
   `#[repr(C)]` mirror whose size and every field offset are asserted equal
   at compile time.
@@ -836,6 +836,7 @@ runs it on every push.
 - The user map is minimal: the server's own user and group are the guest's 0,
   other ids pass through. The C++ server builds a full map from
   `/etc/passwd` and `/etc/group` (`server_usermap.cpp`); not ported yet.
+  (Ported in R2g, §24.1.)
 
 **Not done:** a guest program cannot run on the Rust server yet. Ports,
 semaphores, areas, images, the VFS, requests and the other ~110 calls still
@@ -1730,3 +1731,145 @@ stay until that call returned, and its debugger never be told.
 - Not servercalls in either server, so not ported: `remove_team_debugger`,
   `wait_for_debugger`, `debug_thread`, breakpoints (SYSCALL-INVENTORY.md,
   S3).
+
+## 24. Phase R2g: the Rust server becomes `hyclone_server`
+
+R2g (docs/goals/specs/R2g-rust-server-switch.md) ports what only the C++
+server still did, wires the Rust server into the CMake build, and runs
+the guest end-to-end tests on it.
+
+### 24.1 What was ported
+
+- **The user map** (`server_usermap.cpp`, `sys/linux/server_usermap.cpp`):
+  `hyclone-vfs/src/users.rs`. `HostDb` reads the host's `/etc/passwd`
+  and `/etc/group` (1 MiB each at most); `UserMap::of_host` maps the
+  server's own user and group to the guest's 0 and every other host user
+  and group, in id order, from 2000 up (`MIN_HOST_UID`, `MIN_HOST_GID`);
+  names below 1000 get `host-`. An unknown host id passes through; an
+  unknown guest id has no host id, so `write_stat` leaves the host's
+  owner alone (-1), as the C++ `server_write_stat` does (§16's minimal
+  map passed guest ids through to `chown`). `UserMap` is cheap to clone
+  (shared tables); the server and the VFS hold the same one.
+- **The prefix's `boot/system/etc/passwd` and `group`**
+  (`write_user_files`, before the volumes are mounted, as in the C++
+  server, so the home directory comes from the new `passwd`): the guest's
+  user 0 takes the host user's name, the guest's own entries below 2000
+  stay, entries in the host range stay only if a host user of that name
+  exists (ids updated), and the other host users are added. P1's spec
+  asks for these files (`id -un` prints a name in a fresh prefix: done,
+  on both servers). Written through descriptors; a symlink in their
+  place is replaced, never followed.
+- **The calls that answered `ENOSYS`** (`hyclone-server-core/src/ids.rs`):
+  `uid_for`, `gid_for`, `hostuid_for`, `hostgid_for`, `getuid`,
+  `getgid`, `setreuid`, `setregid`, `getgroups`, `setgroups`,
+  `get_safemode_option`, `set_scheduler_mode`, `get_scheduler_mode`, and
+  `shutdown` (`Server::shutdown`, which exits only when the binary
+  allowed it with `with_shutdown`; a test server refuses it). Before this
+  a guest's `id` printed `uid=2147512329` (the `ENOSYS` status). A team
+  now has its supplementary groups (`Team::groups`, copied on `fork`).
+- **Detaching**: without `--foreground` the binary calls `daemon(0, 0)`
+  before its socket exists and before any thread starts (clients name
+  the serving pid as their tracer), then sends its standard error to
+  `server.log` in the runtime directory (`O_NOFOLLOW`, truncated, 0600).
+  A socket passed by systemd is taken before detaching, so socket
+  activation works with and without `--foreground`; the C++ server
+  compared `LISTEN_PID` after its `daemon` and so ignored the socket.
+- **`launch_daemon`**: started through the `haiku_loader` next to the
+  binary, after the prefix is set up and just before the server accepts
+  (the C++ server forked it before its poll loop). A thread waits for it
+  and logs how it ended (the C++ server left a zombie). Not started
+  without a prefix.
+
+**Differences from the C++ server**, all deliberate (most in `users.rs`'s
+documentation): unparsable lines skipped (the C++ `stoi` throws and the
+server ends); the owner is 0 even when the host's `passwd` lacks it (the
+C++ code then mapped the first user, usually the host's `root`, to 0);
+duplicate host ids get one guest id and never take 0 from the owner;
+added entries in id order (C++: hash-map order); group members without
+a trailing comma; a group line with no member field has no members (C++:
+its id became a member); the added root group's member is the owner's
+user name (C++: its group name); `get_safemode_option` reads the buffer
+size from its size pointer (C++: from the buffer), and option names are
+at most 256 bytes and values 4096; `setgroups` takes at most 65 536
+groups (C++: any count); the host files unreadable means the minimal map
+and a log line (C++: no start).
+
+### 24.2 Bounded logging
+
+Required of every step from R2g on (HARDENING.md, common S item;
+ANTIPATTERNS.md pass 33). `hyclone-kernel/src/log.rs`:
+
+- `RateLimit`: a burst, then at most N messages per window; what it drops
+  is counted (saturating) and reported by the next message it lets
+  through. Every message a guest can trigger per call goes through one:
+  debug output, refused claims, rejected peers, exec waits, packagefs.
+- `Repeats`: a message already written in this run (4096 remembered, by
+  hash) is counted, with one summary line a minute. Debug output goes
+  through it: monika's stubs report the same missing call at every call.
+- `Condition`: a persistent condition logged when it appears and when it
+  clears, never in between (connections turned away for lack of places
+  or threads).
+- `shown`: at most N bytes of guest-controlled bytes, non-printable ones
+  escaped (debug output 1 KiB, package and entry names 256 bytes).
+- Start-up no longer replays an earlier run: installed packages left as
+  they are become a count, not a line each.
+
+### 24.3 The build option
+
+`HYCLONE_RUST_SERVER` (CMake, off by default): cargo builds
+`hyclone-server` offline from `vendor/` into the build tree (release, or
+dev for a Debug build), and `install` puts it at `bin/hyclone_server`.
+The C++ server is still built either way; ctest's `security` tests the
+installed server and, with the option on, `security_cxx` the C++ one.
+CI's host job builds and tests the option; the guest job runs bash, G1
+and the security suite with it.
+
+### 24.4 End-to-end results (2026-12-19)
+
+Run in the build image over copies of `prefix-fresh` (the 30 packages of
+the pinned release), build dirs configured as README.md says, both
+settings built and installed:
+
+- **Guest `bash`** (`echo; id; id -un; whoami; ls -ld /boot/home; touch;
+  roster`): the same output from both servers —
+  `uid=0(<user>) gid=0(<user>) groups=0(<user>)`, the user's name, files
+  owned by it, and the roster of the system servers.
+- **G1** (`tests/guest/system_servers.sh`, 60 s, in a private network
+  namespace): `0 failure(s)` on the Rust server: debug_server,
+  mount_server, SystemLogger and package_daemon in the roster at 10 s and
+  60 s (the registrar answering, so R2f's messaging works), app_server
+  up on the remote screen (640 × 480) and listening after 60 s, no
+  unimplemented syscall, no fatal stub. The C++ server: the same, plus
+  `Launching x-vnd.haiku-media_server failed: Bad file descriptor`.
+- **Security suite** (`run_security_tests.sh` with the installed Rust
+  server and the C++ `peer_auth_test`): ALL SECURITY TESTS PASSED (23).
+  ctest passes in both build dirs.
+- **Prefix comparison** (both installed servers set up `prefix-fresh`,
+  without `haiku_loader` beside them so `launch_daemon` writes nothing):
+  11 313 entries each; the listings differ in 8 lines: `etc/group`'s size
+  (two trailing commas fewer) and `etc/shadow`'s mode (0600, §22.2); the
+  contents only in the order of `passwd` and `group` and those commas
+  (every name has the same ids from both); each `libroot.so` is its own
+  build's. C++ 22 s, Rust 3 s.
+- **Soak** (21 minutes, HARDENING.md R2g): 9 227 guest `bash` runs with
+  the system servers and app_server up, 0 failures, 0 stalls, no growth
+  in threads, descriptors or memory; the log grew 46 bytes a minute.
+- **Differential harnesses** (`HYCLONE_CXX_SERVER` set to the C++
+  server): all pass.
+
+### 24.5 Bugs found end to end
+
+None in the calls already ported: guest `bash`, G1 and the security suite
+passed on the first run once the ported calls above existed. Found and
+fixed on the way, each with a test: the `ENOSYS` id calls (`tests/ids.rs`);
+the reactivation check of `hyclone-vfs/tests/extraction.rs`, which failed
+about one run in three because the new file could reuse the old file's
+inode number (the old file is now held open); unbounded debug output
+(§24.2: one G1 run wrote 1.7 MB of log with the C++ server, 125 KB with
+the Rust one before `Repeats`).
+
+### 24.6 What remains
+
+- The R1 → R2 flip (HARDENING.md R2g, REMOVAL.md): see the spec.
+- The C++ server's own unbounded logging (it writes every debug output
+  line and a line per connection), gone with it at R3.
