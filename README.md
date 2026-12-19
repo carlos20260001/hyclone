@@ -1,13 +1,18 @@
-# HyClone
+<img src="assets/icon/hyclone.svg" width="96" alt="">
+
+# PlanetDepot-Runtime
 
 [![Discord Invite](https://dcbadge.vercel.app/api/server/ThUzHbEqn9?style=flat)](https://discord.gg/ThUzHbEqn9)&nbsp;
 [![Build](https://github.com/trungnt2910/hyclone/actions/workflows/build.yml/badge.svg)](https://github.com/trungnt2910/hyclone/actions/workflows/build.yml)
 
-HyClone is a runtime environment for [Haiku](https://github.com/haiku/haiku) applications.
+PlanetDepot-Runtime (formerly HyClone) is a runtime environment for [Haiku](https://github.com/haiku/haiku) applications. It is the runtime that lets Koan and Vitruvian run software from airOS, RenkuOS and Haiku.
 
-HyClone currently targets and supports Linux, but should be, with some modifications, portable to any ELF-based SysV OSes (including Haiku itself).
+PlanetDepot-Runtime currently targets and supports Linux, but should be, with some modifications, portable to any ELF-based SysV OSes (including Haiku itself).
 
-Currently, HyClone only supports x86_64.
+Currently, PlanetDepot-Runtime only supports x86_64.
+
+The binaries, crates and paths keep the `hyclone` name (`hyclone_server`,
+`crates/hyclone-*`); only the project name has changed.
 
 ## Build instructions
 
