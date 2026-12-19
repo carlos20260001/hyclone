@@ -4,34 +4,40 @@
 
 ## Concept
 
-A program and its clone. The rear window (cool blue) is a program in its
-home system; the front window (warm amber) is the same program running again
-in another world, one step closer to the viewer, and its prompt shows that it
-is a working program, not a picture of one.
+A host world and the programs that come to it. The planet is the host
+system (Koan or Vitruvian); a ring orbits it, and program windows from other
+systems ride that orbit: a large amber window arriving in front of the
+planet, casting its shadow on it, and a small blue window on the near side
+of the ring.
 
-At 16 px the icon reads as two overlapping windows, blue behind amber; at
-64 px the title bars, the shadow and the prompt appear.
+At 16 px the planet with its ring and the amber window remain; at 64 px the
+title bars, the shadow, the second window and the prompt appear.
 
 ## Style
 
-- 64 x 64 design grid. Both windows lean slightly away to the right (their
-  right edges are shorter), and the light comes from the top left.
+- 64 x 64 design grid, light from the top left. The ring is tilted 10
+  degrees; the windows lean slightly away to the right (their right edges
+  are shorter).
 - Every piece has a dark outline, drawn as a slightly larger shape behind
   it, so the format needs no stroke transformer.
-- 8 shapes, 8 paths, 7 styles. Original artwork, with no text and no logo
+- The ring is drawn whole behind the planet, then its near half again in
+  front; both halves end on the ring's major axis, so the cut does not show.
+- 14 shapes, 16 paths, 9 styles. Original artwork, with no text and no logo
   of any product.
 
 ## Colours
 
 | Part | Colour |
 |---|---|
-| Outline (both windows) | `#1d2130` |
-| Rear window body | gradient `#badcff` to `#306acc` (top left to bottom right) |
-| Rear window title bar | gradient `#2e5cb2` to `#163074` |
-| Front window body | gradient `#ffe49a` to `#e8781c` (top left to bottom right) |
-| Front window title bar | gradient `#c8561a` to `#8a300c` |
-| Shadow of the front window | black at 80/255 opacity, offset 2 units |
+| Outline (every piece) | `#1d2130` |
+| Planet | radial gradient centred at (23, 30), radius 27: `#baf6de`, `#3aa498`, `#103e54` |
+| Ring | gradient `#f0ecff` to `#766cb6` (top left to bottom right) |
+| Large window body | gradient `#ffe49a` to `#e8781c` |
+| Large window title bar | gradient `#c8561a` to `#8a300c` |
+| Shadow of the large window | black at 80/255 opacity, offset 2 units |
 | Prompt | `#3c1a06` |
+| Small window body | gradient `#badcff` to `#306acc` |
+| Small window title bar | gradient `#2e5cb2` to `#163074` |
 
 The gradients blend along the icon library's smooth S curve; the SVG
 carries extra stops that sample that curve, so both files look the same.

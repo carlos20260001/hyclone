@@ -65,6 +65,7 @@ SHAPE_FLAG_HAS_TRANSFORMERS = 1 << 4
 SHAPE_FLAG_TRANSLATION = 1 << 5
 
 GRADIENT_LINEAR = 0
+GRADIENT_CIRCULAR = 1
 
 # 'ficn' as a 32-bit multi-character constant, stored little-endian.
 FLAT_ICON_MAGIC = b"ncif"
@@ -188,82 +189,180 @@ def gradient_matrix(p0, p1):
     return tuple(snap_float24(v) for v in (dx, dy, -dy, dx, cx, cy))
 
 
+def radial_matrix(center, radius):
+    """Affine matrix taking the circular gradient's 0..64 radius onto a
+    circle of the given radius around center."""
+    s = radius / 64.0
+    return tuple(snap_float24(v)
+                 for v in (s, 0.0, 0.0, s, center[0], center[1]))
+
+
+def ellipse_arc(center, a, b, rot_deg, phis):
+    """Control points along an ellipse (semi-axes a, b, rotated by rot_deg,
+    y down) at the parameter angles phis, which must step by a quarter turn
+    in either direction.  Interior points get handles on both sides; the
+    two ends get a handle only towards the arc."""
+    rot = math.radians(rot_deg)
+    cr, sr = math.cos(rot), math.sin(rot)
+
+    def at(phi):
+        x, y = a * math.cos(phi), b * math.sin(phi)
+        dx, dy = -a * math.sin(phi), b * math.cos(phi)
+        return ((center[0] + x * cr - y * sr, center[1] + x * sr + y * cr),
+                (dx * cr - dy * sr, dx * sr + dy * cr))
+    sign = 1.0 if phis[-1] > phis[0] else -1.0
+    pts = []
+    for i, phi in enumerate(phis):
+        p, d = at(phi)
+        h = (d[0] * KAPPA * sign, d[1] * KAPPA * sign)
+        pin = (p[0] - h[0], p[1] - h[1]) if i > 0 else p
+        pout = (p[0] + h[0], p[1] + h[1]) if i < len(phis) - 1 else p
+        pts.append((p, pin, pout))
+    return pts
+
+
+def closed_ellipse(center, a, b, rot_deg, reverse=False):
+    """A whole ellipse as 4 curve points; reverse=True runs it the other
+    way round, which cuts a hole under the non-zero fill rule."""
+    q = math.pi / 2
+    phis = [0, q, 2 * q, 3 * q, 4 * q]
+    if reverse:
+        phis = [-p for p in phis]
+    pts = ellipse_arc(center, a, b, rot_deg, phis)
+    # Merge the duplicated end point into the start point.
+    first, last = pts[0], pts[-1]
+    pts[0] = (first[0], last[1], first[2])
+    return pts[:-1]
+
+
+def near_half_band(center, outer, inner, rot_deg):
+    """The near half (towards the viewer) of an elliptical band: the outer
+    edge from one end of the major axis to the other through the front, then
+    the inner edge back.  Both ends lie on the major axis, so the cut matches
+    the full band drawn behind it."""
+    q = math.pi / 2
+    return (ellipse_arc(center, outer[0], outer[1], rot_deg, [0, q, 2 * q])
+            + ellipse_arc(center, inner[0], inner[1], rot_deg,
+                          [2 * q, q, 0]))
+
+
 # ---------------------------------------------------------------------------
 # The design.
 #
-# Concept: a program and its clone.  The rear window (cool blue) is the
-# program's home system; the front window (warm amber) is the same program
-# running again in another world, drawn one step closer to the viewer.  The
-# prompt on the front window says it is a working program, not a picture.
+# Concept: a host world and the programs that come to it.  The planet is the
+# host system; a ring orbits it, and program windows from other systems ride
+# that orbit: a large amber window arriving in front of the planet (casting
+# its shadow on it) and a small blue window on the near side of the ring.
+# At 16 px the planet with its ring and the amber window are what remain.
 #
-# Both windows lean slightly away to the right (their right edges are
+# The ring and the windows lean slightly (the windows' right edges are
 # shorter), the light comes from the top left, and every piece has a dark
-# outline.
+# outline drawn as a slightly larger shape behind it.
 
-OUTLINE_W = 2.0
+PLANET_C = (30.0, 38.0)
+PLANET_R = 17.0
+RING_ROT = -10.0
+RING_OUTER = (27.0, 8.5)
+RING_INNER = (21.5, 5.0)
+RING_LINE = 1.5
 
-BACK = [(20, 6), (60, 9), (60, 41), (20, 44)]
-FRONT = [(4, 22), (44, 25), (44, 57), (4, 60)]
-TITLE_H = 8.0
+BIG = [(36, 4), (61, 6), (61, 25), (36, 27)]
+SMALL = [(3, 45), (18, 46), (18, 56), (3, 57)]
 
 
-def _window_paths(corners):
-    outline = rounded_path(corners, [5, 5, 5, 5])
-    body_c = inset_quad(corners, OUTLINE_W)
-    body = rounded_path(body_c, [3, 3, 3, 3])
+def _window_paths(corners, line, radius, title_h):
+    outline = rounded_path(corners, [radius] * 4)
+    body_c = inset_quad(corners, line)
+    r = radius - line
+    body = rounded_path(body_c, [r] * 4)
     tl, tr = body_c[0], body_c[1]
-    title_c = [tl, tr, (tr[0], tr[1] + TITLE_H), (tl[0], tl[1] + TITLE_H)]
-    title = rounded_path(title_c, [3, 3, 0, 0])
+    title_c = [tl, tr, (tr[0], tr[1] + title_h), (tl[0], tl[1] + title_h)]
+    title = rounded_path(title_c, [r, r, 0, 0])
     return outline, body, title
 
 
 def build_design():
-    back_out, back_body, back_title = _window_paths(BACK)
-    front_out, front_body, front_title = _window_paths(FRONT)
+    c, w = PLANET_C, RING_LINE
+    ring_oo = closed_ellipse(c, RING_OUTER[0] + w, RING_OUTER[1] + w,
+                             RING_ROT)
+    ring_oi = closed_ellipse(c, RING_INNER[0] - w, RING_INNER[1] - w,
+                             RING_ROT, reverse=True)
+    ring_o = closed_ellipse(c, RING_OUTER[0], RING_OUTER[1], RING_ROT)
+    ring_i = closed_ellipse(c, RING_INNER[0], RING_INNER[1], RING_ROT,
+                            reverse=True)
+    planet_out = closed_ellipse(c, PLANET_R + w, PLANET_R + w, 0)
+    planet = closed_ellipse(c, PLANET_R, PLANET_R, 0)
+    front_out = near_half_band(
+        c, (RING_OUTER[0] + w, RING_OUTER[1] + w),
+        (RING_INNER[0] - w, RING_INNER[1] - w), RING_ROT)
+    front = near_half_band(c, RING_OUTER, RING_INNER, RING_ROT)
+    small_out, small_body, small_title = _window_paths(SMALL, 1.5, 3, 3.5)
+    big_out, big_body, big_title = _window_paths(BIG, 2.0, 4, 5.5)
     chevron = [(p, p, p) for p in
-               [(10, 39), (13, 36.5), (22, 45), (13, 53.5), (10, 51),
-                (16.5, 45)]]
-    cursor = [(p, p, p) for p in [(25, 50), (35, 50), (35, 53), (25, 53)]]
+               [(39, 15.5), (40.5, 14), (45, 18.5), (40.5, 23), (39, 21.5),
+                (42, 18.5)]]
+    cursor = [(p, p, p) for p in [(46.5, 20.5), (52.5, 20.5), (52.5, 22.5),
+                                  (46.5, 22.5)]]
 
     paths = [snap_path(p) for p in (
-        back_out, back_body, back_title,
-        front_out, front_body, front_title,
-        chevron, cursor)]
+        ring_oo, ring_oi, ring_o, ring_i,          # 0-3
+        planet_out, planet,                        # 4-5
+        front_out, front,                          # 6-7
+        small_out, small_body, small_title,        # 8-10
+        big_out, big_body, big_title,              # 11-13
+        chevron, cursor)]                          # 14-15
 
     def grad(p0, p1, stops):
         return {"type": "gradient", "kind": GRADIENT_LINEAR,
                 "matrix": gradient_matrix(p0, p1), "stops": stops}
 
     styles = [
-        # 0: outline, shared by both windows
+        # 0: outline, shared by every piece
         {"type": "solid", "rgba": (29, 33, 48, 255)},
-        # 1: rear window body
-        grad((20, 6), (60, 44),
+        # 1: ring
+        grad((4, 28), (56, 48),
+             [(0, (240, 236, 255, 255)), (255, (118, 108, 182, 255))]),
+        # 2: planet, lit from the top left
+        {"type": "gradient", "kind": GRADIENT_CIRCULAR,
+         "matrix": radial_matrix((23.0, 30.0), 27.0),
+         "stops": [(0, (186, 246, 222, 255)), (110, (58, 164, 152, 255)),
+                   (255, (16, 62, 84, 255))]},
+        # 3: small window body
+        grad((3, 45), (18, 57),
              [(0, (186, 220, 255, 255)), (255, (48, 106, 204, 255))]),
-        # 2: rear window title bar
-        grad((20, 6), (60, 17),
+        # 4: small window title bar
+        grad((3, 45), (18, 50),
              [(0, (46, 92, 178, 255)), (255, (22, 48, 116, 255))]),
-        # 3: shadow the front window casts
+        # 5: shadow the large window casts
         {"type": "solid", "rgba": (0, 0, 0, 80)},
-        # 4: front window body
-        grad((4, 22), (44, 60),
+        # 6: large window body
+        grad((36, 4), (61, 27),
              [(0, (255, 228, 154, 255)), (255, (232, 120, 28, 255))]),
-        # 5: front window title bar
-        grad((4, 22), (44, 33),
+        # 7: large window title bar
+        grad((36, 4), (61, 12),
              [(0, (200, 86, 26, 255)), (255, (138, 48, 12, 255))]),
-        # 6: prompt
+        # 8: prompt
         {"type": "solid", "rgba": (60, 26, 6, 255)},
     ]
 
+    def shape(style, refs, translate=None):
+        return {"style": style, "paths": refs, "translate": translate}
+
     shapes = [
-        {"style": 0, "paths": [0], "translate": None},
-        {"style": 1, "paths": [1], "translate": None},
-        {"style": 2, "paths": [2], "translate": None},
-        {"style": 3, "paths": [3], "translate": (2.0, 2.0)},
-        {"style": 0, "paths": [3], "translate": None},
-        {"style": 4, "paths": [4], "translate": None},
-        {"style": 5, "paths": [5], "translate": None},
-        {"style": 6, "paths": [6, 7], "translate": None},
+        shape(0, [0, 1]),            # ring outline, whole (back half shows)
+        shape(1, [2, 3]),            # ring, whole
+        shape(0, [4]),               # planet outline
+        shape(2, [5]),               # planet
+        shape(0, [6]),               # near half of the ring outline
+        shape(1, [7]),               # near half of the ring
+        shape(0, [8]),               # small window
+        shape(3, [9]),
+        shape(4, [10]),
+        shape(5, [11], (2.0, 2.0)),  # large window: shadow, then window
+        shape(0, [11]),
+        shape(6, [12]),
+        shape(7, [13]),
+        shape(8, [14, 15]),          # prompt
     ]
     return {"styles": styles, "paths": paths, "shapes": shapes}
 
@@ -668,18 +767,34 @@ def make_svg(design):
         if st["type"] != "gradient":
             continue
         m = st["matrix"]
-        x1, y1 = -64 * m[0] + m[4], -64 * m[1] + m[5]
-        x2, y2 = 64 * m[0] + m[4], 64 * m[1] + m[5]
-        lines.append('<linearGradient id="s%d" gradientUnits="userSpaceOnUse"'
-                     ' x1="%s" y1="%s" x2="%s" y2="%s">'
-                     % (i, fmt(x1), fmt(y1), fmt(x2), fmt(y2)))
+        # Only similarity matrices (rotation and uniform scale) map onto
+        # plain SVG gradients; the design uses no others.
+        if abs(m[0] - m[3]) > 1e-9 or abs(m[1] + m[2]) > 1e-9:
+            raise ValueError("gradient %d is not a similarity transform" % i)
+        if st["kind"] == GRADIENT_LINEAR:
+            tag = "linearGradient"
+            x1, y1 = -64 * m[0] + m[4], -64 * m[1] + m[5]
+            x2, y2 = 64 * m[0] + m[4], 64 * m[1] + m[5]
+            lines.append('<linearGradient id="s%d" '
+                         'gradientUnits="userSpaceOnUse"'
+                         ' x1="%s" y1="%s" x2="%s" y2="%s">'
+                         % (i, fmt(x1), fmt(y1), fmt(x2), fmt(y2)))
+        elif st["kind"] == GRADIENT_CIRCULAR:
+            tag = "radialGradient"
+            lines.append('<radialGradient id="s%d" '
+                         'gradientUnits="userSpaceOnUse"'
+                         ' cx="%s" cy="%s" r="%s">'
+                         % (i, fmt(m[4]), fmt(m[5]),
+                            fmt(64 * math.hypot(m[0], m[1]))))
+        else:
+            raise ValueError("gradient kind %d has no SVG form" % st["kind"])
         for off, c in svg_stops(st["stops"]):
             extra = ""
             if c[3] != 255:
                 extra = ' stop-opacity="%s"' % fmt(c[3] / 255.0)
             lines.append('<stop offset="%s" stop-color="%s"%s/>'
                          % (fmt(off), hexcolor(c), extra))
-        lines.append("</linearGradient>")
+        lines.append("</%s>" % tag)
     lines.append("</defs>")
     for sh in design["shapes"]:
         st = design["styles"][sh["style"]]
@@ -712,18 +827,23 @@ def _rgba(color, opacity):
 def parse_svg(text):
     """Read back the SVG subset make_svg writes, into render items."""
     grads = {}
-    for m in re.finditer(r"<linearGradient([^>]*)>(.*?)</linearGradient>",
+    for m in re.finditer(r"<(linear|radial)Gradient([^>]*)>(.*?)</\1Gradient>",
                          text, re.S):
-        a = _attrs(m.group(1))
+        a = _attrs(m.group(2))
         stops = []
-        for s in re.finditer(r"<stop([^>]*)/>", m.group(2)):
+        for s in re.finditer(r"<stop([^>]*)/>", m.group(3)):
             sa = _attrs(s.group(1))
             stops.append((float(sa["offset"]),
                           _rgba(sa["stop-color"], sa.get("stop-opacity", 1))))
-        grads[a["id"]] = {"type": "svg-linear",
-                          "p0": (float(a["x1"]), float(a["y1"])),
-                          "p1": (float(a["x2"]), float(a["y2"])),
-                          "stops": stops}
+        if m.group(1) == "linear":
+            grads[a["id"]] = {"type": "svg-linear",
+                              "p0": (float(a["x1"]), float(a["y1"])),
+                              "p1": (float(a["x2"]), float(a["y2"])),
+                              "stops": stops}
+        else:
+            grads[a["id"]] = {"type": "svg-radial",
+                              "c": (float(a["cx"]), float(a["cy"])),
+                              "r": float(a["r"]), "stops": stops}
     items = []
     for m in re.finditer(r"<path([^>]*)/>", text):
         a = _attrs(m.group(1))
@@ -791,7 +911,8 @@ def hvif_items(decoded):
             subpaths.append(sp)
         st = decoded["styles"][sh["style"]]
         if st["type"] == "gradient":
-            paint = {"type": "hvif-gradient", "matrix": st["matrix"],
+            paint = {"type": "hvif-gradient", "kind": st["kind"],
+                     "matrix": st["matrix"],
                      "lut": gradient_lut(st["stops"])}
         else:
             paint = {"type": "solid", "rgba": st["rgba"]}
@@ -917,11 +1038,20 @@ def _paint_at(paint, x, y):
         sx, shy, shx, sy, tx, ty = paint["matrix"]
         det = sx * sy - shy * shx
         gx = (sy * (x - tx) - shx * (y - ty)) / det
-        idx = int(math.floor((gx + 64.0) * 256.0 / 128.0))
+        gy = (-shy * (x - tx) + sx * (y - ty)) / det
+        if paint["kind"] == GRADIENT_CIRCULAR:
+            # agg gradient_radial over 0..64
+            idx = int(math.floor(math.hypot(gx, gy) * 256.0 / 64.0))
+        else:
+            # agg gradient_x over -64..64
+            idx = int(math.floor((gx + 64.0) * 256.0 / 128.0))
         return paint["lut"][min(255, max(0, idx))]
-    (x1, y1), (x2, y2) = paint["p0"], paint["p1"]
-    dx, dy = x2 - x1, y2 - y1
-    u = ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)
+    if t == "svg-radial":
+        u = math.hypot(x - paint["c"][0], y - paint["c"][1]) / paint["r"]
+    else:
+        (x1, y1), (x2, y2) = paint["p0"], paint["p1"]
+        dx, dy = x2 - x1, y2 - y1
+        u = ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy)
     stops = paint["stops"]
     if u <= stops[0][0]:
         return stops[0][1]
