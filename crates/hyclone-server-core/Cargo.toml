@@ -21,3 +21,8 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
+
+# Runs this binary again as the debugged process, on its main thread.
+[[test]]
+name = "debugger"
+harness = false

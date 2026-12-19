@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 31.**
+Goal: at least 100 passes. **Passes done: 32.**
 
 ## Open findings
 
@@ -748,6 +748,43 @@ New category: **teardown that drops state a waiter still needs** (a
   wake-ups, and anything above the kernel objects (registries, sockets).
   A failing model aborts the test binary (the panic happens inside loom's
   scheduler), so the models after it do not run; fix it and run again.
+
+### Pass 32 — 2026-12-19
+
+Scope: R2f while porting (`messaging.rs`, `notify.rs`, `node_monitor.rs`,
+`debug.rs`, `hyclone-kernel` `Ring` and `Deliveries`), read against the
+reference skill's maps (`cpp-rust-pattern-map`, `concurrency-porting`,
+`ffi-and-unsafe-boundaries`, `performance-traps`) and passes 15, 29 and
+31. New category: **memory shared with an untrusted process** (a mapping
+another process writes while the server reads it).
+
+- **fine** (new category): the messaging areas are mapped and accessed
+  only through bounds-checked atomic word operations (`SharedMapping`);
+  no reference to their bytes is made, and every value read from them is
+  re-checked before it is used as an offset (`Ring`, a hostile-header
+  unit test and socket test).
+- **fixed while porting** (C++ virtual listeners with raw pointers and
+  `dynamic_cast` ownership checks): listeners are plain records owned by
+  their registries; the C++ `default_listener` deletes its listener only
+  if a `dynamic_cast` succeeds.
+- **fixed while porting** (pass 15's rule, lock across a wait): the C++
+  `SendMessage` waits for the registrar's benaphore holding the messaging
+  lock, inside the notifying call; here only the delivery thread waits,
+  holding nothing of the server's.
+- **fixed while porting** (pass 29's category, ordering across lock
+  scopes): events collected under the teams lock are delivered when their
+  `Notices` drop, after the locks, in the order the C++ disconnect
+  announces them (team, then thread).
+- **fine** (pass 31's category, teardown dropping what a waiter needs):
+  closing the delivery queue wakes and ends the delivery thread; a push
+  racing the close is delivered or dropped (loom models).
+- **found in the C++ server** (recorded in ARCHITECTURE.md §23.4):
+  notifications walked twice, team and thread swapped, an inotify parse
+  stepping two headers, host watches removed with the first listener, a
+  `THREAD_DELETED` message built and dropped.
+- **noted, not fixed**: a thread blocked in a call when its process dies
+  keeps its server thread until the call's object wakes it (HARDENING.md
+  R2f D item).
 
 ## Tools in use
 

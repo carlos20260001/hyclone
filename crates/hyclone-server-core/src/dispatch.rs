@@ -7,9 +7,11 @@ use hyclone_kernel::{GuestIds, Status, TeamId, Teams, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
-    area, fs_calls,
+    area, debug, fs_calls,
     guest::Peer,
-    ipc::{self, Orphans},
+    ipc::{self, Orphans, int, size, uint},
+    messaging, node_monitor,
+    notify::{self, Event, Notices, TeamEvent, ThreadEvent},
     requests,
     server::{Connection, Server},
     team_calls,
@@ -20,6 +22,7 @@ use crate::{
 /// thread joins it when a servercall first needs it.)
 struct Context {
     pid: i32,
+    tid: i32,
 }
 
 /// A handler's outcome; [`reply`] turns it into the wire's status word.
@@ -69,6 +72,66 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 ServercallId::RequestReply => reply(requests::reply(server, connection, a1)),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
+                ServercallId::RegisterMessagingService => {
+                    value(messaging::register(server, context.pid, int(a1), int(a2)))
+                }
+                ServercallId::UnregisterMessagingService => {
+                    reply(messaging::unregister(server, context.pid))
+                }
+                ServercallId::StartWatchingSystem => reply(notify::start_watching(
+                    server,
+                    context.pid,
+                    int(a1),
+                    uint(a2),
+                    (int(request.args[2]), int(request.args[3])),
+                )),
+                ServercallId::StartWatching => reply(node_monitor::start_watching(
+                    server,
+                    context.pid,
+                    (int(a1), a2),
+                    uint(request.args[2]),
+                    (int(request.args[3]), uint(request.args[4])),
+                )),
+                ServercallId::StopWatching => reply(node_monitor::stop_watching(
+                    server,
+                    context.pid,
+                    (int(a1), a2),
+                    (int(request.args[2]), uint(request.args[3])),
+                )),
+                ServercallId::StopNotifying => reply(node_monitor::stop_notifying(
+                    server,
+                    context.pid,
+                    (int(a1), uint(a2)),
+                )),
+                ServercallId::DebugOutput => reply(debug::debug_output(
+                    server,
+                    (context.pid, context.tid),
+                    a1,
+                    size(a2),
+                )),
+                ServercallId::InstallDefaultDebugger => {
+                    reply(debug::install_default_debugger(server, int(a1)))
+                }
+                ServercallId::InstallTeamDebugger => value(debug::install_team_debugger(
+                    server,
+                    context.pid,
+                    int(a1),
+                    int(a2),
+                )),
+                ServercallId::RegisterNub => reply(debug::register_nub(
+                    server,
+                    context.pid,
+                    int(a1),
+                    int(a2),
+                    int(request.args[2]),
+                )),
+                ServercallId::StopWatchingSystem => reply(notify::stop_watching(
+                    server,
+                    context.pid,
+                    int(a1),
+                    uint(a2),
+                    (int(request.args[2]), int(request.args[3])),
+                )),
                 call => match ipc::dispatch(server, context.pid, call, request.args)
                     .or_else(|| area::dispatch(server, context.pid, call, request.args))
                     .or_else(|| team_calls::dispatch(server, connection, call, request.args))
@@ -94,9 +157,9 @@ fn claim_is_peers(peer: &Peer, pid: i64, tid: i64) -> bool {
 /// The established connection's process and thread, if its process is still
 /// held.
 fn context(server: &Server, connection: u64) -> Option<Context> {
-    let Connection { pid, .. } = *server.connections().get(&connection)?;
+    let Connection { pid, tid, .. } = *server.connections().get(&connection)?;
     server.teams().team(TeamId(pid))?;
-    Some(Context { pid })
+    Some(Context { pid, tid })
 }
 
 /// The guest's view of a host id: the server's own user and group are the
@@ -144,12 +207,18 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     if attached != AttachResult::Same && teams.team(TeamId(pid)).is_some() {
         orphans.push(server.remove_team_locked(&mut teams, pid));
     }
-    teams.add_team(TeamId(pid), ids);
+    // Announced once the lock is released, after what the sweep found.
+    let mut notices = Notices::new(server);
+    if teams.add_team(TeamId(pid), ids) {
+        notices.push(Event::Team(TeamEvent::Added, pid));
+    }
     let incarnation = teams
         .team(TeamId(pid))
         .map(|team| team.incarnation())
         .ok_or(Status::NOT_ALLOWED)?;
-    if !teams.add_thread(TeamId(pid), ThreadId(tid)) {
+    if teams.add_thread(TeamId(pid), ThreadId(tid)) {
+        notices.push(Event::Thread(ThreadEvent::Added, tid, pid));
+    } else {
         // Known already: this thread connected before (a new image after
         // `exec`). The thread must belong to this team; its old
         // connection no longer speaks for it.
@@ -173,6 +242,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     );
     drop(teams);
     drop(orphans);
+    drop(notices);
     Ok(())
 }
 
@@ -207,10 +277,25 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
     if !primary || current != Some(incarnation) {
         return;
     }
-    if teams.remove_thread(ThreadId(tid)) == Some(0) {
-        let orphans = team_calls::team_emptied_locked(server, &mut teams, pid);
-        drop(teams);
-        drop(orphans);
+    let left = teams.remove_thread(ThreadId(tid));
+    // The team's event (if it goes) before the thread's, as the C++
+    // disconnect announces them.
+    let mut notices = Notices::new(server);
+    let orphans = if left == Some(0) {
+        Some(team_calls::team_emptied_locked(server, &mut teams, pid))
+    } else {
+        None
+    };
+    if left.is_some() {
+        notices.push(Event::Thread(ThreadEvent::Removed, tid, pid));
+    }
+    drop(teams);
+    match orphans {
+        Some(mut orphans) => {
+            orphans.notices.absorb(notices);
+            drop(orphans);
+        }
+        None => drop(notices),
     }
 }
 
@@ -229,12 +314,15 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
     if attached != AttachResult::Same && teams.team(TeamId(child)).is_some() {
         orphans.push(server.remove_team_locked(&mut teams, child));
     }
+    let mut notices = Notices::new(server);
     let result = teams
         .team(TeamId(context.pid))
         .map(|t| t.ids)
         .ok_or(Status::BAD_VALUE)
         .map(|ids| {
-            teams.add_team(TeamId(child), ids);
+            if teams.add_team(TeamId(child), ids) {
+                notices.push(Event::Team(TeamEvent::Added, child));
+            }
             team_calls::forked_locked(&mut teams, context.pid, child);
             fs_calls::forked_locked(server, context.pid, child);
         });
@@ -249,6 +337,7 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
     area::finish_fork(server, child, copies);
     // Only now: the child opens its areas' files as soon as it runs.
     team_calls::unlock_forked(server, child);
+    drop(notices);
     result
 }
 

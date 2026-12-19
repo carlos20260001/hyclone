@@ -18,17 +18,20 @@ use std::{
     thread::Builder,
 };
 
-use hyclone_kernel::{Teams, Workers};
+use hyclone_kernel::{TeamId, Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 use hyclone_vfs::Vfs;
 
 use crate::{
     area::{AreaTable, SharedMemory},
+    debug::Debug,
     dispatch,
     fs_calls::IoContexts,
     guest::{Guests, Peer},
     image::AppLoads,
     ipc::Objects,
+    node_monitor::NodeMonitor,
+    notify::Notify,
     requests::Requests,
     sys::{self, AcceptFailure},
 };
@@ -41,6 +44,13 @@ pub const MAX_CONNECTIONS: usize = 16_384;
 /// The stack of a connection thread. A call is shallow; the default 2 MiB
 /// per guest thread is mostly unused address space.
 const CONNECTION_STACK: usize = 512 * 1024;
+
+/// How often a serving server looks for guests that died while their
+/// connections did not end: a thread blocked in a call when its process
+/// was killed (a debugged team stopped on its nub port), whose connection
+/// only sees the end once the call returns. Their teams then go, with
+/// their objects, and their debuggers and listeners are told.
+pub const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long `serve` waits after `accept` fails for lack of descriptors or
 /// memory, so it does not spin.
@@ -89,6 +99,13 @@ pub struct Server {
     pub(crate) app_loads: AppLoads,
     /// Requests to guest threads (R2d); its own lock, a leaf.
     pub(crate) requests: Requests,
+    /// System listeners and the messaging service (R2f, see `notify` and
+    /// `messaging`): leaves, shared with what delivers notifications.
+    pub(crate) notify: Arc<Notify>,
+    /// Node monitoring (R2f, see `node_monitor`): its locks are leaves.
+    pub(crate) nodes: Arc<NodeMonitor>,
+    /// Who debugs whom (R2f, see `debug`): a leaf.
+    pub(crate) debug: Debug,
     pub(crate) workers: Workers,
     pub(crate) owner: (u32, u32),
     /// The guest's file system tree (R2e); without one, the file-system
@@ -106,6 +123,7 @@ impl Server {
     /// A server with no clients. `workers` bounds how many calls run at once.
     #[must_use]
     pub fn new(workers: usize) -> Self {
+        let notify = Arc::new(Notify::default());
         Self {
             registry: Guests::new(),
             teams: Mutex::new(Teams::new()),
@@ -115,6 +133,9 @@ impl Server {
             shm: None,
             app_loads: AppLoads::default(),
             requests: Requests::default(),
+            nodes: Arc::new(NodeMonitor::new(Arc::clone(&notify))),
+            notify,
+            debug: Debug::default(),
             workers: Workers::new(workers),
             owner: crate::sys::user(),
             vfs: None,
@@ -183,6 +204,18 @@ impl Server {
     /// [`MAX_CONNECTIONS`] or one the system refuses a thread for: the
     /// server goes on serving the others.
     pub fn serve(self: &Arc<Self>, listener: &UnixListener) {
+        let server = Arc::downgrade(self);
+        let reaper = Builder::new().name("reaper".into()).spawn(move || {
+            while let Some(server) = {
+                std::thread::sleep(REAP_INTERVAL);
+                server.upgrade()
+            } {
+                server.reap_dead();
+            }
+        });
+        if let Err(e) = reaper {
+            eprintln!("No thread to look for dead guests: {e}");
+        }
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -227,6 +260,21 @@ impl Server {
                 eprintln!("Rejecting connection: no thread for it: {e}");
             }
         }
+    }
+
+    /// Removes the teams of every held process that died (see
+    /// [`REAP_INTERVAL`]), under the teams lock as `connect`'s sweep does,
+    /// and drops what they owned once it is released.
+    pub(crate) fn reap_dead(&self) {
+        let mut teams = self.teams();
+        let mut orphans = Vec::new();
+        for pid in self.registry.sweep_now() {
+            if teams.team(TeamId(pid)).is_some() {
+                orphans.push(self.remove_team_locked(&mut teams, pid));
+            }
+        }
+        drop(teams);
+        drop(orphans);
     }
 
     /// A place for one more connection, if there is one.

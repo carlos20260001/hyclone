@@ -389,6 +389,202 @@ pub(crate) fn clock_ticks() -> u64 {
     u64::try_from(ticks).ok().filter(|&t| t > 0).unwrap_or(100)
 }
 
+/// A file mapped shared into the server (a messaging area), `len` bytes,
+/// read and written word by word with atomic operations, since the guest
+/// that maps the same file (the registrar) reads and writes it at the same
+/// time. Every access is bounds-checked: one outside the mapping or a
+/// misaligned word does nothing (and reads 0). Unmapped on drop.
+#[derive(Debug)]
+pub(crate) struct SharedMapping {
+    base: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the mapping is plain shared memory owned by this value; every
+// access is an atomic operation on a word of it (copies too), and no
+// reference to its bytes is ever made, so moving it to another thread, or
+// sharing it, cannot cause a data race in this process's memory model.
+unsafe impl Send for SharedMapping {}
+// SAFETY: as above: `&self` methods only perform atomic accesses.
+unsafe impl Sync for SharedMapping {}
+
+impl SharedMapping {
+    /// Maps the first `len` bytes of `fd` (a regular file at least that
+    /// long), readable and writable, shared.
+    pub(crate) fn map(fd: BorrowedFd<'_>, len: usize) -> io::Result<Self> {
+        if len == 0 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        // SAFETY: a new mapping chosen by the kernel (no address given), of
+        // a descriptor this call borrows; no existing memory is touched.
+        let address = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let base = std::ptr::NonNull::new(address.cast::<u8>())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+        Ok(Self { base, len })
+    }
+
+    /// The atomic word at `offset`, if it lies in the mapping and is
+    /// aligned.
+    fn word(&self, offset: usize) -> Option<&std::sync::atomic::AtomicI32> {
+        if !offset.is_multiple_of(4) || offset.checked_add(4)? > self.len {
+            return None;
+        }
+        // SAFETY: `offset + 4 <= len`, so the 4 bytes lie in the mapping,
+        // which lives as long as `self`; the mapping is page-aligned and
+        // `offset` a multiple of 4, so the pointer is aligned for an
+        // `AtomicI32`; the memory is only ever accessed atomically by this
+        // process (the guest's accesses are another process's).
+        Some(unsafe {
+            std::sync::atomic::AtomicI32::from_ptr(self.base.as_ptr().add(offset).cast::<i32>())
+        })
+    }
+
+    /// The word at `offset` (0 outside the mapping).
+    pub(crate) fn load(&self, offset: usize) -> i32 {
+        self.word(offset)
+            .map_or(0, |w| w.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Stores `value` at `offset` (nothing outside the mapping).
+    pub(crate) fn store(&self, offset: usize, value: i32) {
+        if let Some(w) = self.word(offset) {
+            w.store(value, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Adds `delta` to the word at `offset` and returns its old value
+    /// (`None` outside the mapping).
+    pub(crate) fn fetch_add(&self, offset: usize, delta: i32) -> Option<i32> {
+        self.word(offset)
+            .map(|w| w.fetch_add(delta, std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Copies `bytes` to `offset`, a word at a time with atomic stores (the
+    /// last word padded with the bytes already there), if it all lies in
+    /// the mapping and `offset` is aligned.
+    pub(crate) fn copy_in(&self, offset: usize, bytes: &[u8]) {
+        let Some(end) = offset.checked_add(bytes.len()) else {
+            return;
+        };
+        if end > self.len || !offset.is_multiple_of(4) {
+            return;
+        }
+        for (index, chunk) in bytes.chunks(4).enumerate() {
+            let at = offset + index * 4;
+            let mut value = self.load(at).to_ne_bytes();
+            value[..chunk.len()].copy_from_slice(chunk);
+            self.store(at, i32::from_ne_bytes(value));
+        }
+    }
+}
+
+impl Drop for SharedMapping {
+    fn drop(&mut self) {
+        // SAFETY: `base` and `len` are the mapping `map` made, unmapped
+        // once, here; no reference into it outlives `self`.
+        unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
+    }
+}
+
+/// An inotify instance, non-blocking and close-on-exec.
+pub(crate) fn inotify_init() -> io::Result<OwnedFd> {
+    // SAFETY: no arguments but flags.
+    let fd = check(unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) })?;
+    // SAFETY: a new descriptor this function now owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Watches the node `node` (an `O_PATH` descriptor) for `mask`, through
+/// its `/proc/self/fd` link, so no name is looked up again: the watch is
+/// on the node the descriptor holds. Returns the watch descriptor.
+pub(crate) fn inotify_watch(
+    inotify: BorrowedFd<'_>,
+    node: BorrowedFd<'_>,
+    mask: u32,
+) -> io::Result<i32> {
+    let path = cstring(format!("/proc/self/fd/{}", node.as_raw_fd()).as_bytes())?;
+    // SAFETY: `path` is NUL-terminated and outlives the call; the
+    // descriptors are valid.
+    check(unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) })
+}
+
+/// Removes the watch `wd`.
+pub(crate) fn inotify_unwatch(inotify: BorrowedFd<'_>, wd: i32) {
+    // SAFETY: a valid descriptor and a watch number; an unknown one fails.
+    unsafe { libc::inotify_rm_watch(inotify.as_raw_fd(), wd) };
+}
+
+/// An event counter for waking a thread blocked in [`poll_two`],
+/// non-blocking and close-on-exec.
+pub(crate) fn eventfd() -> io::Result<OwnedFd> {
+    // SAFETY: no arguments but an initial count and flags.
+    let fd = check(unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) })?;
+    // SAFETY: a new descriptor this function now owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Adds one to the event counter `fd`, waking its poller.
+pub(crate) fn eventfd_signal(fd: BorrowedFd<'_>) {
+    let one = 1u64.to_ne_bytes();
+    // SAFETY: an 8-byte buffer that outlives the call; a failed write (the
+    // counter at its maximum) still leaves it readable.
+    unsafe { libc::write(fd.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+}
+
+/// Waits until `first` or `second` is readable, or `timeout_ms` passes
+/// (-1: no limit). Returns whether each is readable.
+pub(crate) fn poll_two(
+    first: BorrowedFd<'_>,
+    second: BorrowedFd<'_>,
+    timeout_ms: i32,
+) -> io::Result<(bool, bool)> {
+    let mut fds = [
+        libc::pollfd {
+            fd: first.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: second.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // SAFETY: `fds` is a valid array of two pollfd, writable, outliving the
+    // call; its length is passed.
+    check(unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) })?;
+    let ready = |p: &libc::pollfd| p.revents != 0;
+    Ok((ready(&fds[0]), ready(&fds[1])))
+}
+
+/// Reads what is there from a non-blocking descriptor into `buffer`: the
+/// byte count, 0 when nothing is waiting.
+pub(crate) fn read_some(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: `buffer` is writable for its length, which is passed.
+    let n = unsafe { libc::read(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+    if n < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::WouldBlock {
+            Ok(0)
+        } else {
+            Err(error)
+        };
+    }
+    usize::try_from(n).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+}
+
 /// The bytes of a plain value, for simulated guests' memory (only in the
 /// crate's tests and fuzz builds, see `simulated`).
 #[cfg(any(test, fuzzing))]

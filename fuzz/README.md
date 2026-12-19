@@ -14,7 +14,7 @@ source.
 | `hpkg_package` | Arbitrary bytes to `hpkg::Package::from_reader`, then every attribute, raw value and TOC entry |
 | `hpkgvfs_tree` | Two packages merged into one `hpkgvfs` tree, walked, one removed, the rest written to a disk stand-in that fails on any name that is not a single path component |
 | `package_activation` | A guest's `CHANGE_ACTIVATION` request (package ioctl) to the server's parser: every accepted name must come from inside the request |
-| `servercalls` | Sequences of servercalls (ports, semaphores, areas, images, teams, threads, requests, file systems) through the server's dispatcher, from three simulated guest processes whose memory is a byte vector; once every connection ends, nothing may be left behind |
+| `servercalls` | Sequences of servercalls (ports, semaphores, areas, images, teams, threads, requests, file systems, messaging, notifications, node monitoring, debugger calls) through the server's dispatcher, from three simulated guest processes whose memory is a byte vector; once every connection ends, nothing may be left behind |
 
 Seed the corpus first, from the repository root: the real test package,
 the past crash inputs, and the hand-built packages of the hostile-input
@@ -73,3 +73,8 @@ podman run --rm --network=none --user 1000:1000 \
 `-close_fd_mask=2` silences the server's log (a line per refused claim
 and per prefix set up); run a crash input again without it to see the
 panic.
+
+Runs (10 minutes each, the setting above): 2026-12-18, 572 282 inputs,
+no crash, leak or hang; 2026-12-19 with R2f's calls and seeds
+(`messaging`, `nodes`, `debugger`), 587 498 inputs (978 a second),
+coverage 9356 edges, 3284 corpus entries, no crash, leak or hang.

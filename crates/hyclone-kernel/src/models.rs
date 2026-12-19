@@ -35,7 +35,9 @@ use loom::{
     thread,
 };
 
-use crate::{Mail, Message, Port, Semaphore, Status, TeamEvents, ThreadEvents, Timeout, Workers};
+use crate::{
+    Deliveries, Mail, Message, Port, Semaphore, Status, TeamEvents, ThreadEvents, Timeout, Workers,
+};
 
 /// The preemption bound when `LOOM_MAX_PREEMPTIONS` is not set. Bugs of
 /// this kind need few preemptions to show; three keeps every model under
@@ -470,5 +472,64 @@ fn team_waits_end_on_unlock_exec_or_removal() {
         workers.run(|| gone.remove());
         assert_eq!(orphan.join().unwrap(), Err(Status::BAD_TEAM_ID));
         assert_eq!(workers.free(), 1);
+    });
+}
+
+/// R2f's notification queue: a message pushed while the delivery thread
+/// waits wakes it, and the close that follows ends its loop; nothing is
+/// delivered twice and no wake-up is lost.
+#[test]
+fn a_delivery_wakes_the_thread_and_the_close_ends_it() {
+    check(|| {
+        let queue = Arc::new(Deliveries::new());
+        let thread = {
+            let queue = Arc::clone(&queue);
+            thread::spawn(move || {
+                let mut got = Vec::new();
+                while let Some(delivery) = queue.pop() {
+                    got.push(delivery.message);
+                }
+                got
+            })
+        };
+        let pushed = queue.push(vec![1], &[(1, 0)]);
+        // Close only once the message was taken: the close drops what is
+        // still queued, so the result would depend on the interleaving.
+        while !queue.is_empty() {
+            thread::yield_now();
+        }
+        queue.close();
+        assert_eq!(pushed, 1);
+        assert_eq!(thread.join().unwrap(), [vec![1]]);
+    });
+}
+
+/// Closing the queue while the delivery thread waits on an empty queue
+/// ends its wait (the teardown of a messaging service whose registrar
+/// went), and a push racing with the close is either delivered or
+/// dropped, never left behind with the thread gone.
+#[test]
+fn closing_ends_the_delivery_threads_wait() {
+    check(|| {
+        let queue = Arc::new(Deliveries::new());
+        let thread = {
+            let queue = Arc::clone(&queue);
+            thread::spawn(move || {
+                let mut count = 0usize;
+                while queue.pop().is_some() {
+                    count += 1;
+                }
+                count
+            })
+        };
+        let pusher = {
+            let queue = Arc::clone(&queue);
+            thread::spawn(move || queue.push(vec![2], &[(2, 0)]))
+        };
+        queue.close();
+        let pushed = pusher.join().unwrap();
+        let delivered = thread.join().unwrap();
+        assert!(delivered <= pushed);
+        assert!(queue.is_empty());
     });
 }

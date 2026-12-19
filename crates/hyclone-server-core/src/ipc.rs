@@ -55,6 +55,7 @@ use hyclone_proto::ServercallId;
 use crate::{
     area,
     guest::{self, Process},
+    notify::{Event, Notices, TeamEvent, ThreadEvent},
     server::Server,
     sys,
 };
@@ -81,11 +82,11 @@ impl Objects {
         Some(id)
     }
 
-    fn port(&self, id: i32) -> Option<Arc<Port>> {
+    pub(crate) fn port(&self, id: i32) -> Option<Arc<Port>> {
         self.ports.get(id).cloned()
     }
 
-    fn remove_port(&mut self, id: i32) -> Option<Arc<Port>> {
+    pub(crate) fn remove_port(&mut self, id: i32) -> Option<Arc<Port>> {
         let port = self.ports.remove(id)?;
         if let Entry::Occupied(mut ids) = self.port_names.entry(port.name()) {
             ids.get_mut().remove(&id);
@@ -119,8 +120,14 @@ impl Objects {
         None
     }
 
-    fn semaphore(&self, id: i32) -> Option<Arc<Semaphore>> {
+    pub(crate) fn semaphore(&self, id: i32) -> Option<Arc<Semaphore>> {
         self.semaphores.get(id).cloned()
+    }
+
+    /// Registers a semaphore and returns its id.
+    #[cfg(test)]
+    pub(crate) fn add_semaphore(&mut self, sem: Arc<Semaphore>) -> Option<i32> {
+        self.semaphores.add(sem)
     }
 
     /// Takes out of the registries everything `team` owns. The caller
@@ -150,23 +157,35 @@ impl Objects {
     }
 }
 
-/// What a removed team owned, taken out of the registries. Dropping it
-/// deletes the objects, waking their waiters with a bad-id error, and
-/// removes or closes the files no area uses any more. Callers must drop it
-/// after releasing their locks: removing a large shared-memory file can
-/// take a while, and must not hold up every other call.
+/// What a removed team owned, taken out of the registries, and what is to
+/// be announced about it. Dropping it deletes the objects, waking their
+/// waiters with a bad-id error, removes or closes the files no area uses
+/// any more, and then delivers the notices (team and thread events, the
+/// debugger's message). Callers must drop it after releasing their locks:
+/// removing a large shared-memory file can take a while, and must not hold
+/// up every other call, and no notification is delivered under a lock.
 #[derive(Debug)]
-pub(crate) struct Orphans(Vec<Arc<Port>>, Vec<Arc<Semaphore>>, area::Released);
+pub(crate) struct Orphans {
+    ports: Vec<Arc<Port>>,
+    semaphores: Vec<Arc<Semaphore>>,
+    files: area::Released,
+    /// Host watches of the team's node monitor listeners, given back.
+    watches: crate::node_monitor::Unwatch,
+    /// Delivered last, when the fields above are done with.
+    pub(crate) notices: Notices,
+}
 
 impl Drop for Orphans {
     fn drop(&mut self) {
-        for port in self.0.drain(..) {
+        for port in self.ports.drain(..) {
             port.delete();
         }
-        for sem in self.1.drain(..) {
+        for sem in self.semaphores.drain(..) {
             sem.delete();
         }
-        self.2.release();
+        self.files.release();
+        drop(std::mem::take(&mut self.watches));
+        // `notices` delivers as it drops, after this.
     }
 }
 
@@ -175,18 +194,51 @@ impl Server {
     /// held by the caller (teams → objects, then teams → areas; the two
     /// registries are never held together), so no connect, disconnect or
     /// fork can come between the team's removal and its objects' and areas'.
+    /// Its removal, and that of the threads it still had, are announced
+    /// when the result is dropped.
     pub(crate) fn remove_team_locked(&self, teams: &mut Teams, pid: i32) -> Orphans {
-        teams.remove_team(TeamId(pid));
+        let removed = teams.remove_team(TeamId(pid));
         crate::fs_calls::team_removed_locked(self, pid);
-        self.orphan_objects(pid)
+        let mut orphans = self.orphan_objects(pid);
+        let nub_port = removed.as_ref().map_or(-1, |t| t.info.debugger_nub_port);
+        let (debugger, nub) = self.end_debugging_locked(pid, nub_port);
+        orphans.ports.extend(nub);
+        if let Some(event) = debugger {
+            orphans.notices.push(event);
+        }
+        orphans.notices.push(Event::Team(TeamEvent::Removed, pid));
+        for thread in removed.iter().flat_map(|team| team.threads()) {
+            orphans
+                .notices
+                .push(Event::Thread(ThreadEvent::Removed, thread.0, pid));
+        }
+        self.notify.system().remove_team(pid);
+        orphans.watches = self.nodes.remove_team_locked(pid);
+        orphans
     }
 
     /// Takes out what team `pid` owns, leaving the team (an image that
-    /// ended in `exec`). The caller holds the teams lock.
+    /// ended in `exec`). The caller holds the teams lock. The messaging
+    /// service ends too if the team was it, as the C++ disconnect
+    /// unregisters it whenever a process ends.
     pub(crate) fn orphan_objects(&self, pid: i32) -> Orphans {
         let (ports, semaphores) = self.objects().take_team(pid);
-        let files = self.areas().take_team(pid);
-        Orphans(ports, semaphores, self.released(files))
+        let mut files = self.released(self.areas().take_team(pid));
+        if let Some(messaging) = self.end_messaging_locked(pid) {
+            files.absorb(messaging);
+        }
+        Orphans {
+            ports,
+            semaphores,
+            files,
+            watches: crate::node_monitor::Unwatch::default(),
+            notices: Notices::new(self),
+        }
+    }
+
+    /// Whether port `id` exists.
+    pub(crate) fn port_exists(&self, id: i32) -> bool {
+        self.objects().port(id).is_some()
     }
 }
 

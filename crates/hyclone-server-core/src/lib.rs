@@ -9,10 +9,13 @@
 //! the area calls (R2b, `area`), the image, team and thread calls (R2c,
 //! `image`, `team_calls`), and requests to guest threads with
 //! `request_ack`, `request_read` and `request_reply` (R2d, `requests`),
-//! and the file-system calls over `hyclone-vfs` (R2e, `fs_calls`). Every
-//! other call returns `ENOSYS`.
+//! the file-system calls over `hyclone-vfs` (R2e, `fs_calls`), and the
+//! messaging service, notifications, node monitoring and debugger calls
+//! (R2f, `messaging`, `notify`, `node_monitor`, `debug`). Every other call
+//! returns `ENOSYS`.
 
 mod area;
+mod debug;
 mod dispatch;
 #[cfg(any(test, fuzzing))]
 mod driver;
@@ -21,6 +24,9 @@ mod guest;
 mod image;
 mod ipc;
 mod kmessage;
+mod messaging;
+mod node_monitor;
+mod notify;
 mod requests;
 mod runtime;
 mod server;
@@ -30,12 +36,13 @@ mod sys;
 mod team_calls;
 mod thread_info;
 
+pub use debug::MAX_OUTPUT as MAX_DEBUG_OUTPUT;
 pub use fs_calls::{MAX_DIRENT, MAX_FDS, MAX_IOCTL_BUFFER};
 pub use image::APP_LOAD_TIMEOUT;
 pub use ipc::MAX_MESSAGE_SIZE;
 pub use requests::{REQUEST_TIMEOUT, request_signal};
 pub use runtime::{RAMFS, RuntimeDir, SHM, SOCKET, default_path};
-pub use server::{MAX_CONNECTIONS, Server};
+pub use server::{MAX_CONNECTIONS, REAP_INTERVAL, Server};
 pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE};
 pub use thread_info::ThreadInfo;
 

@@ -589,15 +589,94 @@ activation changes that make the server extract or remove packages, and
 
 ## R2f: messaging, notifications, node monitoring, debugger
 
-**S:** notification queues bounded per listener (a slow listener loses
-notifications, never stalls the server or grows without bound); inotify
-watch counts bounded per team; debugger attach only to the caller's own
-teams under the system's rules, and the debugger port protected from
-other teams.
+Ported (ARCHITECTURE.md §23): the messaging service, team, thread and
+system notifications, node monitoring over inotify, the debugger calls.
 
-**D:** no notification delivered while a registry lock is held (collect,
-release, then deliver); the debugger's stop/continue cycle tested for a
-debugged team that dies while stopped.
+**Inventory** (every argument guest-controlled): semaphore ids
+(`register_messaging_service`), objects, flags, ports and tokens
+(`start_watching_system`, `start_watching`, `stop_*`), devices and nodes,
+a debug string and its length, team and port ids
+(`install_team_debugger`), nub port, thread and write lock ids
+(`register_nub`). Also guest-controlled: **the messaging areas**, which the
+registrar maps and may write anything into while the server writes them;
+and the host directories a guest has watched (their entries' names come
+from the host). What they make the server do: create and map four 16 KiB
+files, run one delivery thread per service and one inotify thread, hold
+listeners and host watches, send a request to another team, write to a
+debugger's port.
+
+**S items**
+
+- [x] Notification queues bounded per listener and in total
+      (`hyclone_kernel::Deliveries`: 256 messages a target, 4096 messages
+      and 1 MiB in all; a slow listener loses notifications, pushing never
+      waits); the messaging areas a fixed pool of four (the C++ server
+      creates them without bound). Tested (kernel unit tests, loom).
+- [x] The messaging areas are untrusted: every header field and command
+      offset checked with checked arithmetic, a bad header counts as a
+      full area; the mapping's accessors are bounds-checked atomics.
+      Tested: a registrar writing garbage into its area (socket test).
+- [x] Listener bounds: 4096 system listeners and 4096 node listeners per
+      team (`B_NO_MEMORY`); listeners and host watches go with their team.
+- [x] Listeners are their team's: another team cannot stop them (the C++
+      server matched by port and token alone).
+- [x] Host watches through an `O_PATH` descriptor of the node, never a
+      path: a watched symlink cannot make the server watch its target
+      (socket test).
+- [x] Debugger attach under the system's rules: the debugger port must be
+      the caller's, no team debugs itself, another user's team needs the
+      guest's root; `register_nub` only hands over the caller's own
+      semaphore. Stricter than the C++ server (§23).
+- [x] `debug_output` reads at most 4096 bytes (the C++ server allocates
+      what the guest names: a length of 2⁴⁰ aborts it).
+- [x] Fuzzing: the `servercalls` target reaches every R2f call (seeds
+      `messaging`, `nodes`, `debugger`) and checks nothing is left; 10
+      minutes clean on 2026-12-19: 587 498 inputs, 9356 edges, no crash,
+      leak or hang (fuzz/README.md).
+- [ ] The debugger port is still deletable by any team (`delete_port`
+      has no permission check, R2a parity).
+- [ ] Watches count against the user's `max_user_watches`, shared with
+      the desktop; no global cap beyond 4096 per team.
+
+- [ ] **A guest can crash the server by shrinking a messaging area's
+      file (high; found in the R2f review, 2026-12-19).** The server maps
+      the messaging areas (`sys::SharedMapping`), and its accesses are
+      bounds-checked against the mapping's length, but the file behind it
+      lies in `shm/`, where any guest of the user opens it by path (the
+      registrar must). `ftruncate` of that file makes the server's next
+      access past the new end raise `SIGBUS`, which no bounds check
+      prevents. The C++ server maps them too (same exposure, not a
+      regression). Fix before R2g: back the areas with a sealed memfd
+      (`F_SEAL_SHRINK | F_SEAL_GROW`) that guests reach through
+      `/proc/<server>/fd/<n>`, or access them without mapping; a test
+      truncates the file under a running delivery.
+
+**D items**
+
+- [x] No notification delivered while a registry lock is held: events are
+      collected (`notify::Notices`, in `Orphans`) and delivered when
+      dropped, after the locks; delivery only pushes onto the queue.
+- [x] Lock order written before the code (`node_monitor`, `messaging`,
+      `notify`, `debug` module docs): the node monitor's locks are never
+      held across a VFS call, and the inotify thread never takes a VFS
+      lock while holding its own (the G1 deadlock cannot recur).
+- [x] Only the delivery thread waits for the registrar (its benaphore),
+      holding no server lock; a registrar that holds its lock stalls only
+      that thread (socket test).
+- [x] `install_team_debugger`, the one new blocking call: no lock across
+      its waits, its slot given back; tested on a one-slot server with the
+      debuggee a second process.
+- [x] A debugged team dying while stopped: its main thread blocked on the
+      nub port, the process killed; the reaper (every second) removes the
+      team, the debugger gets `TEAM_DELETED`, the nub port goes (test
+      `the_debugger_attaches_and_hears_its_team_die_while_stopped`). A
+      debugger dying frees its teams (unit test).
+- [x] Loom models for the new kernel wait object (`Deliveries`): a push
+      wakes the delivery thread, a close ends its wait.
+- [ ] A thread blocked in a call when its process dies stays blocked until
+      that call's object wakes it (the team itself goes at the next reap);
+      one server thread per such connection.
+- [ ] Stress test with watches (with R2e's) and an independent audit.
 
 ## R2g: the switch
 

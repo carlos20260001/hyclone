@@ -1599,3 +1599,134 @@ volume's `busy` flag orders extractions. Per-team state: none added.
 - The open S and D items of HARDENING.md R2e (`systemfs` grants, any team
   unmounting, a worker held by a long extraction, a stress test, an
   audit).
+
+## 23. Phase R2f: messaging, notifications, node monitoring, debugger
+
+On 2026-12-19 the Rust server began answering the last service calls of
+the C++ server: `register_messaging_service`,
+`unregister_messaging_service` (`messaging.rs`), `start_watching_system`,
+`stop_watching_system` and the team and thread events (`notify.rs`),
+`start_watching`, `stop_watching`, `stop_notifying` and the mount
+announcements (`node_monitor.rs`), `debug_output`,
+`install_default_debugger`, `install_team_debugger` and `register_nub`
+(`debug.rs`). App-load notifications were ported with R2c (`image.rs`).
+
+### 23.1 How a notification travels
+
+As on the system: every notification goes to the registrar through the
+*messaging areas*, and the registrar sends it on to each target's port.
+
+- The registrar registers with two semaphores of its own. The server makes
+  a pool of four cloneable areas of the kernel team (16 KiB each, files in
+  `shm/`, as `MessagingArea::Create`), maps them, and returns the first;
+  the registrar clones it. The command ring of `MessagingArea` is
+  `hyclone_kernel::Ring`, pure and tested over byte vectors: every header
+  field is the registrar's to change, so each is checked, and a bad header
+  counts as a full area. Word access to the mapping is atomic
+  (`sys::SharedMapping`), the benaphore's counter included.
+- Events are collected where they happen, often under the teams lock
+  (`notify::Notices`, also carried by a removed team's `Orphans`), and
+  delivered when dropped, after the locks: matched against the listeners
+  (a leaf lock), then pushed onto the service's queue
+  (`hyclone_kernel::Deliveries`, bounded per target and in total), which
+  never waits.
+- One delivery thread per registered service writes the queue into the
+  ring. Only it waits for the registrar (on the lock semaphore when the
+  registrar holds an area's benaphore), with no server lock held.
+- Team events: added at `connect` (a new team) and `fork`, removed when a
+  team goes (any path: last disconnect, sweep, reaper), exec when the old
+  image ends. Thread events: added at `connect`, removed at a primary
+  disconnect and with a removed team's threads, renamed by
+  `rename_thread`.
+
+### 23.2 Node monitoring
+
+Listeners by node, volume, or (-1, -1) for mounts, each its team's, at
+most 4096 a team. A new listener of a node takes a host watch: the VFS
+resolves the node's entry ref to an `O_PATH` descriptor (`Vfs::open_node`,
+no symlink followed) and inotify watches it through `/proc/self/fd`;
+watches are counted per node. One inotify thread reads events, asks the
+VFS for a created entry's node (and records its entry ref) or for a
+removed entry's last known ref (`Vfs::take_ref_at`, a new index of the
+refs by path, bounded with them), and announces `B_ENTRY_CREATED` or
+`B_ENTRY_REMOVED` (moves are a removal and a creation, as in the C++
+server). `mount` and `unmount` announce after the VFS call returns. The
+lock order is written in `node_monitor`'s documentation before the code:
+no lock of the node monitor is held across a VFS call, and the inotify
+thread never takes a VFS lock while holding its own, so the G1 deadlock
+cannot recur.
+
+### 23.3 The debugger calls
+
+`install_team_debugger` is a request (R2d) to the target team's main
+thread, whose loader makes the nub port and thread and calls
+`register_nub`; the server records who debugs whom (`debug.rs`, a leaf),
+hands the team's write lock to the debugger, and, when the debugged team
+goes, writes `B_DEBUGGER_MESSAGE_TEAM_DELETED` to the debugger port
+(without waiting) and deletes the nub port. A serving server now also
+looks for dead guests every second (`Server::reap_dead`, over
+`Registry::sweep_now`): a team whose thread was blocked in a call when its
+process was killed (a debuggee stopped on its nub port) would otherwise
+stay until that call returned, and its debugger never be told.
+
+### 23.4 Differences from the C++ server, all deliberate
+
+- **Notifications**: each sent once (the C++ `NotifyLocked` walks its
+  listeners twice); a thread event names the thread as the thread and its
+  team as the team (the C++ server swaps them, so a team's thread
+  listener heard nothing: seen in the differential harness); listeners
+  are their team's, bounded at 4096 a team.
+- **Delivery** is asynchronous through the bounded queue and one thread;
+  the C++ server writes in the notifying call, holding the service's
+  lock, waiting there for the registrar's benaphore. The area pool is
+  fixed (four); the C++ server creates areas without bound. A discarded
+  area's next-area id is -1 (C++: 0, a valid id there).
+- **Node monitor**: per-team listeners bounded at 4096 (C++: checked only
+  when a node is first watched); host watches counted per node (C++: one
+  per listener, all of a node's removed with the first listener that
+  went); watched through a descriptor, never a path; every inotify event
+  of a read parsed (the C++ loop stepped over two headers per event).
+- **Debugger**: the debugger port must be the caller's own, no team
+  debugs itself, another user's team needs the guest's root (C++: any
+  port, any team); a second debugger is refused at once by a reservation;
+  `register_nub` hands over only the caller's own semaphore; the
+  debugger's message is written without waiting and with zeroed padding
+  (C++: waits for the write lock and port room for ever, in the
+  disconnect); a debugger going frees its teams; `debug_output` reads at
+  most 4096 bytes. The C++ server builds a `THREAD_DELETED` message and
+  drops it; the Rust server builds none (only the loader knows whether
+  the debugger asked for thread events).
+- **Registration** made while the team is being removed fails and leaves
+  nothing behind.
+
+### 23.5 Tests and results
+
+- Kernel: the ring (wrap-around, linking, reuse of a discarded area, the
+  pool bound, hostile headers), the queue's bounds; loom models
+  `a_delivery_wakes_the_thread_and_the_close_ends_it` and
+  `closing_ends_the_delivery_threads_wait` (16 models pass).
+- Server unit tests: messaging over mapped files (a message landing, the
+  counter released, the delivery thread waiting for a held benaphore, the
+  service ending with its team), listeners, inotify event parsing, the
+  debugger records (either side going, the write lock hand-off).
+- Socket tests (`tests/notifications.rs`): thread events reaching the
+  registrar once each, registration and its team, a registrar corrupting
+  its area, entries created and removed on the host, a watched symlink,
+  mounts, the per-team bound, `debug_output`; `tests/debugger.rs`
+  (no harness): the debuggee a second process answering the install
+  request on a one-slot server, then killed while stopped.
+- Fuzz: `servercalls` with the new seeds (`messaging`, `nodes`,
+  `debugger`) and teardown checks for every R2f record; first 10-minute
+  run in fuzz/README.md's setting clean (HARDENING.md R2f).
+- Differential harness (`hyclone-server/tests/differential_messaging.rs`):
+  three sequences, 32 steps; 30 the same, the 2 others the swapped and
+  doubled notifications above.
+
+### 23.6 What remains
+
+- G1 on the Rust server (the registrar starting) comes with the switch
+  tests (R2g), which run guest programs on it.
+- The open items of HARDENING.md R2f.
+- Not servercalls in either server, so not ported: `remove_team_debugger`,
+  `wait_for_debugger`, `debug_thread`, breakpoints (SYSCALL-INVENTORY.md,
+  S3).

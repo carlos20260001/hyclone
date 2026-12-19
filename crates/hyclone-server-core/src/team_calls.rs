@@ -52,10 +52,9 @@
 //!   image registers.
 //! - A `connect` that waits for its team's `exec` gives up after
 //!   [`EXEC_WAIT`] and clears the mark (the C++ server waits forever).
-//! - Not ported: `get_extended_team_info`, which needs the team's working
-//!   directory and its stat through the VFS (R2e), and the thread and team
-//!   notifications (`THREAD_NAME_CHANGED`, `TEAM_ADDED`, ...; R2f). The
-//!   first stays `ENOSYS`.
+//! - `get_extended_team_info` is in `fs_calls` (R2e); the team and thread
+//!   notifications (`TEAM_ADDED`, `THREAD_NAME_CHANGED`, ...) in `notify`
+//!   (R2f).
 
 use std::{mem::offset_of, sync::Arc, time::Duration};
 
@@ -515,11 +514,18 @@ fn rename_thread(
     caller(server, pid)?
         .read_bytes(size(name), &mut bytes)
         .map_err(|_| Status::BAD_ADDRESS)?;
-    server
-        .teams()
-        .thread_mut(ThreadId(tid))
-        .ok_or(Status::BAD_THREAD_ID)?
-        .name = thread_name(&bytes);
+    let team = {
+        let mut teams = server.teams();
+        let thread = teams
+            .thread_mut(ThreadId(tid))
+            .ok_or(Status::BAD_THREAD_ID)?;
+        thread.name = thread_name(&bytes);
+        thread.team().0
+    };
+    crate::notify::announce(
+        server,
+        crate::notify::Event::Thread(crate::notify::ThreadEvent::Renamed, tid, team),
+    );
     Ok(())
 }
 
@@ -729,7 +735,11 @@ pub(crate) fn team_emptied_locked(server: &Server, teams: &mut Teams, pid: i32) 
         .team(TeamId(pid))
         .is_some_and(|team| team.events.is_exec());
     if execing {
-        let orphans = server.orphan_objects(pid);
+        let mut orphans = server.orphan_objects(pid);
+        orphans.notices.push(crate::notify::Event::Team(
+            crate::notify::TeamEvent::Exec,
+            pid,
+        ));
         if let Some(team) = teams.team_mut(TeamId(pid)) {
             team.images = IdTable::new();
             team.events.set_exec(false);
