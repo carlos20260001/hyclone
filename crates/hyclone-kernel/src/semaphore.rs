@@ -184,8 +184,10 @@ impl Semaphore {
     }
 
     /// Gives back `count` units (`release_sem_etc`), serving the waiters
-    /// in order (`sem.cpp:release_sem_etc`): the head takes its units if
-    /// the free ones suffice, and a head that wants more holds up the rest.
+    /// in order exactly as the system's `sem.cpp:release_sem_etc` does: the
+    /// head is woken when the free units plus those still to release cover
+    /// it, a head that wants more holds up the rest, and only this call's
+    /// units wake anyone.
     ///
     /// With `release_all` (`B_RELEASE_ALL`), exactly what the waiters ask
     /// for is released and every one of them is woken; a negative `count`
@@ -251,19 +253,10 @@ impl Semaphore {
             count -= delta;
             state.wake_head(status);
         }
-        // The system stops when the released units are used up, even when
-        // the free ones would serve the next waiter: a release of 2 to a
-        // waiter for 2 with 1 unit free leaves a waiter for 1 behind it
-        // waiting for the next release. Here that waiter is served now.
-        // (A deliberate difference: ARCHITECTURE.md, "C3: ports,
-        // semaphores and waits as the system's kernel".)
-        while let Some(&head) = state.queue.front() {
-            if head.count > state.net_count {
-                break;
-            }
-            state.net_count -= head.count;
-            state.wake_head(status);
-        }
+        // As the system's loop: only the units of this call are handed
+        // out. When they are used up, free units left over (a release of 2
+        // to a waiter for 2 with 1 unit free, a waiter for 1 behind it)
+        // wake nobody until a later release.
         if state.queue.len() != waiting {
             self.released.notify_all();
         }

@@ -1955,11 +1955,10 @@ server this removes or adds, each with its kernel citation:
   `B_CAN_INTERRUPT` and other acquire flags are accepted (the server
   cannot see a guest's signals, so a blocked acquire is not interrupted);
   a relative timeout at or below 0 is `B_WOULD_BLOCK`.
-- **One difference from the kernel, deliberate:** the kernel's
-  `release_sem_etc` stops when the released units are used up, even when
-  the free ones would serve the next waiter (one unit free, a waiter for
-  2 then a waiter for 1, a release of 2: the waiter for 1 keeps waiting
-  for the next release). The server serves that waiter at once.
+- `release_sem_etc` matches the kernel exactly, including that it hands
+  out only the units of that call: one unit free, a waiter for 2 then a
+  waiter for 1, a release of 2: the waiter for 1 waits for the next
+  release, and a newcomer does not take the free unit ahead of it.
 - **In the guest syscall layer** (monika, C++): `select()` returned the
   ready count with the write and error sets copied from the read set;
   `_kern_unblock_threads` loops over the `unblock_thread` servercall

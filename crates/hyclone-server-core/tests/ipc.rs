@@ -275,6 +275,44 @@ fn semaphore_waiters_queue_in_order() {
     assert_eq!(guest.sem_count(sem), 0);
 }
 
+/// Units left over by a release wake nobody until the next release, and a
+/// newcomer does not take them ahead of the queue (`sem.cpp:release_sem_etc`
+/// hands out only that call's units; `switch_sem_etc` takes units only
+/// while the count, which the queued waiters have lowered, stays >= 0).
+#[test]
+fn leftover_units_wait_for_the_next_release() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let sem = guest.create_sem(1, b"left");
+    let waiter = |count: i64| {
+        let path = harness.path.clone();
+        thread::spawn(move || Client::connect(&path).call(Call::AcquireSemEtc, &[sem, count, 0, 0]))
+    };
+    let first = waiter(2);
+    thread::sleep(Duration::from_millis(50));
+    let second = waiter(1);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(guest.sem_count(sem), -2);
+    // 1 free + 2 released: the waiter for 2 takes the 2 released; the free
+    // unit stays, and the waiter for 1 keeps waiting.
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 2, 0]), 0);
+    assert_eq!(first.join().unwrap(), 0);
+    thread::sleep(Duration::from_millis(50));
+    assert!(!second.is_finished(), "left-over units woke a waiter");
+    assert_eq!(guest.sem_count(sem), 0);
+    // A newcomer does not take the left-over unit ahead of the queue.
+    assert_eq!(
+        guest.call(
+            Call::AcquireSemEtc,
+            &[sem, 1, i64::from(B_RELATIVE_TIMEOUT), 0]
+        ),
+        err(B_WOULD_BLOCK)
+    );
+    assert_eq!(guest.call(Call::ReleaseSem, &[sem]), 0);
+    assert_eq!(second.join().unwrap(), 0);
+    assert_eq!(guest.sem_count(sem), 1);
+}
+
 #[test]
 fn a_blocked_acquire_wakes_on_release_and_on_delete() {
     let harness = Harness::new();

@@ -130,9 +130,10 @@ fn every_released_unit_reaches_a_semaphore_waiter() {
 }
 
 /// Waiters for 2 and for 1 on a semaphore with one unit, in either order,
-/// and a release of 2 on one slot: both are served, whatever the
-/// interleaving, and nothing is left over (FIFO hand-off,
-/// `sem.cpp:release_sem_etc`).
+/// and releases of 2 then 1 on one slot: both are served whatever the
+/// interleaving, and one unit is left (`sem.cpp:release_sem_etc` hands out
+/// only each call's units, so when both wait the second release is what
+/// serves the waiter for 1).
 #[test]
 fn semaphore_waiters_are_served_in_order() {
     check(|| {
@@ -148,10 +149,11 @@ fn semaphore_waiters_are_served_in_order() {
             })
             .collect();
         workers.run(|| semaphore.release(2)).unwrap();
+        workers.run(|| semaphore.release(1)).unwrap();
         for waiter in waiters {
             assert_eq!(waiter.join().unwrap(), Ok(()));
         }
-        assert_eq!(semaphore.count(), 0);
+        assert_eq!(semaphore.count(), 1);
         assert_eq!(semaphore.waiting(), 0);
         assert_eq!(workers.free(), 1);
     });
