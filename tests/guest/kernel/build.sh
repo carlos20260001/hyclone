@@ -89,6 +89,20 @@ common="-nostdinc -I$H/glibc -I$H/posix -I$gccinc -I$gccinc-fixed -I$H -I$H/os $
  -fno-builtin-vfork -w"
 cxx="-fpermissive -I$cxxinc -I$cxxinc/$ARCH-unknown-haiku -I$cxxinc/backward"
 
+# liblinebuf.so (this repository's own source, linebuf.c) makes standard
+# output line-buffered, so that a test killed at its timeout has written what
+# it printed. Every test is linked with it (a DT_NEEDED entry, found through
+# the run path /boot/home/kernel-tests, where the runner puts the binaries):
+# LD_PRELOAD would reach the host's dynamic loader too, through the loader
+# processes' environment.
+b=$OUT/bin/liblinebuf.so
+if [ ! -f "$b" ] || [ "$HERE/linebuf.c" -nt "$b" ] || [ "$0" -nt "$b" ]; then
+    $CROSS-gcc $common -fPIC -shared -Wl,-soname=liblinebuf.so -B"$work/glue/" -L"$work/lib" \
+        -o "$b" "$HERE/linebuf.c" || { echo "FAIL liblinebuf.so"; exit 1; }
+fi
+ln -s "$b" "$work/lib/"
+linebuf="-llinebuf -Wl,-rpath,/boot/home/kernel-tests"
+
 # name, source (relative to src/tests/system/kernel), extra libraries:
 # the runnable tests of docs/tests/kernel-behaviour.md.
 built=0 skipped=0 failed=0
@@ -96,7 +110,7 @@ while read -r name source libs; do
     case $name in ''|'#'*) continue ;; esac
     s=$TESTS/$source
     b=$OUT/bin/$name
-    if [ -f "$b" ] && [ "$b" -nt "$s" ] && [ "$b" -nt "$0" ]; then
+    if [ -f "$b" ] && [ "$b" -nt "$s" ] && [ "$b" -nt "$0" ] && [ "$b" -nt "$OUT/bin/liblinebuf.so" ]; then
         continue
     fi
     missing=""
@@ -114,7 +128,7 @@ while read -r name source libs; do
     esac
     # The Haiku link spec makes executables shared objects started by
     # start_dyn.o; libroot is linked by the driver's default -lroot.
-    if $cc -B"$work/glue/" -L"$work/lib" -o "$work/$name" "$s" $libs \
+    if $cc -B"$work/glue/" -L"$work/lib" -o "$work/$name" "$s" $libs $linebuf \
             > "$work/$name.log" 2>&1; then
         mv "$work/$name" "$b"
         built=$((built + 1))

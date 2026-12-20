@@ -132,8 +132,14 @@ jobs:
         id: cache
         uses: actions/cache@v4
         with:
-          path: objects
-          key: objects-x86_64-${{ steps.pins.outputs.source }}-${{ steps.pins.outputs.buildtools }}-${{ hashFiles('tools/airos-objects/*.sh') }}
+          # kernel-tests: the system's userland kernel tests built as guest
+          # programs (tests/guest/kernel/build.sh), which need the
+          # cross-toolchain and the system build, so they are built and
+          # cached with the objects.
+          path: |
+            objects
+            kernel-tests
+          key: objects-x86_64-${{ steps.pins.outputs.source }}-${{ steps.pins.outputs.buildtools }}-${{ hashFiles('tools/airos-objects/*.sh', 'tests/guest/kernel/*') }}
 
       - name: Build the guest objects
         if: steps.cache.outputs.cache-hit != 'true'
@@ -143,6 +149,7 @@ jobs:
           git init -q buildtools && git -C buildtools fetch -q --depth 1 "$BUILDTOOLS_REPO" "$BUILDTOOLS_COMMIT" \
             && git -C buildtools checkout -q --detach FETCH_HEAD
           tools/airos-objects/build-objects.sh system buildtools generated.x86_64 objects
+          JAM=$PWD/buildtools/jam/jam0 sh tests/guest/kernel/build.sh system generated.x86_64 kernel-tests
 
       - name: Build HyClone
         run: |
@@ -201,6 +208,15 @@ jobs:
           # A restart with nothing changed writes nothing.
           cp -a hprefix-rust hprefix-rs-restart
           sh tests/guest/restart.sh $PWD/install-rust-server $PWD/hprefix-rs-restart
+
+      - name: The system's kernel tests against the Rust server (non-blocking)
+        # docs/tests/kernel-behaviour.md: each test's observed behaviour
+        # against the kernel's; the differences are C3 items. Non-blocking
+        # until they are fixed.
+        continue-on-error: true
+        run: |
+          cp -a hprefix-rust hprefix-rs-kb
+          KTESTS=$PWD/kernel-tests sh tests/guest/kernel_behaviour.sh $PWD/install-rust-server $PWD/hprefix-rs-kb
 
       - name: The server with the Rust package reader extracts the same tree
         run: |

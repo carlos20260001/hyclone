@@ -1,0 +1,456 @@
+#!/bin/sh
+# The system's own userland kernel tests, run as guest programs against one
+# installed server, each compared with the kernel's behaviour
+# (docs/tests/kernel-behaviour.md says where each expectation comes from).
+#
+# usage: kernel_behaviour.sh <install dir> <prefix> [test ...]
+#
+# <prefix> is used as it is (a copy, when it must stay untouched): the test
+# binaries are copied to boot/home/kernel-tests in it, and the tests write in
+# its /tmp. The binaries come from KTESTS/bin (built by tests/guest/kernel/
+# build.sh); when one is missing and SYSTEM_SRC and SYSTEM_BUILD name the
+# pinned system tree and its build tree, build.sh runs first.
+#
+# Prints one line per test: test, expected (the kernel's behaviour), observed,
+# PASS/FAIL/TIMEOUT/MISSING. MISSING is a failure where the server logged a
+# stub or unimplemented call during the test (the calls are named). Exits 1
+# when any result is not PASS.
+#
+# Output is bounded: each test's output is captured through a pseudo-terminal
+# (so a killed test keeps what it printed) and only its first 64 KiB are kept,
+# with a count of the bytes dropped; the server log is cut at 16 MiB. Nothing
+# is written outside a temporary directory (on tmpfs where available), which
+# is deleted at the end. SHOW=1 prints each test's captured output.
+set -u
+
+install=$1
+prefix=$2
+shift 2
+here=$(dirname "$(realpath "$0")")
+ktests=${KTESTS:-$here/../../kernel-tests}
+cap=65536
+
+if [ -n "${SYSTEM_SRC:-}" ] && [ -n "${SYSTEM_BUILD:-}" ]; then
+    sh "$here/kernel/build.sh" "$SYSTEM_SRC" "$SYSTEM_BUILD" "$ktests" || exit 1
+fi
+
+if [ -d /dev/shm ] && [ -w /dev/shm ]; then scratch=/dev/shm; else scratch=${TMPDIR:-/tmp}; fi
+work=$(mktemp -d "$scratch/kbeh.XXXXXX") || exit 1
+chmod 700 "$work"
+export HYCLONE_RUNTIME_DIR=$work/h HPREFIX=$prefix HPATH=/boot/system/bin
+loader=$install/bin/haiku_loader
+B=/boot/home/kernel-tests
+
+cleanup() {
+    [ -n "${server:-}" ] && kill "$server" 2>/dev/null
+    pkill -f "^$loader " 2>/dev/null
+    sleep 1
+    pkill -9 -f "^$loader " 2>/dev/null
+    rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+mkdir -p "$prefix/boot/home/kernel-tests" "$prefix/tmp" || exit 1
+for name in liblinebuf.so $(awk '!/^#/ && NF { print $1 }' "$here/kernel/tests.list"); do
+    [ -f "$ktests/bin/$name" ] || { echo "missing $ktests/bin/$name (build with tests/guest/kernel/build.sh)"; exit 1; }
+    cp "$ktests/bin/$name" "$prefix/boot/home/kernel-tests/" || exit 1
+done
+
+# The server, its log bounded: a reader that keeps the first 16 MiB and
+# drains the rest, so the server never blocks or gets SIGPIPE.
+mkfifo "$work/server.fifo"
+{ head -c 16777216 > "$work/server.log"; cat > /dev/null; } < "$work/server.fifo" &
+"$install/bin/hyclone_server" --foreground > "$work/server.fifo" 2>&1 &
+server=$!
+# The first start on a fresh prefix extracts every package before it listens.
+i=0
+while [ ! -S "$work/h/server.sock" ] && [ $i -lt 3000 ]; do sleep 0.1; i=$((i + 1)); done
+[ -S "$work/h/server.sock" ] || { tail -c 4096 "$work/server.log"; echo "FAIL: no server"; exit 1; }
+# Let launch_daemon and the first boot processing settle: the tests that
+# measure time or CPU use should not compete with them.
+sleep "${SETTLE:-15}"
+
+# --- the cases -----------------------------------------------------------
+#
+# define <test> sets: cmd (a guest bash command; $B is the binaries'
+# directory, the current directory is /tmp), t (timeout in seconds), input
+# (null: no input; open: an input that stays open and empty), forever (1 when
+# the kernel's behaviour is to block until killed) and expect (the kernel's
+# behaviour in a few words). check_<test> then decides from $out (the
+# output, carriage returns removed) and $rc (the guest exit status, empty
+# when the test did not exit) whether the observed behaviour is the
+# kernel's; it sets why when it is not.
+
+has() { grep -Eq -- "$1" "$out"; }
+hasnt() { ! grep -Eq -- "$1" "$out"; }
+count() { grep -Ec -- "$1" "$out"; }
+# before <a> <b>: the first line matching a comes before the first matching b
+before() {
+    KA=$1 KB=$2 awk 'BEGIN { a = ENVIRON["KA"]; b = ENVIRON["KB"] }
+        $0 ~ a && !x { x = NR } $0 ~ b && !y { y = NR }
+        END { exit !(x && y && x < y) }' "$out"
+}
+need() { # need <description> <command...>: fails the check with a reason
+    d=${1:-"$2 $3 failed"}; shift
+    "$@" && return 0
+    why="${why:+$why; }$d"
+    return 1
+}
+rc_is() { [ "$rc" = "$1" ]; }
+# -1 printed with %ld from an int32 argument shows as 4294967295.
+M1='(-1|4294967295)'
+ECHILD='No child process'
+
+define() {
+    cmd="$B/$1" t=20 input=null forever=0 expect="exit 0"
+    case $1 in
+    advisory_locking_test)
+        cmd="rm -f /tmp/axels-lock-test; (sleep 3 | $B/$1 exclusive 0 100 wait) & sleep 1; $B/$1 shared 50 10; $B/$1 exclusive 200 10; wait"
+        expect="overlapping F_SETLK: EACCES" ;;
+    durable_write)
+        cmd="$B/$1 /tmp dw 100000 && $B/$1 --check /tmp dw 100000"
+        expect="file written, renamed, read back" ;;
+    fibo_exec|fibo_fork|fibo_load_image)
+        cmd="$B/$1 8" t=90 expect="prints 21" ;;
+    fifo_poll_test)
+        expect="1 2 3, then POLLHUP only: ends" ;;
+    fp_excepts_test)
+        expect="SIGFPE FPE_FLTINV, FPE_FLTOVF" ;;
+    illegal_instruction_test)
+        expect="SIGILL ILL_ILLOPC" ;;
+    lock_node_test)
+        cmd=": > /tmp/ln; (sleep 3 | $B/$1 /tmp/ln) & sleep 1; echo | $B/$1 /tmp/ln; echo \"second=\$?\"; wait"
+        expect="second lock: B_BUSY" ;;
+    null_poll_test)
+        expect="POLLOUT on /dev/null" ;;
+    pipe_fd_table_full_test)
+        t=90 expect="EMFILE, no hang; FIFO ENXIO" ;;
+    port_close_test_1)
+        expect="queued messages read, then B_BAD_PORT_ID" ;;
+    port_close_test_2)
+        expect="queued messages read, then B_BAD_PORT_ID" ;;
+    port_delete_test)
+        expect="all calls B_BAD_PORT_ID" ;;
+    port_multi_read_test)
+        expect="20 readers, one message each" ;;
+    port_wakeup_test_1)
+        expect="blocked write wakes on read" ;;
+    port_wakeup_test_2)
+        expect="blocked read wakes on write" ;;
+    port_wakeup_test_3)
+        expect="blocked buffer_size wakes on write" ;;
+    port_wakeup_test_4|port_wakeup_test_6|port_wakeup_test_8)
+        expect="blocked call: B_BAD_PORT_ID on close" ;;
+    port_wakeup_test_5|port_wakeup_test_7|port_wakeup_test_9)
+        expect="blocked call: B_BAD_PORT_ID on delete" ;;
+    profiler_detach_test)
+        t=60 expect="PASS" ;;
+    select_check)
+        input=open expect="tty fds: write only, 3" ;;
+    select_close_test)
+        input=open t=6 forever=1 expect="close does not wake select" ;;
+    sem_acquire_test1)
+        t=15 expect="kill wakes thread2, not thread3" ;;
+    sigint_bug113_test)
+        expect="exec reset: no handler, no flags" ;;
+    signal_fpu_test)
+        cmd="$B/$1 1" t=40 expect="PASSED" ;;
+    signal_suspend_resume_test)
+        cmd="$B/$1 3 4" t=40 expect="PASSED" ;;
+    sigsuspend_test)
+        t=10 expect="handler, then return" ;;
+    syscall_restart_test)
+        t=60 expect="27 cases ok" ;;
+    user_block_thread_test)
+        t=60 expect="PASS, 0 failures" ;;
+    wait_for_objects_test)
+        input=open t=9 forever=1 expect="events in order, then waits" ;;
+    wait_test_1)
+        expect="4 x ECHILD" ;;
+    wait_test_2|wait_test_4)
+        expect="child 1 once, then ECHILD" ;;
+    wait_test_2_group|wait_test_4_group)
+        cmd="$B/${1%_group} group" expect="ECHILD only" ;;
+    wait_test_3)
+        # The shell stays until the orphan has printed: when it ends, the
+        # terminal hangs up and its processes get SIGHUP.
+        cmd="$B/$1; sleep 3" expect="child 1 once, ECHILD; orphan's parent 1" ;;
+    cow_bug113_test)
+        expect="parent's page unchanged" ;;
+    madvise_dontneed_test)
+        expect="all checks passed" ;;
+    mmap_cut_tests|mmap_fixed_test|mmap_invalid_tests|mmap_read_self_test|resize_area_tests)
+        expect="exit 0" ;;
+    mmap_resize_test)
+        expect="SIGSEGV (or debugger) past the file's end" ;;
+    set_area_protection_test1)
+        expect="child sees CoW/clone values" ;;
+    transfer_area_test)
+        cmd="$B/$1 & sleep 2; $B/$1 hello; wait"
+        expect="receiver reads the area" ;;
+    unreserve_area_tests)
+        expect="UNRESERVE_PASS" ;;
+    *) return 1 ;;
+    esac
+}
+
+check_advisory_locking_test() {
+    need "overlapping shared lock not refused with EACCES" has "ERROR: shared lock 50:10 failed: Permission denied"
+    need "disjoint lock refused" hasnt "ERROR: exclusive lock 200"
+    need "first lock refused" hasnt "ERROR: exclusive lock 0:100"
+}
+check_durable_write() {
+    need "no 'wrote'" has "^wrote /tmp/dw"
+    need "check failed" has "size 100000 \(expected 100000\), 0 wrong bytes" && need "exit $rc" rc_is 0
+}
+check_fibo() { need "no 21" has "^21$" && need "exit $rc" rc_is 0; }
+check_fibo_exec() { check_fibo; }
+check_fibo_fork() { check_fibo; }
+check_fibo_load_image() { check_fibo; }
+check_fifo_poll_test() {
+    need "lines 1 2 3 not read" has "^output: 1" && need "no 2" has "^output: 2" && need "no 3" has "^output: 3"
+    need "did not end (exit $rc)" rc_is 0
+}
+check_fp_excepts_test() { need "exit $rc" rc_is 0; }
+check_illegal_instruction_test() { need "$(grep -m1 "undefined instruction" "$out")" has "^passed"; }
+check_lock_node_test() {
+    need "second lock not refused with B_BUSY" has 'could not lock "/tmp/ln": .*busy'
+    need "first lock failed" has "press <enter>"
+}
+check_null_poll_test() { need "exit $rc" rc_is 0; }
+check_pipe_fd_table_full_test() {
+    need "$(grep -m1 "^FAIL" "$out")" hasnt "^FAIL" && need "exit $rc" rc_is 0
+}
+# The queued messages, then B_BAD_PORT_ID (port.cpp: read_port_etc and
+# _get_port_message_info_etc refuse a closed port only once it is empty;
+# writev_port_etc refuses it at once).
+port_close_common() {
+    need "writes" [ "$(count "write port result .*\(No error\)")" -eq 2 ]
+    need "close" has "close port result .*\(No error\)"
+    need "write after close not B_BAD_PORT_ID" has "write port result .*\(Bad port ID\)"
+    need "first queued size not 10" has "port_buffer_size 10 "
+    need "first message not read" has "read port code 1234, size 10 "
+    need "second queued size not 20" has "port_buffer_size 20 "
+    need "second message not read" has "read port code 5678, size 20 "
+}
+check_port_close_test_1() {
+    port_close_common
+    need "empty closed port: port_buffer_size not B_BAD_PORT_ID" before "should fail now" "port_buffer_size .*\(Bad port ID\)"
+    need "exit $rc" rc_is 0
+}
+check_port_close_test_2() {
+    port_close_common
+    need "empty closed port: read_port not B_BAD_PORT_ID" before "should fail now" "read port code .*\(Bad port ID\)"
+    need "exit $rc" rc_is 0
+}
+check_port_delete_test() {
+    need "write after delete" has "write port result .*\(Bad port ID\)"
+    need "port_buffer_size after delete" has "port_buffer_size .*\(Bad port ID\)"
+    need "read after delete" has "read port code .*\(Bad port ID\)"
+    need "exit $rc" rc_is 0
+}
+check_port_multi_read_test() {
+    need "$(count "read port result \(code 42\)") of 20 reads" [ "$(count "read port result \(code 42\)")" -eq 20 ]
+    need "exit $rc" rc_is 0
+}
+check_port_wakeup_test_1() {
+    need "write did not stay blocked until the read" before "^read port\.\.\." "write port result .*\(No error\)$"
+    need "two writes" [ "$(count "write port result .*\(No error\)")" -eq 2 ]
+    need "read" has "read port code 1234, size 10 " && need "exit $rc" rc_is 0
+}
+check_port_wakeup_test_2() {
+    need "read did not stay blocked until the write" before "^write port\.\.\." "read port code 5678, size 20 "
+    need "exit $rc" rc_is 0
+}
+check_port_wakeup_test_3() {
+    need "port_buffer_size did not stay blocked until the write" before "^write port\.\.\." "port_buffer_size size 20 "
+    need "exit $rc" rc_is 0
+}
+blocked_bad_port() { # <action line> <result pattern>
+    need "blocked call not woken with B_BAD_PORT_ID after '$1'" before "^$1" "$2.*\(Bad port ID\)"
+    need "exit $rc" rc_is 0
+}
+check_port_wakeup_test_4() { blocked_bad_port "close port\.\.\." "write port result"; }
+check_port_wakeup_test_5() { blocked_bad_port "delete port\.\.\." "write port result"; }
+check_port_wakeup_test_6() { blocked_bad_port "close port\.\.\." "read port code"; }
+check_port_wakeup_test_7() { blocked_bad_port "delete port\.\.\." "read port code"; }
+check_port_wakeup_test_8() { blocked_bad_port "close port\.\.\." "port_buffer_size size"; }
+check_port_wakeup_test_9() { blocked_bad_port "delete port\.\.\." "port_buffer_size size"; }
+check_profiler_detach_test() {
+    need "$(grep -m1 "^FAIL" "$out")" has "^PASS: profiler_detach" && need "exit $rc" rc_is 0
+}
+check_select_check() {
+    need "$(grep -m1 "^select()" "$out")" has "^select\(\): 3$"
+    need "fd states" [ "$(count "^fd [012]:  w $")" -eq 3 ]
+}
+check_select_close_test() {
+    need "fd not closed" has "^fd [0-9]+ closed"
+    need "select returned: $(grep -m1 "^select()" "$out")" hasnt "^select\(\)"
+}
+check_sem_acquire_test1() {
+    need "thread2 not woken by the kill" has "^thread2: acquire_sem_etc\(\) returned: No error"
+    need "thread3 woken" hasnt "^thread3: acquire_sem_etc\(\) returned"
+    need "$(grep -m1 "sem count" "$out")" has "^sem count: (-4|4294967292)$"
+    need "exit $rc" rc_is 0
+}
+check_sigint_bug113_test() {
+    need "a handler survived exec" hasnt "^  SIG[A-Z0-9]+: +0x"
+    need "flags survived exec" [ "$(count "^  SIG[A-Z0-9]+: +SIG_(DFL|IGN) \(\)$")" -eq 22 ]
+    need "exit $rc" rc_is 0
+}
+check_signal_fpu_test() { need "$(grep -m1 FAILED "$out")" has "^PASSED$" && need "exit $rc" rc_is 0; }
+check_signal_suspend_resume_test() {
+    need "$(grep -m1 "handshakes\|did not" "$out")" has "handshakes, .* waits: PASSED$" && need "exit $rc" rc_is 0
+}
+check_sigsuspend_test() {
+    need "handler not run inside sigsuspend" before "^before sigsuspend" "^inside handler"
+    need "did not return" before "^inside handler" "^after sigsuspend" && need "exit $rc" rc_is 0
+}
+check_syscall_restart_test() {
+    need "$(grep -m1 "failed" "$out")" hasnt "failed"
+    need "$(count ": ok$") of 27 ok" [ "$(count ": ok$")" -eq 27 ]
+}
+check_user_block_thread_test() {
+    need "$(grep "^FAIL" "$out" | head -2 | tr '\n' ' ')" has "^PASS: 0 failure" && need "exit $rc" rc_is 0
+}
+check_wait_for_objects_test() {
+    need "port 2 write events" [ "$(count "^write_port\(.*\): No error")" -eq 2 ]
+    need "semaphore events" [ "$(count "^acquire_sem\(.*\): No error")" -eq 2 ]
+    need "port 1 read event" has "^read_port\(.*\): 4$"
+    need "thread end event" has "^thread .* quit"
+}
+check_wait_test_1() {
+    need "$(count "returned $M1 \($ECHILD") of 4 ECHILD" [ "$(count "returned $M1 \($ECHILD")" -eq 4 ]
+}
+wait_once() { # <pattern of the call>
+    need "child 1 (status 1) not reaped first" before "$1 returned [0-9]+ .*child status 1$" "$1 returned $M1 \($ECHILD"
+    need "$(count "$1 returned") results, not 2" [ "$(count "$1 returned")" -eq 2 ]
+}
+check_wait_test_2() { wait_once "wait\(\)"; }
+check_wait_test_4() { wait_once "wait\(\)"; }
+check_wait_test_2_group() {
+    need "not one ECHILD result" [ "$(count "returned")" -eq 1 ] && need "not ECHILD" has "returned $M1 \($ECHILD"
+}
+check_wait_test_4_group() { check_wait_test_2_group; }
+check_wait_test_3() {
+    wait_once "waitpid\(\)"
+    need "orphan's parent not the kernel team (1)" has "^child 2 2\. parent id = 1$"
+}
+check_cow_bug113_test() { need "$(grep -m1 "test FAILED\|after exit" "$out")" has "^test OK"; }
+check_madvise_dontneed_test() {
+    need "$(grep -m1 "^FAILED" "$out")" has "^all checks passed" && need "exit $rc" rc_is 0
+}
+exit0() { need "exit $rc: $(grep -m1 "failed\|unexpectedly\|wrong" "$out")" rc_is 0; }
+check_mmap_cut_tests() { exit0; }
+check_mmap_fixed_test() { exit0; }
+check_mmap_invalid_tests() { exit0; }
+check_mmap_read_self_test() { exit0; }
+check_resize_area_tests() { exit0; }
+check_mmap_resize_test() {
+    need "touched past the end" hasnt "Shouldn't get here"
+    # vm_page_fault: SIGSEGV, unless a debugger (debug_server) takes the
+    # fault first (user_debug_exception_occurred).
+    need "exit $rc, not SIGSEGV (139) or stopped for the debugger" eval '[ "$rc" = 139 ] || grep -q "Stopped .*mmap_resize_test" "$out"'
+}
+check_set_area_protection_test1() {
+    need "child lines" [ "$(count "^child: area\[[0-9]\] contains")" -eq 4 ]
+    mismatch=$(grep "^child: area.* contains" "$out" | sed 's/[()]//g' | awk '$4 != $6' | head -1)
+    need "differs: $mismatch" [ -z "$mismatch" ]
+}
+check_transfer_area_test() {
+    need "area not received" has "contents: Oh my god - it's working! \(hello\)"
+}
+check_unreserve_area_tests() { need "$(grep -m1 UNRESERVE_FAIL "$out")" has "^UNRESERVE_PASS"; }
+
+# --- running -------------------------------------------------------------
+
+# The loader processes that belong to the system servers, not to a test.
+base_pids() { pgrep -f "^$loader " | sort > "$work/base"; }
+new_pids() { pgrep -f "^$loader " | sort | comm -13 "$work/base" -; }
+
+run_case() { # <test>
+    name=$1
+    define "$name" || { echo "unknown test $name"; return 2; }
+    out=$work/out
+    rm -f "$out" "$out.raw" "$out.dropped"
+    base_pids
+    log_start=$(wc -c < "$work/server.log")
+    cat > "$work/run.sh" <<EOF
+exec "$loader" /boot/system/bin/bash -c 'cd /tmp; $cmd; echo "[kb-exit \$?]"'
+EOF
+    start=$(date +%s)
+    if [ "$input" = open ]; then
+        (sleep $((t + 2)) | timeout -k 3 "$t" script -qfec "sh $work/run.sh" /dev/null 2>&1; echo $? > "$work/status") \
+            | { head -c $cap > "$out.raw"; wc -c > "$out.dropped"; }
+    else
+        (timeout -k 3 "$t" script -qfec "sh $work/run.sh" /dev/null < /dev/null 2>&1; echo $? > "$work/status") \
+            | { head -c $cap > "$out.raw"; wc -c > "$out.dropped"; }
+    fi
+    status=$(cat "$work/status")
+    elapsed=$(($(date +%s) - start))
+    # Children the test left (an orphan that still prints, as in
+    # wait_test_3) get a few seconds, then are killed.
+    i=0
+    while [ -n "$(new_pids)" ] && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
+    leftover=$(new_pids)
+    [ -n "$leftover" ] && kill -9 $leftover 2>/dev/null
+    tr -d '\r' < "$out.raw" > "$out"
+    dropped=$(cat "$out.dropped")
+    rc=$(sed -n 's/^\[kb-exit \([0-9]*\)\]$/\1/p' "$out" | tail -1)
+    # Stubs the system servers hit all the time are not the test's.
+    calls=$(tail -c +"$((log_start + 1))" "$work/server.log" \
+        | grep -a -o -E "stub: _?[a-z_]+|unimplemented [a-z]+ _?[a-z_]+|[Nn]ot implemented: _?[a-z_]+" \
+        | grep -v -E "_moni_generic_syscall|_kern_register_syslog_daemon" \
+        | sed 's/.* //' | sort -u | tr '\n' ' ')
+    # The loader reports the syscalls it does not implement in the guest's
+    # own output.
+    calls="$calls$(grep -a -o -E "unimplemented syscall _?[a-z_]+|Unimplemented nub thread operation: [0-9]+" "$out.raw" \
+        | sed 's/^unimplemented syscall //; s/^Unimplemented nub thread operation: /debug nub message /' | sort -u | tr '\n' ' ')"
+    why=""
+    # A check fails when any of its conditions set a reason.
+    "check_$name"
+    if [ -z "$why" ]; then checked=0; else checked=1; fi
+    if [ $checked -eq 0 ]; then
+        result=PASS
+        if [ "$forever" = 1 ]; then observed="blocked (killed at ${t}s)"; else observed="exit $rc"; fi
+    else
+        if [ "$status" = 124 ] || [ "$status" = 137 ] || [ -z "$rc" ]; then
+            if [ "$forever" = 1 ]; then result=FAIL; else result=TIMEOUT; fi
+            observed="killed at ${t}s; $why"
+        else
+            result=FAIL
+            observed="exit $rc; $why"
+        fi
+        [ -n "$calls" ] && { result=MISSING; observed="$observed; calls: $calls"; }
+    fi
+    [ "$dropped" -gt 0 ] && observed="$observed; $dropped bytes of output dropped"
+    [ -n "$leftover" ] && observed="$observed; killed leftover processes"
+    # bash reports a job that stopped: a fault handed to the debugger
+    # (debug_server) instead of a signal.
+    grep -q "Stopped .*$B/" "$out" && observed="$observed; stopped (fault handed to the debugger)"
+    printf '%-28s | %-40s | %s | %s\n' "$name" "$expect" "$(echo "$observed" | cut -c1-160)" "$result"
+    if [ "${SHOW:-}" = 1 ]; then
+        sed 's/^/    /' "$out"
+        [ "$dropped" -gt 0 ] && echo "    ($dropped bytes dropped)"
+    fi
+    [ "$result" = PASS ]
+}
+
+if [ $# -eq 0 ]; then
+    set -- $(awk '!/^#/ && NF { print $1 }' "$here/kernel/tests.list") wait_test_2_group wait_test_4_group
+fi
+printf '%-28s | %-40s | %s | %s\n' test expected observed result
+failures=0 total=0
+for name in "$@"; do
+    total=$((total + 1))
+    run_case "$name" || failures=$((failures + 1))
+done
+# KEEP_LOG=<file> keeps the (bounded) server log.
+[ -n "${KEEP_LOG:-}" ] && cp "$work/server.log" "$KEEP_LOG"
+if ! kill -0 "$server" 2>/dev/null; then
+    echo "hyclone_server exited during the run"
+    failures=$((failures + 1))
+fi
+echo "$((total - failures)) of $total as the kernel behaves"
+[ $failures -eq 0 ]
