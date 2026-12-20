@@ -127,7 +127,7 @@ define() {
         expect="SIGILL ILL_ILLOPC" ;;
     lock_node_test)
         cmd=": > /tmp/ln; (sleep 3 | $B/$1 /tmp/ln) & sleep 1; echo | $B/$1 /tmp/ln; echo \"second=\$?\"; wait"
-        expect="second lock: B_BUSY" ;;
+        expect="second open: B_BUSY" ;;
     null_poll_test)
         expect="POLLOUT on /dev/null" ;;
     pipe_fd_table_full_test)
@@ -221,7 +221,10 @@ check_fifo_poll_test() {
 check_fp_excepts_test() { need "exit $rc" rc_is 0; }
 check_illegal_instruction_test() { need "$(grep -m1 "undefined instruction" "$out")" has "^passed"; }
 check_lock_node_test() {
-    need "second lock not refused with B_BUSY" has 'could not lock "/tmp/ln": .*busy'
+    # fs/vfs.cpp:get_new_fd refuses a new descriptor for a locked node, so
+    # the second process's BNode::SetTo (open) fails with B_BUSY before it
+    # reaches common_lock_node.
+    need "second open not refused with B_BUSY" has 'could not open "/tmp/ln": .*busy'
     need "first lock failed" has "press <enter>"
 }
 check_null_poll_test() { need "exit $rc" rc_is 0; }

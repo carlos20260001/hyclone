@@ -123,6 +123,20 @@ static int PollEventsBToLinux(int pollEvents);
 static int PollEventsLinuxToB(int pollEvents);
 static int FlockFlagsBToLinux(int flockFlags);
 
+// The system's kernel refuses a new file or directory descriptor for a node
+// another descriptor locked (fs/vfs.cpp:get_new_fd, B_BUSY); the server says
+// so when the descriptor is registered, and it is closed again. Any other
+// answer of the registration leaves the descriptor open, as before.
+static status_t RegisterOpenedFd(int hostFd, intptr_t registerStatus)
+{
+    if (registerStatus == B_BUSY)
+    {
+        LINUX_SYSCALL1(__NR_close, hostFd);
+        return B_BUSY;
+    }
+    return B_OK;
+}
+
 extern "C"
 {
 
@@ -554,7 +568,12 @@ int _moni_open(int fd, const char* path, int openMode, int perms)
         return LinuxToB(-result);
     }
 
-    GET_SERVERCALLS()->register_fd(result, fd, path, pathLength, !noTraverse);
+    status_t registered = RegisterOpenedFd(result,
+        GET_SERVERCALLS()->register_fd(result, fd, path, pathLength, !noTraverse));
+    if (registered != B_OK)
+    {
+        return registered;
+    }
 
     struct stat linuxStat;
     if (LINUX_SYSCALL2(__NR_fstat, result, &linuxStat) == 0 && S_ISDIR(linuxStat.st_mode))
@@ -563,6 +582,18 @@ int _moni_open(int fd, const char* path, int openMode, int perms)
     }
 
     return result;
+}
+
+// fs/vfs.cpp:common_lock_node and common_unlock_node; the server keeps the
+// locks, as they must be seen by every team.
+status_t _moni_lock_node(int fd)
+{
+    return GET_SERVERCALLS()->lock_node(fd);
+}
+
+status_t _moni_unlock_node(int fd)
+{
+    return GET_SERVERCALLS()->unlock_node(fd);
 }
 
 int _moni_close(int fd)
@@ -842,7 +873,12 @@ int _moni_open_dir(int fd, const char* path)
         return LinuxToB(-result);
     }
 
-    GET_SERVERCALLS()->register_fd(result, fd, path, pathLength, true);
+    status_t registered = RegisterOpenedFd(result,
+        GET_SERVERCALLS()->register_fd(result, fd, path, pathLength, true));
+    if (registered != B_OK)
+    {
+        return registered;
+    }
 
     // Registers the file descriptor as a directory.
     // Must be called AFTER register_fd as haiku_loader internally uses a
@@ -1269,7 +1305,12 @@ status_t _moni_open_dir_entry_ref(haiku_dev_t device, haiku_ino_t inode, const c
         return LinuxToB(-status);
     }
 
-    GET_SERVERCALLS()->register_fd(status, HAIKU_AT_FDCWD, path, pathAndSize.second, false);
+    status_t registered = RegisterOpenedFd(status,
+        GET_SERVERCALLS()->register_fd(status, HAIKU_AT_FDCWD, path, pathAndSize.second, false));
+    if (registered != B_OK)
+    {
+        return registered;
+    }
     GET_HOSTCALLS()->opendir(status);
 
     return status;
@@ -1328,7 +1369,12 @@ status_t _moni_open_entry_ref(haiku_dev_t device, haiku_ino_t inode, const char*
         return LinuxToB(-status);
     }
 
-    GET_SERVERCALLS()->register_fd(status, HAIKU_AT_FDCWD, path, pathAndSize.second, false);
+    status_t registered = RegisterOpenedFd(status,
+        GET_SERVERCALLS()->register_fd(status, HAIKU_AT_FDCWD, path, pathAndSize.second, false));
+    if (registered != B_OK)
+    {
+        return registered;
+    }
 
     return status;
 }

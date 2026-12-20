@@ -46,8 +46,8 @@
 use std::{collections::HashMap, mem::offset_of};
 
 use haiku_abi::{
-    B_BUFFER_OVERFLOW, B_CURRENT_TEAM, B_ENTRY_NOT_FOUND, B_NAME_TOO_LONG, B_NO_MEMORY,
-    HAIKU_AT_FDCWD, HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
+    B_BUFFER_OVERFLOW, B_BUSY, B_CURRENT_TEAM, B_ENTRY_NOT_FOUND, B_FILE_ERROR, B_NAME_TOO_LONG,
+    B_NO_MEMORY, HAIKU_AT_FDCWD, HAIKU_O_CREAT, HAIKU_POSIX_EBADF,
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{Status, TeamId};
@@ -78,13 +78,20 @@ const BAD_FD: Status = Status::from_code(HAIKU_POSIX_EBADF);
 const BUFFER_OVERFLOW: Status = Status::from_code(B_BUFFER_OVERFLOW);
 /// `B_NAME_TOO_LONG`.
 const NAME_TOO_LONG: Status = Status::from_code(B_NAME_TOO_LONG);
+/// `B_FILE_ERROR`: a bad descriptor, as the kernel's `get_fd_and_vnode`.
+const FILE_ERROR: Status = Status::from_code(B_FILE_ERROR);
 
-/// A team's root, working directory and descriptors.
+/// A node as the host names it: its device and inode.
+type NodeKey = (u64, u64);
+
+/// A team's root, working directory and descriptors, and the nodes its
+/// descriptors locked (`_kern_lock_node`).
 #[derive(Debug, Clone)]
 pub(crate) struct IoContext {
     root: VfsPath,
     cwd: Option<VfsPath>,
     fds: HashMap<i32, VfsPath>,
+    locked: HashMap<i32, NodeKey>,
 }
 
 impl Default for IoContext {
@@ -93,6 +100,7 @@ impl Default for IoContext {
             root: VfsPath::root(),
             cwd: None,
             fds: HashMap::new(),
+            locked: HashMap::new(),
         }
     }
 }
@@ -137,7 +145,9 @@ pub(crate) fn team_removed_locked(server: &Server, pid: i32) {
 /// teams lock.
 pub(crate) fn forked_locked(server: &Server, parent: i32, child: i32) {
     let mut io = server.io();
-    if let Some(context) = io.get(&parent).cloned() {
+    if let Some(mut context) = io.get(&parent).cloned() {
+        // The locks stay the parent's (see `lock_node`).
+        context.locked.clear();
         io.insert(child, context);
     }
 }
@@ -425,7 +435,10 @@ pub(crate) fn dispatch(
         ServercallId::RegisterDupFd => done(register_dup_fd(server, pid, int(a1), int(a2))),
         ServercallId::UnregisterFd => done(server.with_io(pid, |io| {
             io.fds.remove(&int(a1));
+            io.locked.remove(&int(a1));
         })),
+        ServercallId::LockNode => done(lock_node(server, pid, int(a1))),
+        ServercallId::UnlockNode => done(unlock_node(server, pid, int(a1))),
         ServercallId::Setcwd => done(setcwd(server, pid, (int(a1), a2, size(a3)), flag(a4))),
         ServercallId::Getcwd => done(getcwd(server, pid, (a1, size(a2)), flag(a3))),
         ServercallId::ChangeRoot => done(change_root(server, pid, (a1, size(a2)), flag(a3))),
@@ -738,6 +751,7 @@ fn register_fd(
 ) -> Result<(), Status> {
     let input = read_string(&caller(server, pid)?, path, length)?;
     let (root, path) = guest_path(server, pid, parent, &input, follow)?;
+    refuse_locked(server, pid, fd)?;
     server.with_io(pid, |io| io.register(fd, path.clone()))??;
     remember(server, &root, &path)
 }
@@ -754,7 +768,88 @@ fn register_fd1(
     if !name.is_empty() && name != b"." {
         path = path.join(&name)?;
     }
+    refuse_locked(server, pid, fd)?;
     server.with_io(pid, |io| io.register(fd, path))?
+}
+
+/// The node behind team `pid`'s descriptor `fd`; `B_FILE_ERROR` when it has
+/// no such descriptor.
+fn node_of(server: &Server, pid: i32, fd: i32) -> Result<NodeKey, Status> {
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::File::from(
+        caller(server, pid)?
+            .duplicate_fd(fd)
+            .map_err(|_| FILE_ERROR)?,
+    );
+    let metadata = file.metadata().map_err(|_| FILE_ERROR)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+/// Whether some team's descriptor locked `key`.
+fn locked_by_anyone(contexts: &IoContexts, key: NodeKey) -> bool {
+    contexts
+        .values()
+        .any(|io| io.locked.values().any(|&k| k == key))
+}
+
+/// `B_BUSY` when the node a team just opened as `fd` is locked: as the
+/// system's kernel refuses a new file or directory descriptor for a locked
+/// node (`fs/vfs.cpp:get_new_fd`, `mandatory_locked_by`). The guest then
+/// closes it. Costs nothing while no node is locked.
+fn refuse_locked(server: &Server, pid: i32, fd: i32) -> Result<(), Status> {
+    let any = server.io().values().any(|io| !io.locked.is_empty());
+    if !any {
+        return Ok(());
+    }
+    match node_of(server, pid, fd) {
+        Ok(key) if locked_by_anyone(&server.io(), key) => Err(Status::from_code(B_BUSY)),
+        _ => Ok(()),
+    }
+}
+
+/// `_kern_lock_node`: locks the node behind `fd` for that descriptor, as
+/// `fs/vfs.cpp:common_lock_node`: `B_BUSY` if any descriptor (this one
+/// included) holds it already, `B_FILE_ERROR` for a bad descriptor. While
+/// it is locked, no descriptor can be opened on it (`refuse_locked`). The
+/// lock goes when the descriptor is closed (`unregister_fd`) or the team
+/// goes.
+///
+/// The kernel binds the lock to the open file description, which `dup`
+/// and `fork` share; here it is bound to the team's descriptor number: a
+/// duplicate cannot unlock it, closing the locking number releases it even
+/// while a duplicate is open, and a forked child does not hold it.
+fn lock_node(server: &Server, pid: i32, fd: i32) -> Result<(), Status> {
+    let key = node_of(server, pid, fd)?;
+    let teams = server.teams();
+    if teams.team(TeamId(pid)).is_none() {
+        return Err(Status::BAD_VALUE);
+    }
+    let mut io = server.io();
+    drop(teams);
+    if locked_by_anyone(&io, key) {
+        return Err(Status::from_code(B_BUSY));
+    }
+    let context = io.entry(pid).or_default();
+    if context.locked.len() >= MAX_FDS {
+        return Err(Status::from_code(B_NO_MEMORY));
+    }
+    context.locked.insert(fd, key);
+    Ok(())
+}
+
+/// `_kern_unlock_node`, as `fs/vfs.cpp:common_unlock_node`: `B_BAD_VALUE`
+/// unless this descriptor locked the node, `B_FILE_ERROR` for a bad
+/// descriptor.
+fn unlock_node(server: &Server, pid: i32, fd: i32) -> Result<(), Status> {
+    let key = node_of(server, pid, fd)?;
+    server.with_io(pid, |io| {
+        if io.locked.get(&fd) == Some(&key) {
+            io.locked.remove(&fd);
+            Ok(())
+        } else {
+            Err(Status::BAD_VALUE)
+        }
+    })?
 }
 
 fn register_parent_dir_fd(

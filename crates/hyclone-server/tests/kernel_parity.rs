@@ -5,10 +5,17 @@
 
 mod harness;
 
-use std::process::{Command, Stdio};
+use std::{
+    fs::File,
+    os::fd::AsRawFd,
+    process::{Command, Stdio},
+};
 
-use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_READ_AREA, B_WRITE_AREA, haiku_area_info};
-use harness::{Client, Context, Running, address, address_mut, zeroed};
+use haiku_abi::{
+    B_BAD_VALUE, B_BUSY, B_FILE_ERROR, B_NOT_ALLOWED, B_READ_AREA, B_WRITE_AREA, HAIKU_AT_FDCWD,
+    haiku_area_info,
+};
+use harness::{Client, Context, Running, address, address_mut, length, zeroed};
 use hyclone_proto::ServercallId as Call;
 
 /// The checks share one server: a process names one tracer at a time
@@ -21,11 +28,60 @@ fn the_rust_server_follows_the_kernel() {
         "kparity",
     );
     let context = server.context();
+    node_locks(&context);
     clone_permission(&context);
 }
 
 fn status(code: i32) -> i64 {
     i64::from(code)
+}
+
+/// Registers this process's descriptor `fd` as a guest opening of `/boot`.
+fn register(g: &mut Client, fd: i32) -> i64 {
+    let path = b"/boot";
+    g.call(
+        Call::RegisterFd,
+        &[
+            i64::from(fd),
+            i64::from(HAIKU_AT_FDCWD),
+            address(path),
+            length(path),
+            1,
+        ],
+    )
+}
+
+/// `fs/vfs.cpp:common_lock_node`, `common_unlock_node`, `get_new_fd`,
+/// `vfs_unlock_vnode_if_locked`.
+fn node_locks(context: &Context) {
+    let mut g = Client::connect(&context.socket);
+    let path = context.scratch.join("locked");
+    let first = File::create(&path).unwrap();
+    let second = File::open(&path).unwrap();
+    let third = File::open(&path).unwrap();
+    let (a, b, c) = (first.as_raw_fd(), second.as_raw_fd(), third.as_raw_fd());
+    assert_eq!(register(&mut g, a), 0, "open while unlocked");
+
+    assert_eq!(g.call(Call::LockNode, &[a.into()]), 0, "lock");
+    // Locked by any descriptor, this one included: B_BUSY.
+    assert_eq!(g.call(Call::LockNode, &[a.into()]), status(B_BUSY));
+    assert_eq!(g.call(Call::LockNode, &[b.into()]), status(B_BUSY));
+    // No new descriptor for a locked node.
+    assert_eq!(register(&mut g, c), status(B_BUSY), "open while locked");
+    // Only the locking descriptor unlocks.
+    assert_eq!(g.call(Call::UnlockNode, &[b.into()]), status(B_BAD_VALUE));
+    assert_eq!(g.call(Call::UnlockNode, &[a.into()]), 0, "unlock");
+    assert_eq!(g.call(Call::UnlockNode, &[a.into()]), status(B_BAD_VALUE));
+    assert_eq!(register(&mut g, c), 0, "open after unlock");
+
+    // A bad descriptor.
+    assert_eq!(g.call(Call::LockNode, &[9999]), status(B_FILE_ERROR));
+    assert_eq!(g.call(Call::UnlockNode, &[9999]), status(B_FILE_ERROR));
+
+    // Closing the locking descriptor releases the lock.
+    assert_eq!(g.call(Call::LockNode, &[b.into()]), 0, "lock again");
+    assert_eq!(g.call(Call::UnregisterFd, &[b.into()]), 0, "close");
+    assert_eq!(g.call(Call::LockNode, &[a.into()]), 0, "lock after close");
 }
 
 /// `vm/vm.cpp:vm_clone_area`: a team's own area need not be cloneable

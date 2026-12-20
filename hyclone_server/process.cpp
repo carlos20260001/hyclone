@@ -562,6 +562,17 @@ intptr_t server_hserver_call_register_dup_fd(hserver_context& context, int fd, i
     return B_OK;
 }
 
+// Node locks (_kern_lock_node) are kept by the Rust server only.
+intptr_t server_hserver_call_lock_node(hserver_context& context, int fd)
+{
+    return HAIKU_POSIX_ENOSYS;
+}
+
+intptr_t server_hserver_call_unlock_node(hserver_context& context, int fd)
+{
+    return HAIKU_POSIX_ENOSYS;
+}
+
 intptr_t server_hserver_call_register_attr_fd(hserver_context& context, int fd, int parentFd,
     void* userPathAndSize, void* userNameAndSize, bool traverseSymlink)
 {
