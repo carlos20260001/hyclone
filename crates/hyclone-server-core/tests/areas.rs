@@ -23,8 +23,8 @@ use std::{
 
 use haiku_abi::{
     B_BAD_ADDRESS, B_BAD_VALUE, B_BUFFER_OVERFLOW, B_CLONEABLE_AREA, B_ENTRY_NOT_FOUND,
-    B_FULL_LOCK, B_NAME_TOO_LONG, B_NO_MEMORY, B_READ_AREA, B_WRITE_AREA, REGION_PRIVATE_MAP,
-    haiku_area_info,
+    B_FULL_LOCK, B_NAME_TOO_LONG, B_NO_MEMORY, B_NOT_ALLOWED, B_READ_AREA, B_WRITE_AREA,
+    REGION_PRIVATE_MAP, haiku_area_info,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{RuntimeDir, SHM, Server};
@@ -732,10 +732,11 @@ fn a_forked_child_gets_copies_of_the_areas() {
     let data = std::fs::read(&copy_path).unwrap();
     assert_eq!(data.len(), 0x2000);
     assert!(data.starts_with(b"parent data"));
-    // The unshared one stays unshared.
+    // The unshared one stays unshared; being another team's and not
+    // cloneable, it is refused before that (vm/vm.cpp:vm_clone_area).
     assert_eq!(
         guest.shared_path(i64::from(areas[1].0)).unwrap_err(),
-        err(B_BAD_VALUE)
+        err(B_NOT_ALLOWED)
     );
 
     // The parent's area going leaves the child's copy alone. (A dead

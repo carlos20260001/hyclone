@@ -118,3 +118,5 @@ HYCLONE_SERVERCALL2(install_team_debugger, int, int)
 HYCLONE_SERVERCALL3(register_nub, int, int, int)
 // Appended at the end: inserting earlier renumbers every later call.
 HYCLONE_SERVERCALL0(get_server_pid)
+HYCLONE_SERVERCALL1(lock_node, int)
+HYCLONE_SERVERCALL1(unlock_node, int)

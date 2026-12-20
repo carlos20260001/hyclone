@@ -127,7 +127,7 @@ define() {
         expect="SIGILL ILL_ILLOPC" ;;
     lock_node_test)
         cmd=": > /tmp/ln; (sleep 3 | $B/$1 /tmp/ln) & sleep 1; echo | $B/$1 /tmp/ln; echo \"second=\$?\"; wait"
-        expect="second lock: B_BUSY" ;;
+        expect="second open: B_BUSY" ;;
     null_poll_test)
         expect="POLLOUT on /dev/null" ;;
     pipe_fd_table_full_test)
@@ -191,7 +191,7 @@ define() {
     mmap_resize_test)
         expect="SIGSEGV (or debugger) past the file's end" ;;
     set_area_protection_test1)
-        expect="child sees CoW/clone values" ;;
+        expect="own clone; child: B_NOT_ALLOWED" ;;
     transfer_area_test)
         cmd="$B/$1 & sleep 2; $B/$1 hello; wait"
         expect="receiver reads the area" ;;
@@ -221,7 +221,10 @@ check_fifo_poll_test() {
 check_fp_excepts_test() { need "exit $rc" rc_is 0; }
 check_illegal_instruction_test() { need "$(grep -m1 "undefined instruction" "$out")" has "^passed"; }
 check_lock_node_test() {
-    need "second lock not refused with B_BUSY" has 'could not lock "/tmp/ln": .*busy'
+    # fs/vfs.cpp:get_new_fd refuses a new descriptor for a locked node, so
+    # the second process's BNode::SetTo (open) fails with B_BUSY before it
+    # reaches common_lock_node.
+    need "second open not refused with B_BUSY" has 'could not open "/tmp/ln": .*busy'
     need "first lock failed" has "press <enter>"
 }
 check_null_poll_test() { need "exit $rc" rc_is 0; }
@@ -360,10 +363,14 @@ check_mmap_resize_test() {
     # fault first (user_debug_exception_occurred).
     need "exit $rc, not SIGSEGV (139) or stopped for the debugger" eval '[ "$rc" = 139 ] || grep -q "Stopped .*mmap_resize_test" "$out"'
 }
+# vm/vm.cpp:vm_clone_area: a team clones any of its own areas, but another
+# team's only when it is B_CLONEABLE_AREA. The test's areas are not, so the
+# forked child's clone of the parent's area fails with B_NOT_ALLOWED and it
+# exits (the test's own expected values assume an older kernel).
 check_set_area_protection_test1() {
-    need "child lines" [ "$(count "^child: area\[[0-9]\] contains")" -eq 4 ]
-    mismatch=$(grep "^child: area.* contains" "$out" | sed 's/[()]//g' | awk '$4 != $6' | head -1)
-    need "differs: $mismatch" [ -z "$mismatch" ]
+    need "own-team clone failed" hasnt "Failed to clone area area2clone"
+    need "parent lines" [ "$(count "^parent: areas\[[0-9]\]")" -eq 4 ]
+    need "child's clone not refused with B_NOT_ALLOWED" has "Failed to clone area child:area1: Operation not allowed"
 }
 check_transfer_area_test() {
     need "area not received" has "contents: Oh my god - it's working! \(hello\)"

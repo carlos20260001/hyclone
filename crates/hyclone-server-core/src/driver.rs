@@ -1048,6 +1048,8 @@ mod tests {
             .call(0, C::Fork, &[CHILD])
             .call(4, C::ChangeRoot, &[At(SYSTEM), Small(12), Small(1)])
             .call(4, C::GetRoot, &[At(OUT), Wide(1024)])
+            .call(0, C::LockNode, &[Small(3)])
+            .call(0, C::UnlockNode, &[Small(3)])
             .call(0, C::UnregisterFd, &[Small(3)])
     }
 

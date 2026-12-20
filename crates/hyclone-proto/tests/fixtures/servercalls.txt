@@ -117,3 +117,5 @@
 116 install_team_debugger 2 int;int
 117 register_nub 3 int;int;int
 118 get_server_pid 0 
+119 lock_node 1 int
+120 unlock_node 1 int

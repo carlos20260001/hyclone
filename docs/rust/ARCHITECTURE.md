@@ -1018,8 +1018,12 @@ suite passes.
   that already has a file releases the old file's reference (the C++
   server leaks it).
 - `get_shared_area_path` of another team's area needs `B_CLONEABLE_AREA`,
-  else `B_NOT_ALLOWED`, as the system's `clone_area`; the guest library
-  makes the same check itself (returning `B_BAD_VALUE`) right after.
+  else `B_NOT_ALLOWED` whether it is shared or not, as the system's
+  `vm_clone_area` (C3). A team's own area need not be cloneable: the guest
+  library shares one that is not shared yet (`B_BAD_VALUE` here), keeping
+  its contents, then clones it; it makes the cross-team check itself too,
+  with `B_NOT_ALLOWED` (it returned `B_BAD_VALUE` for any area that was not
+  cloneable before C3).
 - A guest's descriptor is copied with `pidfd_getfd`, not reopened through
   `/proc/<pid>/fd`: no `open` of a device or FIFO in the server and no
   reused-PID window. Only a regular file is accepted (antipattern pass
@@ -1811,6 +1815,27 @@ source agrees; cite the file and function. The differential harnesses
 stay as comparisons, and a difference they show is decided against the
 system's source. C3 (docs/goals/specs/C3-parity-quirks.md) applies the
 rule to the quirks copied for parity.
+
+### 24.1b Node locks (C3)
+
+`_kern_lock_node`/`_kern_unlock_node` (`BNode::Lock`) are two servercalls,
+`lock_node` and `unlock_node`, appended after `get_server_pid` (ids 119
+and 120), since a lock must be seen by every team. As
+`fs/vfs.cpp:common_lock_node`: the node behind the descriptor (the host's
+device and inode, read from a `pidfd_getfd` copy) is locked once,
+`B_BUSY` for any second lock, `B_BAD_VALUE` to unlock it from another
+descriptor, `B_FILE_ERROR` for a bad descriptor; and as `get_new_fd`, a
+new descriptor for a locked node is refused: `register_fd`/`register_fd1`
+answer `B_BUSY` and monika closes the descriptor it opened. The locks live
+in the team's `IoContext` under the io lock (teams → io, no host I/O while
+held); a team's locks go with the descriptor (`unregister_fd`) or the
+team. The check on `register_fd` costs nothing while no node is locked.
+Where it differs from the kernel, which binds the lock to the open file
+description: here it is bound to the team's descriptor number, so a `dup`
+cannot unlock it, closing the locking number releases it while a
+duplicate is open, a forked child does not hold it, and a descriptor
+closed by `exec` (`O_CLOEXEC`) keeps it until the team goes. The C++
+server answers both calls with `ENOSYS`.
 
 ### 24.2 Bounded logging
 
