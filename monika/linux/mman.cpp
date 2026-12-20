@@ -45,6 +45,7 @@ static int ShareArea(void* mappedAddr, size_t size, int area_id,
     int fd, off_t offset, char hostPath[PATH_MAX],
     int mmap_flags, int mmap_prot, int open_flags);
 static int LockArea(void* mappedAddr, size_t size, uint32 lock);
+static int ShareExistingArea(const struct haiku_area_info& info, char hostPath[PATH_MAX]);
 
 class MmanLock
 {
@@ -179,8 +180,30 @@ area_id MONIKA_EXPORT _moni_clone_area(const char *name, void **address,
     uint32 lock;
     int mmap_flags, mmap_prot, open_flags;
 
+    // The system's kernel lets a team clone any of its own areas, and
+    // another team's only when it is B_CLONEABLE_AREA (vm/vm.cpp:
+    // vm_clone_area, B_NOT_ALLOWED otherwise); it then marks the source
+    // B_SHARED_AREA. Here an area is shared when it is backed by a file the
+    // server made: one of the caller's own areas that is not yet is moved
+    // onto such a file first, keeping its contents.
+    struct haiku_area_info sourceInfo;
+    long status = GET_SERVERCALLS()->get_area_info(sourceArea, &sourceInfo);
+    if (status != B_OK)
+    {
+        return status;
+    }
+    bool ownArea = sourceInfo.team == LINUX_SYSCALL0(__NR_getpid);
+    if (!ownArea && !(sourceInfo.protection & B_CLONEABLE_AREA))
+    {
+        return B_NOT_ALLOWED;
+    }
+
     char hostPath[PATH_MAX];
-    long status = GET_SERVERCALLS()->get_shared_area_path(sourceArea, hostPath, sizeof(hostPath));
+    status = GET_SERVERCALLS()->get_shared_area_path(sourceArea, hostPath, sizeof(hostPath));
+    if (status == B_BAD_VALUE && ownArea)
+    {
+        status = ShareExistingArea(sourceInfo, hostPath);
+    }
     if (status != B_OK)
     {
         return status;
@@ -1139,11 +1162,6 @@ int ProcessMmapArgs(void* address, uint32 addressSpec, size_t& size,
     int fd, area_id sourceArea,
     void*& hintAddr, int& mmap_flags, int& mmap_prot, int& open_flags)
 {
-    if (lock == B_CONTIGUOUS || lock == B_LOMEM)
-    {
-        return HAIKU_POSIX_ENOSYS;
-    }
-
     struct haiku_area_info sourceInfo;
 
     if (sourceArea != -1)
@@ -1155,13 +1173,23 @@ int ProcessMmapArgs(void* address, uint32 addressSpec, size_t& size,
             return status;
         }
 
-        if (!(sourceInfo.protection & B_CLONEABLE_AREA))
+        // vm/vm.cpp:vm_clone_area: only another team's area must be
+        // cloneable.
+        if (!(sourceInfo.protection & B_CLONEABLE_AREA)
+            && sourceInfo.team != LINUX_SYSCALL0(__NR_getpid))
         {
-            return B_BAD_VALUE;
+            return B_NOT_ALLOWED;
         }
 
         size = sourceInfo.size;
         lock = sourceInfo.lock;
+    }
+
+    // A clone takes its source's lock, so this is checked once that is
+    // known (a clone's `lock` is not set by its caller).
+    if (lock == B_CONTIGUOUS || lock == B_LOMEM)
+    {
+        return HAIKU_POSIX_ENOSYS;
     }
 
     hintAddr = address;
@@ -1304,6 +1332,72 @@ int ShareArea(void* mappedAddr, size_t size, int areaId,
     }
 
     return B_OK;
+}
+
+// Moves the caller's area `info` onto a new file the server creates, with
+// its contents, so that it can be cloned; `hostPath` gets the file's path.
+int ShareExistingArea(const struct haiku_area_info& info, char hostPath[PATH_MAX])
+{
+    long status = GET_SERVERCALLS()->share_area(info.area, -1, 0, hostPath, PATH_MAX);
+    if (status != B_OK)
+    {
+        return status;
+    }
+
+    int fd = LINUX_SYSCALL4(__NR_openat, AT_FDCWD, hostPath, O_RDWR | O_CLOEXEC, 0);
+    if (fd < 0)
+    {
+        return LinuxToB(-fd);
+    }
+
+    int prot = 0;
+    if (info.protection & B_READ_AREA)
+        prot |= PROT_READ;
+    if (info.protection & B_WRITE_AREA)
+        prot |= PROT_WRITE;
+    if (info.protection & B_EXECUTE_AREA)
+        prot |= PROT_EXEC;
+
+    // The contents are read through the mapping, which must allow it.
+    if (!(prot & PROT_READ))
+    {
+        LINUX_SYSCALL3(__NR_mprotect, info.address, info.size, prot | PROT_READ);
+    }
+
+    status = B_OK;
+    for (size_t done = 0; done < info.size; )
+    {
+        long written = LINUX_SYSCALL4(__NR_pwrite64, fd, (char*)info.address + done,
+            info.size - done, done);
+        if (written == -EINTR)
+        {
+            continue;
+        }
+        if (written <= 0)
+        {
+            status = written < 0 ? LinuxToB(-written) : B_NO_MEMORY;
+            break;
+        }
+        done += written;
+    }
+
+    if (status == B_OK)
+    {
+        long mapped = LINUX_SYSCALL6(__NR_mmap, info.address, info.size, prot,
+            MAP_SHARED | MAP_FIXED, fd, 0);
+        if (mapped < 0)
+        {
+            status = LinuxToB(-mapped);
+        }
+    }
+
+    if (status != B_OK && !(prot & PROT_READ))
+    {
+        LINUX_SYSCALL3(__NR_mprotect, info.address, info.size, prot);
+    }
+
+    LINUX_SYSCALL1(__NR_close, fd);
+    return status;
 }
 
 int LockArea(void* mappedAddr, size_t size, uint32 lock)

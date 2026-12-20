@@ -1016,8 +1016,12 @@ suite passes.
   that already has a file releases the old file's reference (the C++
   server leaks it).
 - `get_shared_area_path` of another team's area needs `B_CLONEABLE_AREA`,
-  else `B_NOT_ALLOWED`, as the system's `clone_area`; the guest library
-  makes the same check itself (returning `B_BAD_VALUE`) right after.
+  else `B_NOT_ALLOWED` whether it is shared or not, as the system's
+  `vm_clone_area` (C3). A team's own area need not be cloneable: the guest
+  library shares one that is not shared yet (`B_BAD_VALUE` here), keeping
+  its contents, then clones it; it makes the cross-team check itself too,
+  with `B_NOT_ALLOWED` (it returned `B_BAD_VALUE` for any area that was not
+  cloneable before C3).
 - A guest's descriptor is copied with `pidfd_getfd`, not reopened through
   `/proc/<pid>/fd`: no `open` of a device or FIFO in the server and no
   reused-PID window. Only a regular file is accepted (antipattern pass

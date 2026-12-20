@@ -40,9 +40,10 @@
 //!   shares any team's, so a team could point another team's area at a
 //!   fresh, empty file, which its clones would then map.
 //! - `get_shared_area_path` gives another team's area only if it is
-//!   cloneable (`B_CLONEABLE_AREA`), else `B_NOT_ALLOWED`, as the system's
-//!   `clone_area` refuses it. (The guest library makes that check itself
-//!   after asking, and returns `B_BAD_VALUE`.)
+//!   cloneable (`B_CLONEABLE_AREA`), else `B_NOT_ALLOWED` whether it is
+//!   shared or not, as the system's `vm_clone_area` refuses it. The
+//!   caller's own areas need not be cloneable: the guest library shares
+//!   one that is not shared yet (`B_BAD_VALUE` here) before cloning it.
 //! - A guest's descriptor is copied with `pidfd_getfd`, not reopened
 //!   through `/proc/<pid>/fd`: no `open` of a device or FIFO in the server,
 //!   and no window for a reused PID. Whether it could be reopened writable,
@@ -602,11 +603,14 @@ fn get_shared_area_path(
     let mut path = {
         let areas = server.areas();
         let area = areas.get(id).ok_or(Status::BAD_VALUE)?;
-        let name = areas.shared_name(id)?;
+        // Another team's area that is not cloneable is refused before
+        // anything else, shared or not (vm/vm.cpp:vm_clone_area); one of the
+        // caller's own that is not shared yet is `B_BAD_VALUE`, and the
+        // guest shares it first.
         if area.info.team != pid && !area.info.is_cloneable() {
             return Err(Status::NOT_ALLOWED);
         }
-        shm.path_of(name)
+        shm.path_of(areas.shared_name(id)?)
     };
     path.push(0);
     if path.len() > capacity {

@@ -57,7 +57,12 @@ const SHARED_EXPECTED: &[&str] = &[
 ];
 
 /// Steps of [`leaving_and_forking`] whose results differ on purpose (§19).
-const LEAVING_EXPECTED: &[&str] = &[];
+const LEAVING_EXPECTED: &[&str] = &[
+    // Another team's area that is not cloneable is B_NOT_ALLOWED before
+    // anything else, as the system's vm/vm.cpp:vm_clone_area (C3); the C++
+    // server answers B_BAD_VALUE as it is not shared.
+    "get_shared_area_path: plain copy",
+];
 
 /// An area description as a guest sends it.
 fn info(name: &[u8], at: usize, size: usize, protection: u32) -> haiku_area_info {
