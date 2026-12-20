@@ -1,4 +1,6 @@
+#include <cerrno>
 #include <cstring>
+#include <linux/futex.h>
 #include <time.h>
 
 #include "BeDefs.h"
@@ -11,6 +13,7 @@
 #include "haiku_tls.h"
 #include "linux_debug.h"
 #include "linux_syscall.h"
+#include "user_mutex_defs.h"
 #include "user_thread_defs.h"
 
 extern "C"
@@ -153,6 +156,137 @@ status_t _moni_mutex_switch_lock(int32* fromMutex, uint32 fromFlags,
     int32* toMutex, const char* name, uint32 toFlags, bigtime_t timeout)
 {
     return GET_HOSTCALLS()->mutex_switch_lock(fromMutex, fromFlags, toMutex, name, toFlags, timeout);
+}
+
+// Unnamed POSIX semaphores (sem_init): libroot keeps the value in the
+// sem_t and calls these only when it must wait or wake. As the system's
+// kernel/locks/user_mutex.cpp (_user_mutex_sem_acquire,
+// user_mutex_sem_acquire_locked, user_mutex_sem_release), the value is the
+// number of free units, or -1 when threads may be waiting; here the
+// waiting is a host futex on the value itself. A woken waiter that takes
+// the last unit leaves -1 behind (other waiters may still sleep), so the
+// next sem_post always comes here to wake them.
+static long mutex_sem_futex(int32* sem, int op, int32 value, const struct timespec* at,
+    uint32 flags, bool realTime)
+{
+    if ((flags & B_USER_MUTEX_SHARED) == 0)
+    {
+        op |= FUTEX_PRIVATE_FLAG;
+    }
+    if (realTime)
+    {
+        op |= FUTEX_CLOCK_REALTIME;
+    }
+    return LINUX_SYSCALL6(__NR_futex, sem, op, value, at, NULL, FUTEX_BITSET_MATCH_ANY);
+}
+
+status_t _moni_mutex_sem_acquire(int32* sem, const char* name, uint32 flags,
+    bigtime_t timeout)
+{
+    (void)name;
+    if (sem == NULL || ((uintptr_t)sem) % 4 != 0)
+    {
+        return B_BAD_ADDRESS;
+    }
+
+    // The deadline: absolute on the clock the flags name, relative from
+    // now on the monotonic clock (system_time()'s), or none.
+    bool realTime = (flags & B_TIMEOUT_REAL_TIME_BASE) != 0;
+    bool immediate = false;
+    struct timespec deadline;
+    struct timespec* at = NULL;
+    if ((flags & B_RELATIVE_TIMEOUT) != 0 && timeout != B_INFINITE_TIMEOUT)
+    {
+        if (timeout <= 0)
+        {
+            // ConditionVariableEntry::Wait: B_WOULD_BLOCK.
+            immediate = true;
+        }
+        else
+        {
+            struct timespec now;
+            LINUX_SYSCALL2(__NR_clock_gettime, CLOCK_MONOTONIC, &now);
+            int64_t micros = (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+            if (__builtin_add_overflow(micros, timeout, &micros))
+            {
+                micros = INT64_MAX;
+            }
+            deadline.tv_sec = micros / 1000000;
+            deadline.tv_nsec = (micros % 1000000) * 1000;
+            at = &deadline;
+        }
+        realTime = false;
+    }
+    else if ((flags & B_ABSOLUTE_TIMEOUT) != 0 && timeout != B_INFINITE_TIMEOUT)
+    {
+        if (timeout < 0)
+        {
+            return B_TIMED_OUT;
+        }
+        deadline.tv_sec = timeout / 1000000;
+        deadline.tv_nsec = (timeout % 1000000) * 1000;
+        at = &deadline;
+    }
+    else
+    {
+        realTime = false;
+    }
+
+    bool woken = false;
+    while (true)
+    {
+        // Take a unit, or mark the semaphore contended (-1).
+        int32 oldValue = __atomic_load_n(sem, __ATOMIC_ACQUIRE);
+        while (oldValue > -1)
+        {
+            int32 newValue = (woken && oldValue == 1) ? -1 : oldValue - 1;
+            if (__atomic_compare_exchange_n(sem, &oldValue, newValue, false,
+                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            {
+                if (oldValue > 0)
+                {
+                    return B_OK;
+                }
+                break;
+            }
+        }
+
+        if (immediate)
+        {
+            return B_WOULD_BLOCK;
+        }
+
+        long result = mutex_sem_futex(sem, FUTEX_WAIT_BITSET, -1, at, flags, realTime);
+        if (result == -ETIMEDOUT)
+        {
+            return B_TIMED_OUT;
+        }
+        if (result == -EINTR)
+        {
+            return B_INTERRUPTED;
+        }
+        // Woken, or the value was no longer -1: look again.
+        woken = true;
+    }
+}
+
+status_t _moni_mutex_sem_release(int32* sem, uint32 flags)
+{
+    if (sem == NULL || ((uintptr_t)sem) % 4 != 0)
+    {
+        return B_BAD_ADDRESS;
+    }
+
+    // As user_mutex_sem_release with nobody waiting: -1 becomes 1, a
+    // positive value one more. Then a waiter, if any, is woken to take it.
+    int32 oldValue = __atomic_load_n(sem, __ATOMIC_ACQUIRE);
+    while (!__atomic_compare_exchange_n(sem, &oldValue, oldValue + (oldValue < 0 ? 2 : 1),
+            false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    {
+    }
+    mutex_sem_futex(sem, FUTEX_WAKE_BITSET, 1, NULL, flags, false);
+
+    return B_OK;
 }
 
 sem_id _moni_create_sem(int count, const char *name)
