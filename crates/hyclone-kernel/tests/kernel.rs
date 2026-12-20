@@ -184,18 +184,45 @@ fn closed_port_keeps_its_messages() {
     port.write(message(1, b"x"), Timeout::Immediate, &workers)
         .unwrap();
     port.close().unwrap();
-    assert_eq!(port.close(), Err(Status::BAD_PORT_ID));
+    // Closing again succeeds, as `port.cpp:close_port` does.
+    assert_eq!(port.close(), Ok(()));
+    assert_eq!(port.info().capacity, 0);
     assert_eq!(
         port.write(message(2, b""), Timeout::Immediate, &workers),
         Err(Status::BAD_PORT_ID)
     );
+    assert_eq!(port.buffer_size(Timeout::Immediate, &workers), Ok(1));
     assert_eq!(port.read(Timeout::Immediate, &workers).unwrap().code, 1);
-    // The C++ server's behaviour, kept for parity (ARCHITECTURE.md §15): a
-    // closed, empty port times out instead of failing at once.
-    assert_eq!(
-        port.read(Timeout::After(SHORT), &workers).err(),
-        Some(Status::TIMED_OUT)
-    );
+    // Closed and empty: every read fails at once, whatever its timeout
+    // (`port.cpp:read_port_etc`, `_get_port_message_info_etc`).
+    for timeout in [Timeout::Immediate, Timeout::After(SHORT), Timeout::Never] {
+        assert_eq!(
+            port.read(timeout, &workers).err(),
+            Some(Status::BAD_PORT_ID)
+        );
+        assert_eq!(
+            port.buffer_size(timeout, &workers),
+            Err(Status::BAD_PORT_ID)
+        );
+    }
+}
+
+#[test]
+fn closing_a_port_wakes_its_readers() {
+    let workers = Workers::new(4);
+    let port = Arc::new(Port::new(1, 1, "c").unwrap());
+    let reader = {
+        let (port, workers) = (Arc::clone(&port), workers.clone());
+        thread::spawn(move || workers.run(|| port.read(Timeout::Never, &workers)))
+    };
+    let looker = {
+        let (port, workers) = (Arc::clone(&port), workers.clone());
+        thread::spawn(move || workers.run(|| port.buffer_size(Timeout::Never, &workers)))
+    };
+    thread::sleep(SHORT);
+    port.close().unwrap();
+    assert_eq!(reader.join().unwrap().err(), Some(Status::BAD_PORT_ID));
+    assert_eq!(looker.join().unwrap(), Err(Status::BAD_PORT_ID));
 }
 
 #[test]

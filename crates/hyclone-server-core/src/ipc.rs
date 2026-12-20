@@ -362,13 +362,24 @@ pub(crate) fn write<T: Plain>(process: &Process, address: i64, value: &T) -> Res
         .map_err(|_| Status::BAD_ADDRESS)
 }
 
-/// A port call's timeout: relative with `B_TIMEOUT`, otherwise none (the
-/// C++ server ignores `B_ABSOLUTE_TIMEOUT` on ports).
+/// A port call's timeout, as the system's `port.cpp` reads it
+/// (`read_port_etc`, `writev_port_etc`, `_get_port_message_info_etc`):
+/// relative with `B_TIMEOUT` (`B_RELATIVE_TIMEOUT`), where a timeout at or
+/// below 0 does not wait (`B_WOULD_BLOCK`); absolute with
+/// `B_ABSOLUTE_TIMEOUT`; otherwise none. (The C++ server ignores
+/// `B_ABSOLUTE_TIMEOUT` and answers a negative relative timeout with
+/// `B_TIMED_OUT`.)
 fn port_timeout(server: &Server, flags: u32, timeout: i64) -> Timeout {
     guest::limit(
         server,
         if flags & B_TIMEOUT != 0 {
-            Timeout::relative_micros(timeout)
+            if timeout <= 0 {
+                Timeout::Immediate
+            } else {
+                Timeout::relative_micros(timeout)
+            }
+        } else if flags & B_ABSOLUTE_TIMEOUT != 0 {
+            Timeout::absolute_micros(timeout, sys::monotonic_micros())
         } else {
             Timeout::Never
         },

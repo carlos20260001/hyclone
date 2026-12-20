@@ -242,6 +242,33 @@ fn deleting_or_closing_a_port_wakes_its_waiters() {
     });
 }
 
+/// Closing an empty port wakes a reader and a looker waiting on it, and
+/// both fail with `B_BAD_PORT_ID` (`port.cpp:close_port` notifies
+/// `read_condition`); a closed, empty port then fails at once.
+#[test]
+fn closing_an_empty_port_wakes_its_readers() {
+    check(|| {
+        let workers = Workers::new(1);
+        let port = Arc::new(Port::new(1, 1, "p").unwrap());
+        let reader = {
+            let (workers, port) = (workers.clone(), Arc::clone(&port));
+            thread::spawn(move || workers.run(|| port.read(Timeout::Never, &workers)))
+        };
+        let looker = {
+            let (workers, port) = (workers.clone(), Arc::clone(&port));
+            thread::spawn(move || workers.run(|| port.message_info(Timeout::Never, &workers)))
+        };
+        workers.run(|| port.close()).unwrap();
+        assert_eq!(reader.join().unwrap(), Err(Status::BAD_PORT_ID));
+        assert_eq!(looker.join().unwrap(), Err(Status::BAD_PORT_ID));
+        assert_eq!(
+            workers.run(|| port.read(Timeout::Never, &workers)),
+            Err(Status::BAD_PORT_ID)
+        );
+        assert_eq!(workers.free(), 1);
+    });
+}
+
 /// The pool's limit holds: two spawned calls on one slot never run at the
 /// same time, and both run.
 #[test]

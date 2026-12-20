@@ -369,13 +369,93 @@ fn a_port_carries_messages_and_describes_itself() {
     // Closed: no more writes, but what is queued can still be read.
     assert_eq!(guest.write_port(port, 1, b"last", 0, 0), 0);
     assert_eq!(guest.call(Call::ClosePort, &[port]), 0);
-    assert_eq!(guest.call(Call::ClosePort, &[port]), err(B_BAD_PORT_ID));
+    // Again: the system's `port.cpp:close_port` succeeds.
+    assert_eq!(guest.call(Call::ClosePort, &[port]), 0);
     assert_eq!(guest.write_port(port, 1, b"more", 0, 0), err(B_BAD_PORT_ID));
     assert_eq!(guest.call(Call::PortCount, &[port]), 1);
+    assert_eq!(guest.call(Call::PortBufferSizeEtc, &[port, 0, 0]), 4);
+    let mut code = 0i32;
+    let mut buffer = [0u8; 8];
+    let mut read = |guest: &mut Client| {
+        guest.call(
+            Call::ReadPortEtc,
+            &[
+                port,
+                address_mut(&mut code),
+                address_mut(&mut buffer),
+                8,
+                0,
+                0,
+            ],
+        )
+    };
+    assert_eq!(read(&mut guest), 4);
+    // Closed and empty: no wait (`port.cpp:read_port_etc`,
+    // `_get_port_message_info_etc`).
+    assert_eq!(read(&mut guest), err(B_BAD_PORT_ID));
+    assert_eq!(
+        guest.call(Call::PortBufferSizeEtc, &[port, 0, 0]),
+        err(B_BAD_PORT_ID)
+    );
 
     assert_eq!(guest.call(Call::DeletePort, &[port]), 0);
     assert_eq!(guest.call(Call::PortCount, &[port]), err(B_BAD_PORT_ID));
     assert_eq!(guest.find_port(b"mailbox"), err(B_NAME_NOT_FOUND));
+}
+
+/// `close_port` wakes a thread blocked in `read_port` and one blocked in
+/// `port_buffer_size` with `B_BAD_PORT_ID` (`port.cpp:close_port`; the
+/// system's `port_wakeup_test_6` and `_8`).
+#[test]
+fn closing_a_port_wakes_its_blocked_readers() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let port = guest.create_port(1, b"close");
+    let reader = {
+        let path = harness.path.clone();
+        thread::spawn(move || {
+            let mut other = Client::connect(&path);
+            let mut code = 0i32;
+            let mut buffer = [0u8; 8];
+            other.call(
+                Call::ReadPortEtc,
+                &[
+                    port,
+                    address_mut(&mut code),
+                    address_mut(&mut buffer),
+                    8,
+                    0,
+                    0,
+                ],
+            )
+        })
+    };
+    let looker = {
+        let path = harness.path.clone();
+        thread::spawn(move || Client::connect(&path).call(Call::PortBufferSizeEtc, &[port, 0, 0]))
+    };
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(guest.call(Call::ClosePort, &[port]), 0);
+    assert_eq!(reader.join().unwrap(), err(B_BAD_PORT_ID));
+    assert_eq!(looker.join().unwrap(), err(B_BAD_PORT_ID));
+}
+
+/// A relative timeout below 0 does not wait: `B_WOULD_BLOCK`, as the
+/// system's `port.cpp:read_port_etc` and `writev_port_etc` answer.
+#[test]
+fn a_negative_port_timeout_would_block() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let port = guest.create_port(1, b"neg");
+    assert_eq!(
+        guest.call(Call::PortBufferSizeEtc, &[port, i64::from(B_TIMEOUT), -5]),
+        err(B_WOULD_BLOCK)
+    );
+    assert_eq!(guest.write_port(port, 1, b"", 0, 0), 0);
+    assert_eq!(
+        guest.write_port(port, 1, b"", B_TIMEOUT, -5),
+        err(B_WOULD_BLOCK)
+    );
 }
 
 #[test]

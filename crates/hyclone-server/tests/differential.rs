@@ -35,6 +35,9 @@ const EXPECTED_DIFFERENCES: &[&str] = &[
     // A negative relative timeout: B_TIMED_OUT at once, as on ports; the
     // C++ server's semaphore never answers it.
     "acquire_sem_etc: negative relative",
+    // Closing a closed port succeeds, as the system's `port.cpp:close_port`
+    // does; the C++ server answers B_BAD_PORT_ID.
+    "close_port: twice",
 ];
 
 fn port_info(t: &Transcript, info: &haiku_port_info) -> String {
