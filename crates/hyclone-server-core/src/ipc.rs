@@ -37,6 +37,13 @@
 //!   (`id + 1`) does whenever two ports have consecutive ids.
 //! - Deleting one of two ports with the same name leaves the other findable
 //!   (the C++ name map forgets the name altogether).
+//! - Since C3, as the system's kernel: port reads on a closed, empty port
+//!   fail at once, `close_port` wakes readers and may be repeated, ports
+//!   take `B_ABSOLUTE_TIMEOUT`, semaphore waiters are served in order with
+//!   a negative count while they wait, `B_RELEASE_ALL` and
+//!   `B_RELEASE_IF_WAITING_ONLY` work, and a relative timeout at or below
+//!   0 is `B_WOULD_BLOCK` (ARCHITECTURE.md, "C3: ports, semaphores and
+//!   waits as the system's kernel").
 
 use std::{
     collections::{BTreeSet, HashMap, hash_map::Entry},

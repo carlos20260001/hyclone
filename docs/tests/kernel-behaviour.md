@@ -170,6 +170,22 @@ podman run --rm --network=none --userns=keep-id -v $PWD:$PWD:z -v $D:$D:z \
 | Rust | 30 | 10 | 5 | 7 |
 | C++ | 29 | 11 | 5 | 7 |
 
+After C3 part A (branch `c3-ipc-waits`, the Rust server and libroot
+built from it into `hyclone-deps/install-c3a`, same prefix and image,
+2026-12-20): **Rust 35 PASS, 9 FAIL, 2 TIMEOUT, 6 MISSING** (was 30).
+Now PASS: `port_close_test_1`, `port_close_test_2`, `port_wakeup_test_6`,
+`port_wakeup_test_8` (closed ports, 9875ae3) and `select_check` (monika's
+`select`, 0bfe996). Changed but still not PASS: `sem_acquire_test1`
+(the count is -4 and the waiters queue in order, 0d88e11; MISSING only
+`_kern_kill_thread`); `user_block_thread_test` (`_kern_unblock_threads`
+works, b172d2e; a caught signal still does not interrupt
+`_kern_block_thread`, and `_kern_kill_thread` is missing);
+`signal_suspend_resume_test` and `syscall_restart_test` no longer miss
+`_kern_mutex_sem_acquire` (11a706b) but time out on signal restart, the
+first while monika logs `SigCodeLinuxToB: Unsupported sigcode detected.`
+for every `pthread_kill` (23 MB in 40 s); `wait_for_objects_test` still
+misses `_kern_wait_for_objects`. The rows below are the R2g run.
+
 PASS means the server behaves as the kernel does; FAIL and TIMEOUT that it
 does not (TIMEOUT: the test was killed while the kernel would have let it
 finish); MISSING names the calls the loader reported as unimplemented

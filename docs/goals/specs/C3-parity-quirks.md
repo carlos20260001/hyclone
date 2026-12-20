@@ -1,6 +1,6 @@
 # C3: the parity quirks
 
-- **Status:** not started.
+- **Status:** in progress: C3 part A (ports, semaphores, waits) done on branch `c3-ipc-waits`, except the items marked not fixed.
 - **Needs:** R2g (the Rust server is the default).
 
 ## Goal
@@ -21,11 +21,11 @@ function.
 
 | Quirk | Where | Proposed |
 |---|---|---|
-| A read on a closed, empty port waits for its timeout | `Port::read` | Fail at once with `B_BAD_PORT_ID`, as the system does |
-| A relative timeout at or below 0 fails with `B_TIMED_OUT`; the system's kernel answers `B_WOULD_BLOCK` (`port.cpp:1356-1357`, found in antipattern pass 17) | `Timeout::relative_micros` | `B_WOULD_BLOCK`, as the system does |
+| **Fixed (9875ae3, C3 part A):** A read on a closed, empty port waits for its timeout | `Port::read` | Fail at once with `B_BAD_PORT_ID`, as the system does |
+| **Fixed for ports and semaphores (9875ae3, 0d88e11, C3 part A; `Timeout::relative_micros` itself is unchanged for the other calls):** A relative timeout at or below 0 fails with `B_TIMED_OUT`; the system's kernel answers `B_WOULD_BLOCK` (`port.cpp:1356-1357`, found in antipattern pass 17) | `Timeout::relative_micros` | `B_WOULD_BLOCK`, as the system does |
 | Stack bounds in `get_thread_info` come from `/proc` fields that hold the main thread's stack and 0 (antipattern pass 17, O5) | `ThreadInfo::of`, C++ `server_fill_thread_info` | The loader reports each thread's stack to the server (it does, in `register_thread_info`); the Rust server reports that stack since R2c (ARCHITECTURE.md §20), the C++ server still reads `/proc` |
-| `get_sem_count` never negative | `Semaphore::count` | Report waiting threads as a negative count |
-| Releasing a semaphore wakes all waiters | `Semaphore::release` | FIFO hand-off; check `B_RELEASE_ALL` |
+| **Fixed (0d88e11, C3 part A):** `get_sem_count` never negative | `Semaphore::count` | Report waiting threads as a negative count |
+| **Fixed (0d88e11, C3 part A; `B_RELEASE_ALL` and `B_RELEASE_IF_WAITING_ONLY` work):** Releasing a semaphore wakes all waiters | `Semaphore::release` | FIFO hand-off; check `B_RELEASE_ALL` |
 | Guest bit `0x4000` maps to `O_DIRECT` and back | `hyclone-convert` | Drop the alias |
 | `O_DSYNC` alone sets guest `O_SYNC`/`O_RSYNC` | `hyclone-convert` | Map each flag exactly |
 | Thread priority from `rt_priority` (normal = 0) | `ThreadInfo::of` | Report the priority the thread set |
@@ -45,15 +45,15 @@ C++ column says whether the C++ server behaves the same (same) or not.
 | Difference | Test | Kernel | Where | C++ |
 |---|---|---|---|---|
 | A conflicting `F_SETLK` fails with `EWOULDBLOCK`, not `EACCES` | `advisory_locking_test` | `fs/vfs.cpp:common_fcntl` calls `acquire_advisory_lock` with no descriptor, which answers `B_PERMISSION_DENIED` when it must not wait | not traced | same |
-| `port_buffer_size` on a closed, empty port waits (extends the first row of the list above) | `port_close_test_1` | `port.cpp:_get_port_message_info_etc`: closed and empty is `B_BAD_PORT_ID` at once | server (`Port`) | same |
-| `close_port` does not wake a thread blocked in `read_port` or `port_buffer_size` (`delete_port` does, and `close_port` wakes a blocked writer) | `port_wakeup_test_6`, `_8` | `port.cpp:close_port` notifies `read_condition` and `write_condition` with `B_BAD_PORT_ID`; `read_port_etc` and `_get_port_message_info_etc` return it | server (`Port`) | same |
-| `select()` returns the number of ready descriptors but clears every set (terminal descriptors 0-2) | `select_check` | `events/wait_for_objects.cpp:common_select` sets each descriptor's bits for the events it counts | not traced | same |
-| `_kern_wait_for_objects` is not implemented | `wait_for_objects_test` | `events/wait_for_objects.cpp:_user_wait_for_objects` | missing (S3) | same |
-| Semaphore waiters are not served in order: with count 1, a waiter for 2 queued first does not stop a later waiter for 1, which gets it at once; `get_sem_count` then says 0, not -4 (the rows `get_sem_count` and FIFO hand-off above); `_kern_kill_thread` on the waiter is not implemented | `sem_acquire_test1` | `sem.cpp:switch_sem_etc` (the count goes negative, waiters queue), `remove_thread_from_sem` (a killed waiter's count goes to the next waiters in order), `get_sem_count`; `thread.cpp:kill_thread` | server (`Semaphore`); missing (`_kern_kill_thread`) | same |
+| **Fixed (9875ae3):** `port_buffer_size` on a closed, empty port waits (extends the first row of the list above) | `port_close_test_1` | `port.cpp:_get_port_message_info_etc`: closed and empty is `B_BAD_PORT_ID` at once | server (`Port`) | same |
+| **Fixed (9875ae3):** `close_port` does not wake a thread blocked in `read_port` or `port_buffer_size` (`delete_port` does, and `close_port` wakes a blocked writer) | `port_wakeup_test_6`, `_8` | `port.cpp:close_port` notifies `read_condition` and `write_condition` with `B_BAD_PORT_ID`; `read_port_etc` and `_get_port_message_info_etc` return it | server (`Port`) | same |
+| **Fixed (0bfe996):** `select()` returns the number of ready descriptors but clears every set (terminal descriptors 0-2) | `select_check` | `events/wait_for_objects.cpp:common_select` sets each descriptor's bits for the events it counts | guest syscall layer: monika's `_moni_select` copied the host's read set into the write and error sets | same |
+| **Not fixed (C3 part A):** `_kern_wait_for_objects` is not implemented; it needs a wait on several server objects and host descriptors at once, a new servercall (S3) | `wait_for_objects_test` | `events/wait_for_objects.cpp:_user_wait_for_objects` | missing (S3) | same |
+| **Fixed except `_kern_kill_thread` (0d88e11):** Semaphore waiters are not served in order: with count 1, a waiter for 2 queued first does not stop a later waiter for 1, which gets it at once; `get_sem_count` then says 0, not -4 (the rows `get_sem_count` and FIFO hand-off above); `_kern_kill_thread` on the waiter is not implemented | `sem_acquire_test1` | `sem.cpp:switch_sem_etc` (the count goes negative, waiters queue), `remove_thread_from_sem` (a killed waiter's count goes to the next waiters in order), `get_sem_count`; `thread.cpp:kill_thread` | server (`Semaphore`); missing (`_kern_kill_thread`) | same |
 | `_kern_lock_node` is not implemented | `lock_node_test` | `fs/vfs.cpp:common_lock_node` (`B_BUSY` for another descriptor) | missing | same |
 | `_kern_memory_advice` is not implemented | `madvise_dontneed_test` | `vm/vm.cpp:_user_memory_advice` | missing | same |
-| `_kern_mutex_sem_acquire` is not implemented (`sem_wait`, `sem_timedwait`) | `signal_suspend_resume_test`, `syscall_restart_test` | `locks/user_mutex.cpp:_user_mutex_sem_acquire` | missing | same |
-| `_kern_unblock_threads` and, for a thread blocked in `_kern_block_thread`, `_kern_kill_thread` are not implemented; a caught signal without `SA_RESTART` does not interrupt `_kern_block_thread` | `user_block_thread_test` | `thread.cpp:_user_block_thread` (`B_INTERRUPTED`, `wait_status` left armed), `_user_unblock_threads`, `kill_thread` | missing / not traced | same (C++ returns before the unblock) |
+| **Fixed (11a706b):** `_kern_mutex_sem_acquire` is not implemented (`sem_wait`, `sem_timedwait`); the tests still fail for other reasons (signal restart; `signal_suspend_resume_test` also floods the log with `SigCodeLinuxToB: Unsupported sigcode detected.` for `SI_TKILL`) | `signal_suspend_resume_test`, `syscall_restart_test` | `locks/user_mutex.cpp:_user_mutex_sem_acquire` | monika (host futex on the `sem_t` value) | same |
+| **`_kern_unblock_threads` fixed (b172d2e); the rest not fixed:** `_kern_unblock_threads` and, for a thread blocked in `_kern_block_thread`, `_kern_kill_thread` are not implemented (`kill_thread` needs a thread-kill signal handler in the loader and an end to the thread's servercall); a caught signal without `SA_RESTART` does not interrupt `_kern_block_thread` | `user_block_thread_test` | `thread.cpp:_user_block_thread` (`B_INTERRUPTED`, `wait_status` left armed), `_user_unblock_threads`, `kill_thread` | missing / not traced | same (C++ returns before the unblock) |
 | The debug nub's `B_DEBUG_MESSAGE_START_PROFILER` (2000) is not implemented | `profiler_detach_test` | `debug/user_debugger.cpp`, the nub thread's `B_DEBUG_MESSAGE_START_PROFILER` case | missing | same |
 | Signal restart: `snooze` with `SA_RESTART` returns `B_INTERRUPTED`; `read` on a pipe with a handler and no `SA_RESTART` is not interrupted (it returns the data written after the signal); a `write` blocked on a full pipe does not complete after the reader takes 256 bytes (the rest of the test does not run) | `syscall_restart_test` | `signal.cpp:handle_signals` (an interrupted syscall is restarted when `SA_RESTART` is set, else returns `B_INTERRUPTED`; ignored signals do not interrupt); `fs/fifo.cpp` (a writer waits for room for its bytes, not for a whole host pipe page) | not traced (host pipe semantics for the write?) | same |
 | `setpgid` does not wake a parent waiting in `waitpid(0)`: it keeps waiting for a child that left its group | `wait_test_2 group`, `wait_test_4 group` | `team.cpp:_user_setpgid` notifies `dead_children.condition_variable`; `wait_for_child` re-checks the group and answers `ECHILD` | server (wait) | same |

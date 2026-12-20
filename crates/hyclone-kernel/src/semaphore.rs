@@ -255,7 +255,8 @@ impl Semaphore {
         // the free ones would serve the next waiter: a release of 2 to a
         // waiter for 2 with 1 unit free leaves a waiter for 1 behind it
         // waiting for the next release. Here that waiter is served now.
-        // (A deliberate difference, ARCHITECTURE.md §24.7.)
+        // (A deliberate difference: ARCHITECTURE.md, "C3: ports,
+        // semaphores and waits as the system's kernel".)
         while let Some(&head) = state.queue.front() {
             if head.count > state.net_count {
                 break;

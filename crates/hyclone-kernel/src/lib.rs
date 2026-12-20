@@ -16,9 +16,10 @@
 //! - [`Ring`]: the messaging areas' command ring, and [`Deliveries`], the
 //!   bounded queue of notifications waiting for it (R2f).
 //!
-//! Behaviour follows the C++ server, including the quirks listed in
-//! ARCHITECTURE.md §15, so a Rust server can replace it without changing what
-//! guest programs see.
+//! Behaviour follows the system's kernel sources where they and the C++
+//! server differ (ARCHITECTURE.md §24.1a): ports and semaphores since C3
+//! (ARCHITECTURE.md, "C3: ports, semaphores and waits as the system's
+//! kernel"); elsewhere it follows the C++ server.
 
 #![forbid(unsafe_code)]
 

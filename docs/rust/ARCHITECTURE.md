@@ -777,7 +777,8 @@ blocked reader must hand its slot back for the writer it waits for to run.
 
 **C++ behaviour kept for parity**, so the Rust server is a drop-in
 replacement. Each is a candidate fix, to be made in both servers or after
-the switch:
+the switch (all three fixed by C3 in the Rust server; see "C3: ports,
+semaphores and waits as the system's kernel" at the end):
 
 - A read on a *closed*, empty port waits for its timeout instead of failing
   at once: the C++ reader only checks for deletion.
@@ -942,9 +943,10 @@ system the guests come from:
 
 **Kept for parity:** any team may delete any port or give it away
 (`set_port_owner` has no permission check); only the owner may delete a
-semaphore; message sender ids are 0; flags the C++ server refuses
-(`B_CAN_INTERRUPT` on `acquire_sem_etc`, `B_RELEASE_ALL` on
-`release_sem_etc`) are refused; ports ignore `B_ABSOLUTE_TIMEOUT`.
+semaphore; message sender ids are 0. (Until C3 also: the flags the C++
+server refuses, `B_CAN_INTERRUPT` on `acquire_sem_etc` and `B_RELEASE_ALL`
+on `release_sem_etc`, were refused, and ports ignored
+`B_ABSOLUTE_TIMEOUT`; C3 follows the system's kernel there.)
 
 **Differential harness** (`crates/hyclone-server/tests/differential.rs`):
 one request sequence of 79 steps, every call with its error cases plus
@@ -1929,3 +1931,46 @@ the Rust one before `Repeats`).
 - The R1 → R2 flip (HARDENING.md R2g, REMOVAL.md): see the spec.
 - The C++ server's own unbounded logging (it writes every debug output
   line and a line per connection), gone with it at R3.
+
+## C3: ports, semaphores and waits as the system's kernel
+
+C3 part A (2026-12-20) made the IPC waits behave as the system's kernel
+sources say (§24.1a), measured by the kernel-behaviour suite
+(docs/tests/kernel-behaviour.md). The deliberate differences from the C++
+server this removes or adds, each with its kernel citation:
+
+- **Ports** (`port.cpp`): a read, `port_buffer_size` or
+  `get_port_message_info` on a closed, empty port fails at once with
+  `B_BAD_PORT_ID`, and `close_port` wakes the readers waiting on it
+  (`read_port_etc`, `_get_port_message_info_etc`, `close_port`). Closing a
+  closed port succeeds, and a closed port reports capacity 0
+  (`close_port`, `fill_port_info`). A relative timeout at or below 0 does
+  not wait (`B_WOULD_BLOCK`), and `B_ABSOLUTE_TIMEOUT` is honoured.
+- **Semaphores** (`sem.cpp`): waiters queue in arrival order and are
+  served in order; a waiter that wants more than is free holds up the
+  ones behind it (`switch_sem_etc`, `release_sem_etc`); a wait that ends
+  without its units lets the next waiters through
+  (`remove_thread_from_sem`); `get_sem_count` reports minus what the
+  waiters ask for. `B_RELEASE_ALL` and `B_RELEASE_IF_WAITING_ONLY` work;
+  `B_CAN_INTERRUPT` and other acquire flags are accepted (the server
+  cannot see a guest's signals, so a blocked acquire is not interrupted);
+  a relative timeout at or below 0 is `B_WOULD_BLOCK`.
+- **One difference from the kernel, deliberate:** the kernel's
+  `release_sem_etc` stops when the released units are used up, even when
+  the free ones would serve the next waiter (one unit free, a waiter for
+  2 then a waiter for 1, a release of 2: the waiter for 1 keeps waiting
+  for the next release). The server serves that waiter at once.
+- **In the guest syscall layer** (monika, C++): `select()` returned the
+  ready count with the write and error sets copied from the read set;
+  `_kern_unblock_threads` loops over the `unblock_thread` servercall
+  (`thread.cpp:_user_unblock_threads`); `_kern_mutex_sem_acquire` and
+  `_kern_mutex_sem_release` (unnamed POSIX semaphores) wait on a host
+  futex on the `sem_t` value, with the value protocol of
+  `locks/user_mutex.cpp`.
+
+Not done: `_kern_wait_for_objects` (needs a wait on several server
+objects at once plus host descriptors; a new servercall, S3);
+`_kern_kill_thread` (needs a thread-kill signal handler in the loader and
+the end of the killed thread's servercall); a caught signal interrupting a
+call blocked in the server (`block_thread`, `acquire_sem` with
+`B_CAN_INTERRUPT`).
