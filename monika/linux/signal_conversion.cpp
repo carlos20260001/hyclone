@@ -246,6 +246,15 @@ int SigCodeLinuxToB(int signal, int siCode)
     switch (signal)
     {
         case SIGILL:
+#if defined(__x86_64__) || defined(__i386__)
+            // The host reports an invalid opcode (#UD, its only source of
+            // ILL_ILLOPN on x86) as ILL_ILLOPN; the system's kernel as
+            // ILL_ILLOPC (arch/x86/arch_int.cpp:x86_unexpected_exception).
+            if (siCode == ILL_ILLOPN)
+            {
+                return HAIKU_ILL_ILLOPC;
+            }
+#endif
             switch (siCode)
             {
 #define SUPPORTED_SIGCODE_ILL(code) case code: return HAIKU_##code;
