@@ -581,7 +581,18 @@ int _moni_reserve_address_range(void **address, uint32_t addressSpec, size_t siz
             hintAddr = NULL;
         break;
         case B_EXACT_ADDRESS:
-            mmap_flags |= MAP_FIXED;
+        {
+            // Never over memory that is in use: MAP_FIXED would replace an
+            // area or another reservation there. The system's kernel refuses
+            // an exact range that overlaps anything with B_BAD_VALUE
+            // (vm/VMUserAddressSpace.cpp:_InsertAreaSlot).
+            MmanLock mmanLock;
+            if (GET_HOSTCALLS()->collides_with_reserved_range(hintAddr, size))
+            {
+                return B_BAD_VALUE;
+            }
+            mmap_flags |= MAP_FIXED_NOREPLACE;
+        }
         break;
         case B_RANDOMIZED_BASE_ADDRESS:
         {
@@ -599,6 +610,10 @@ int _moni_reserve_address_range(void **address, uint32_t addressSpec, size_t siz
 
     // A mmap would do the job.
     result = LINUX_SYSCALL6(__NR_mmap, hintAddr, size, mmap_prot, mmap_flags, -1, 0);
+    if (result == -EEXIST && addressSpec == B_EXACT_ADDRESS)
+    {
+        return B_BAD_VALUE;
+    }
     if (result < 0)
     {
         return LinuxToB(-result);
