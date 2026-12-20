@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 
 #include "BeDefs.h"
@@ -735,6 +736,24 @@ int _moni_map_file(const char *name, void **address,
     if (result != B_OK)
     {
         return result;
+    }
+
+    // A mapping that is not private must lie within the file, as in the
+    // system's kernel (vm/vm.cpp:_vm_map_file: B_BAD_VALUE when the range
+    // ends past the page-aligned end of the file's cache). The host would
+    // map it and fault on access instead.
+    if (mapping != REGION_PRIVATE_MAP && fd >= 0)
+    {
+        struct stat fileStat;
+        long statStatus = LINUX_SYSCALL2(__NR_fstat, fd, &fileStat);
+        if (statStatus == 0 && S_ISREG(fileStat.st_mode))
+        {
+            off_t fileEnd = (fileStat.st_size + B_PAGE_SIZE - 1) & ~((off_t)B_PAGE_SIZE - 1);
+            if (offset < 0 || fileEnd < offset || (off_t)size > fileEnd - offset)
+            {
+                return B_BAD_VALUE;
+            }
+        }
     }
 
     if (addressSpec != B_EXACT_ADDRESS)
