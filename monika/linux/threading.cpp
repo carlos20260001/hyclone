@@ -47,6 +47,28 @@ status_t _moni_unblock_thread(thread_id thread, status_t status)
     return GET_SERVERCALLS()->unblock_thread(thread, status);
 }
 
+// As the system's _user_unblock_threads (kernel/thread.cpp): at most 128
+// threads, each unblocked as unblock_thread does; a thread that cannot be
+// unblocked does not stop the others, and the call itself succeeds.
+status_t _moni_unblock_threads(thread_id* threads, uint32 count, status_t status)
+{
+    if (threads == NULL)
+    {
+        return B_BAD_ADDRESS;
+    }
+    if (count > 128)
+    {
+        return B_BAD_VALUE;
+    }
+
+    for (uint32 i = 0; i < count; i++)
+    {
+        GET_SERVERCALLS()->unblock_thread(threads[i], status);
+    }
+
+    return B_OK;
+}
+
 status_t _moni_send_data(thread_id thread, int32 code, const void* buffer, size_t size)
 {
     return GET_SERVERCALLS()->send_data(thread, code, buffer, size);
