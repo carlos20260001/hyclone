@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 32.**
+Goal: at least 100 passes. **Passes done: 33.**
 
 ## Open findings
 
@@ -786,6 +786,56 @@ another process writes while the server reads it).
   keeps its server thread until the call's object wakes it (HARDENING.md
   R2f D item).
 
+### Pass 33 — 2026-12-19
+
+Scope: R2g (`users.rs`, `ids.rs`, the binary's start-up) and every log
+call of the server crates (`hyclone-server-core`, `hyclone-server`,
+`hyclone-vfs`, `hyclone-auth`, `hyclone-kernel`), read against the
+reference skill's `performance-traps` and `concurrency-porting` maps. New
+category: **unbounded logging** (a log line a guest, a loop or a
+persistent condition can repeat without bound; guest bytes printed
+without a bound; start-up replaying earlier state). Generated code tends
+to log every event and every failure; a guest calling in a loop then
+fills the disk.
+
+- **fixed** (new category, `debug.rs`): `debug_output` wrote up to 4096
+  bytes per call; monika's stubs write the same two lines at every
+  generic syscall, so every guest `bash` added lines (one G1 run: 1.7 MB
+  with the C++ server). Now `Repeats` (once per run, a summary a minute),
+  a `RateLimit`, and at most 1 KiB shown, escaped.
+- **fixed** (new category): refused claims, rejected peers, exec waits
+  and the 23 packagefs messages (a guest can mount a packagefs or change
+  activations in a loop) through limiters; package and entry names shown
+  at most 256 bytes, escaped (they were printed whole).
+- **fixed** (new category, persistent condition): a server out of places
+  or threads logged each rejected attempt; now a `Condition`, logged when
+  it appears and when it clears (unit test: 10 000 observations, one
+  line).
+- **fixed** (new category, replay): every start listed each installed
+  package again ("Preinstalled", "Keeping"); now a count.
+- **fine**: the reaper, delivery and inotify threads and the accept loop
+  log nothing per pass (the accept loop's one line ends it).
+- **fine** (same category, how logs and state reach the disk): no
+  `fsync`/`fdatasync`/`O_SYNC`/`sync_*` anywhere in the server crates;
+  logs go to the standard error stream (journald batches them), detached
+  or not; the server keeps no log file (`server.log` removed,
+  2026-12-20).
+- **fixed** (same category, rewriting identical state): every start
+  rewrote `passwd` and `group`, the network files and `libroot.so`
+  (about 2.5 MB), recreated the root links, and chmod'ed `boot/system`
+  and each packagefs root; each is now compared first or changed only if
+  needed (restart test: nothing's inode or times change). A first unit
+  test missed the chmod of a read-only `boot/system` (its prefix had a
+  writable one); `tests/guest/restart.sh` now compares every entry of a
+  real prefix across restarts.
+- **fixed while porting** (C++ parse exceptions): the user map's parsers
+  skip what they cannot parse; the C++ `std::stoi` threw and ended the
+  server.
+- **fixed while porting** (lossy integer conversions): guest ids are
+  compared as the C++ `int`s with `cast_signed`, never `as`.
+- **noted, not fixed**: the C++ server's logging (every debug output
+  line, a line per connection), gone with it at R3.
+
 ## Tools in use
 
 Added 2026-12-13, run in the checks image
@@ -927,6 +977,7 @@ Try at least one of these each pass; move it to the log when done.
   is done.
 - Blocking without a timeout (socket reads, condition variables).
 - Logging: `eprintln!` instead of a structured log (operability parity).
+  Its bounds are pass 33's; a structured log would keep them.
 - Panicking standard calls beyond `thread::spawn` and time arithmetic:
   `Vec` growth that can abort, `String::from_utf8` unwraps, integer
   division by a guest value.

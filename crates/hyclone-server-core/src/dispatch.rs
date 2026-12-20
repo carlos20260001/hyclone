@@ -3,12 +3,13 @@
 
 use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS};
 use hyclone_auth::{AttachResult, RemotePtr};
-use hyclone_kernel::{GuestIds, Status, TeamId, Teams, ThreadId, status_word};
+use hyclone_kernel::{GuestIds, RateLimit, Status, TeamId, Teams, ThreadId, status_word};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
     area, debug, fs_calls,
     guest::Peer,
+    ids,
     ipc::{self, Orphans, int, size, uint},
     messaging, node_monitor,
     notify::{self, Event, Notices, TeamEvent, ThreadEvent},
@@ -17,6 +18,11 @@ use crate::{
     team_calls,
     thread_info::ThreadInfo,
 };
+
+/// Refused `connect` and `request_ack` claims: any client can make them
+/// in a loop.
+static REFUSED_CLAIMS: RateLimit =
+    RateLimit::new("refused claims", 32, 10, std::time::Duration::from_secs(60));
 
 /// The context of a call on an established connection. (The calling
 /// thread joins it when a servercall first needs it.)
@@ -51,7 +57,9 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 return i64::from(B_NOT_ALLOWED);
             };
             if !claim_is_peers(peer, a1, a2) {
-                eprintln!("Connection {connection} claimed pid {pid} tid {tid}: refused");
+                REFUSED_CLAIMS.log(format_args!(
+                    "Connection {connection} claimed pid {pid} tid {tid}: refused"
+                ));
                 return i64::from(B_NOT_ALLOWED);
             }
             value(requests::acknowledge(server, connection, (pid, tid)))
@@ -66,6 +74,7 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     i64::from(B_OK)
                 }
                 ServercallId::GetServerPid => i64::from(std::process::id()),
+                ServercallId::Shutdown => reply(server.shutdown(a1 != 0)),
                 ServercallId::RequestRead => {
                     reply(requests::read(server, connection, context.pid, a1))
                 }
@@ -133,6 +142,7 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     (int(request.args[2]), int(request.args[3])),
                 )),
                 call => match ipc::dispatch(server, context.pid, call, request.args)
+                    .or_else(|| ids::dispatch(server, context.pid, call, request.args))
                     .or_else(|| area::dispatch(server, context.pid, call, request.args))
                     .or_else(|| team_calls::dispatch(server, connection, call, request.args))
                     .or_else(|| fs_calls::dispatch(server, context.pid, call, request.args))
@@ -162,17 +172,11 @@ fn context(server: &Server, connection: u64) -> Option<Context> {
     Some(Context { pid, tid })
 }
 
-/// The guest's view of a host id: the server's own user and group are the
-/// guest's 0 (`server_usermap.cpp` maps the owner to the system's single
-/// user); others pass through. The C++ server's full user map, built from
-/// /etc/passwd and /etc/group, is not ported yet.
-pub(crate) fn guest_id(host: u32, owner: u32) -> u32 {
-    if host == owner { 0 } else { host }
-}
-
 fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) -> CallResult {
     if !claim_is_peers(peer, pid, tid) {
-        eprintln!("Connection {connection} claimed pid {pid} tid {tid}: refused");
+        REFUSED_CLAIMS.log(format_args!(
+            "Connection {connection} claimed pid {pid} tid {tid}: refused"
+        ));
         return Err(Status::NOT_ALLOWED);
     }
     // The claim matched the peer's own thread, so it fits.
@@ -182,12 +186,12 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     // The ids the client sent are ignored: the kernel's are used. Read
     // before the teams lock is taken: /proc can be slow.
     let ids = peer.ids().map_err(|_| Status::NOT_ALLOWED)?;
-    let (owner_uid, owner_gid) = server.owner;
+    let users = &server.users;
     let ids = GuestIds {
-        uid: guest_id(ids.uid, owner_uid),
-        gid: guest_id(ids.gid, owner_gid),
-        euid: guest_id(ids.euid, owner_uid),
-        egid: guest_id(ids.egid, owner_gid),
+        uid: users.guest_uid(ids.uid),
+        gid: users.guest_gid(ids.gid),
+        euid: users.guest_uid(ids.euid),
+        egid: users.guest_gid(ids.egid),
     };
 
     // A team in `exec`: its old image ends first (no lock held here).

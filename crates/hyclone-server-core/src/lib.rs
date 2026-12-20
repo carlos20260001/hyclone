@@ -21,6 +21,7 @@ mod dispatch;
 mod driver;
 mod fs_calls;
 mod guest;
+mod ids;
 mod image;
 mod ipc;
 mod kmessage;

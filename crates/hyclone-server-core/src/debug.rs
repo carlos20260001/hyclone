@@ -52,10 +52,12 @@
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use hyclone_kernel::{Message, MessageInfo, Status, TeamId, ThreadId};
+use hyclone_kernel::{
+    Message, MessageInfo, RateLimit, Repeat, Repeats, Status, TeamId, ThreadId, shown,
+};
 
 use crate::{
     guest,
@@ -63,6 +65,18 @@ use crate::{
     notify::Event,
     server::Server,
 };
+
+/// Guests' debug output: every guest writes some at start-up (the burst),
+/// then at most 120 lines a minute; the rest is counted, not written.
+static DEBUG_OUTPUT: RateLimit = RateLimit::new("debug output", 2048, 120, Duration::from_secs(60));
+
+/// Debug output already written in this run: a guest repeating the same
+/// line (monika's stubs report the same missing call at every call) is
+/// shown once, then counted, with one summary line a minute.
+static DEBUG_REPEATS: Repeats = Repeats::new(4096, Duration::from_secs(60));
+
+/// The most bytes of one debug output line written (escaped).
+const MAX_SHOWN: usize = 1024;
 
 /// The most bytes of a `debug_output` string read.
 pub const MAX_OUTPUT: usize = 4096;
@@ -191,10 +205,18 @@ pub(crate) fn debug_output(
     caller(server, pid)?
         .read_bytes(size(address), &mut text)
         .map_err(|_| Status::BAD_ADDRESS)?;
-    eprintln!(
-        "[{pid}] [{tid}] _kern_debug_output: {}",
-        text.escape_ascii()
-    );
+    match DEBUG_REPEATS.check(&text, Instant::now()) {
+        Repeat::New => DEBUG_OUTPUT.log(format_args!(
+            "[{pid}] [{tid}] _kern_debug_output: {}",
+            shown(&text, MAX_SHOWN)
+        )),
+        Repeat::Again {
+            summary: Some(dropped),
+        } => DEBUG_OUTPUT.log(format_args!(
+            "(debug output: {dropped} repeated lines not shown)"
+        )),
+        Repeat::Again { summary: None } => {}
+    }
     Ok(())
 }
 

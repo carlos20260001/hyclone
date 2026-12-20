@@ -52,7 +52,7 @@ use std::{
 
 use std::os::unix::ffi::OsStrExt;
 
-use hyclone_kernel::Status;
+use hyclone_kernel::{RateLimit, Status, shown};
 
 use hpkg::{HeapCoordinates, Raw};
 use hpkgvfs::{Contents, Disk, FileType, NodeStatus, PackageInfo, Source, Time, Tree};
@@ -234,13 +234,19 @@ impl Disk for HostDisk<'_> {
 
     fn set_mode(&mut self, dir: &OwnedFd, name: &[u8], mode: u32) -> io::Result<()> {
         let fd = sys::open_child(dir.as_fd(), name, libc::O_PATH)?;
-        if sys::fstat(fd.as_fd())?.st_mode & libc::S_IFMT == libc::S_IFLNK {
+        let stat = sys::fstat(fd.as_fd())?;
+        // A symlink has no mode of its own; the same mode is not set again
+        // (a chmod writes the change time).
+        if stat.st_mode & libc::S_IFMT == libc::S_IFLNK || stat.st_mode & 0o7777 == mode {
             return Ok(());
         }
         sys::chmod_node(fd.as_fd(), mode)
     }
 
     fn set_directory_mode(&mut self, dir: &OwnedFd, mode: u32) -> io::Result<()> {
+        if sys::fstat(dir.as_fd())?.st_mode & 0o7777 == mode {
+            return Ok(());
+        }
         sys::chmod_node(dir.as_fd(), mode)
     }
 
@@ -383,8 +389,17 @@ fn package_names(dir: BorrowedFd<'_>) -> Vec<Vec<u8>> {
 }
 
 fn show(name: &[u8]) -> String {
-    String::from_utf8_lossy(name).into_owned()
+    shown(name, MAX_SHOWN_NAME)
 }
+
+/// The most bytes of a package or entry name a log line shows (escaped).
+const MAX_SHOWN_NAME: usize = 256;
+
+/// Package messages: one or a few per package at start-up (the burst
+/// covers large prefixes), and per package when a guest mounts a
+/// packagefs or changes activations, which it can do in a loop.
+static PACKAGE_LOG: RateLimit =
+    RateLimit::new("packagefs", 8192, 60, std::time::Duration::from_secs(60));
 
 /// A package to activate, found in `packages/`.
 struct Enabled {
@@ -449,12 +464,16 @@ impl<'a> Extraction<'a> {
                 Ok((node, modified))
             };
             match read() {
+                // Not logged per package: it is the state of an earlier
+                // run, and would be repeated at every start.
                 Ok((node, modified)) => {
-                    eprintln!("Preinstalled package: {}", show(&name));
                     tree.merge(node);
                     installed.insert(name, modified);
                 }
-                Err(e) => eprintln!("packagefs: skipping installed {}: {e}", show(&name)),
+                Err(e) => PACKAGE_LOG.log(format_args!(
+                    "packagefs: skipping installed {}: {e}",
+                    show(&name)
+                )),
             }
         }
         Ok(Self {
@@ -503,7 +522,10 @@ impl<'a> Extraction<'a> {
                 Ok(package) => {
                     enabled.insert(name, package);
                 }
-                Err(e) => eprintln!("packagefs: skipping package {}: {e}", show(&name)),
+                Err(e) => PACKAGE_LOG.log(format_args!(
+                    "packagefs: skipping package {}: {e}",
+                    show(&name)
+                )),
             }
         }
         enabled
@@ -517,14 +539,17 @@ impl<'a> Extraction<'a> {
         let root = match self.root.try_clone() {
             Ok(root) => root,
             Err(e) => {
-                eprintln!("packagefs: {e}");
+                PACKAGE_LOG.log(format_args!("packagefs: {e}"));
                 return;
             }
         };
         self.tree
             .write(&mut disk, &root, &mut self.source, &mut |path, e| {
-                let path: Vec<String> = path.iter().map(|c| show(c)).collect();
-                eprintln!("packagefs: cannot write {}: {e}", path.join("/"));
+                let path = path.join(&b'/');
+                PACKAGE_LOG.log(format_args!(
+                    "packagefs: cannot write {}: {e}",
+                    shown(&path, 4 * MAX_SHOWN_NAME)
+                ));
             });
     }
 
@@ -552,7 +577,10 @@ impl<'a> Extraction<'a> {
                 self.write();
                 self.installed.insert(name.to_vec(), package.modified);
             }
-            Err(e) => eprintln!("Failed to install package: {} ({e})", show(name)),
+            Err(e) => PACKAGE_LOG.log(format_args!(
+                "Failed to install package: {} ({e})",
+                show(name)
+            )),
         }
     }
 
@@ -583,11 +611,20 @@ fn replace_libroot(root: BorrowedFd<'_>, source: &PathBuf) {
     }
     let mut bytes = Vec::new();
     if let Err(e) = File::open(source).and_then(|f| f.take(MAX_LIBROOT).read_to_end(&mut bytes)) {
-        eprintln!(
+        PACKAGE_LOG.log(format_args!(
             "Could not find libroot.so at {} ({e}); HyClone may not work correctly without it",
             source.display()
-        );
+        ));
         return;
+    }
+    // The same bytes already there (every start after the first): nothing
+    // is written, so the file's data and times stay as they are.
+    if let Ok(current) = sys::open_file(lib.as_fd(), b"libroot.so", false) {
+        let limit = u64::try_from(bytes.len()).map_or(u64::MAX, |n| n.saturating_add(1));
+        let mut existing = Vec::new();
+        if current.take(limit).read_to_end(&mut existing).is_ok() && existing == bytes {
+            return;
+        }
     }
     let replace = || -> io::Result<()> {
         let lib_mode = sys::fstat(lib.as_fd())?.st_mode & 0o7777;
@@ -601,7 +638,7 @@ fn replace_libroot(root: BorrowedFd<'_>, source: &PathBuf) {
         result
     };
     if let Err(e) = replace() {
-        eprintln!("packagefs: cannot replace libroot.so: {e}");
+        PACKAGE_LOG.log(format_args!("packagefs: cannot replace libroot.so: {e}"));
     }
 }
 
@@ -676,12 +713,15 @@ fn clean_attribute_directory(
             }
             Some(_) => {}
             None => {
-                eprintln!(
+                PACKAGE_LOG.log(format_args!(
                     "Removing stale attribute directory: {} (the file is gone)",
                     show(&entry)
-                );
+                ));
                 if let Err(e) = remove_tree(dir, &entry, MAX_REMOVE_DEPTH) {
-                    eprintln!("packagefs: cannot remove {}: {e}", show(&entry));
+                    PACKAGE_LOG.log(format_args!(
+                        "packagefs: cannot remove {}: {e}",
+                        show(&entry)
+                    ));
                 }
             }
         }
@@ -714,32 +754,35 @@ impl Vfs {
             .iter()
             .map(|(name, time)| (name.clone(), *time))
             .collect();
+        // Only changes are logged per package; what an earlier run left
+        // as it is, is counted.
+        let mut kept = 0usize;
         for (name, installed_time) in installed {
             match enabled.remove(&name) {
                 None => {
-                    eprintln!("Uninstalling package: {}", show(&name));
+                    PACKAGE_LOG.log(format_args!("Uninstalling package: {}", show(&name)));
                     extraction.remove(&name);
                 }
                 Some(package) if package.modified > installed_time => {
-                    eprintln!(
+                    PACKAGE_LOG.log(format_args!(
                         "Updating package: {} (later timestamp detected)",
                         show(&name)
-                    );
+                    ));
                     extraction.tree.remove_package(&name);
                     extraction.install(&name, package);
                 }
-                Some(_) => eprintln!("Keeping installed package: {}", show(&name)),
+                Some(_) => kept += 1,
             }
         }
         for (name, package) in enabled {
-            eprintln!("Installing package: {}", show(&name));
+            PACKAGE_LOG.log(format_args!("Installing package: {}", show(&name)));
             extraction.install(&name, package);
         }
         extraction.finish();
-        eprintln!(
-            "Done extracting packagefs at {}",
+        PACKAGE_LOG.log(format_args!(
+            "Done extracting packagefs at {} ({kept} installed packages unchanged)",
             show(mount.point.as_bytes())
-        );
+        ));
         Ok(())
     }
 
@@ -769,22 +812,22 @@ impl Vfs {
             let enabled = || match extraction.enabled(name) {
                 Ok(package) => Some(package),
                 Err(_) => {
-                    eprintln!("Package not found: {}", show(name));
+                    PACKAGE_LOG.log(format_args!("Package not found: {}", show(name)));
                     None
                 }
             };
             match (change, installed) {
                 (Activation::Activate, false) => {
                     if let Some(package) = enabled() {
-                        eprintln!("Installing package: {}", show(name));
+                        PACKAGE_LOG.log(format_args!("Installing package: {}", show(name)));
                         extraction.install(name, package);
                     }
                 }
                 (Activation::Activate, true) => {
-                    eprintln!("Package already installed: {}", show(name));
+                    PACKAGE_LOG.log(format_args!("Package already installed: {}", show(name)));
                 }
                 (Activation::Deactivate, true) => {
-                    eprintln!("Uninstalling package: {}", show(name));
+                    PACKAGE_LOG.log(format_args!("Uninstalling package: {}", show(name)));
                     extraction.remove(name);
                 }
                 (Activation::Reactivate, true) => {
@@ -793,14 +836,14 @@ impl Vfs {
                         extraction.install(name, package);
                     }
                 }
-                (_, false) => eprintln!("Package not found: {}", show(name)),
+                (_, false) => PACKAGE_LOG.log(format_args!("Package not found: {}", show(name))),
             }
         }
         extraction.finish();
-        eprintln!(
+        PACKAGE_LOG.log(format_args!(
             "Done updating packagefs at {}",
             show(mount.point.as_bytes())
-        );
+        ));
         Ok(())
     }
 
@@ -822,14 +865,14 @@ impl Vfs {
         let mut extraction = Extraction::start(self, mount)?;
         let installed: Vec<Vec<u8>> = extraction.installed.keys().cloned().collect();
         for name in installed {
-            eprintln!("Cleaning up package: {}", show(&name));
+            PACKAGE_LOG.log(format_args!("Cleaning up package: {}", show(&name)));
             extraction.remove(&name);
         }
         let root = extraction.root.as_fd();
         let _ = sys::chmod_node(root, volume.root_mode | 0o700);
         for state in [ATTRIBUTES, INSTALLED_PACKAGES] {
             if let Err(e) = remove_tree(root, state, MAX_REMOVE_DEPTH) {
-                eprintln!("Failed to remove {}: {e}", show(state));
+                PACKAGE_LOG.log(format_args!("Failed to remove {}: {e}", show(state)));
             }
         }
         sys::chmod_node(root, volume.root_mode)
@@ -981,7 +1024,7 @@ impl Vfs {
             .filter(|(_, name)| {
                 let ok = sys::is_component(name);
                 if !ok {
-                    eprintln!("Package not found: {}", show(name));
+                    PACKAGE_LOG.log(format_args!("Package not found: {}", show(name)));
                 }
                 ok
             })
@@ -1051,7 +1094,10 @@ impl Vfs {
         if let Some(mount) = self.mount_by_id(id)
             && let Err(e) = self.extract_packages(&mount)
         {
-            eprintln!("packagefs: cannot extract {}: {e}", show(point.as_bytes()));
+            PACKAGE_LOG.log(format_args!(
+                "packagefs: cannot extract {}: {e}",
+                show(point.as_bytes())
+            ));
         }
         Ok(id)
     }

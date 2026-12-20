@@ -57,6 +57,12 @@ ninja -C build
 CMake checks every object against the export's `MANIFEST` and refuses a changed,
 missing or extra file, or an export built from another commit.
 
+To install the Rust server (`crates/hyclone-server`) as `hyclone_server`
+instead of the C++ one, add `-DHYCLONE_RUST_SERVER=ON` (off by default). It
+needs the Rust toolchain of `rust-toolchain.toml`; cargo builds it offline
+from `vendor/` inside the build directory. The C++ server is still built,
+and ctest tests both (`security`, `security_cxx`).
+
 To build only the host side (`hyclone_server`, `libhpkg` and the tests), which
 needs no guest objects, configure with `-DHYCLONE_BUILD_GUEST=OFF`, then run the
 tests with `TMPDIR=/tmp ctest --test-dir build`.
@@ -74,6 +80,12 @@ path to use another directory. The server refuses to start if the directory is
 a symlink, belongs to another user, or is not mode 0700, and it accepts
 connections only from processes of its own user, identified by the kernel
 (`SO_PEERCRED` and a pidfd) rather than by what clients claim.
+
+The server logs to its standard error stream only (under systemd, the
+journal), also when it detaches; it keeps no log file. Every line a guest can cause is rate-limited. When it runs
+in a container, give the container's log a size limit (for example
+`--log-opt max-size=10m` with Docker's `json-file` driver, which has none
+by default).
 
 ### Running HyClone
 

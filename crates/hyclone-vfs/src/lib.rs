@@ -49,11 +49,17 @@ mod refs;
 mod setup;
 mod stat;
 mod sys;
+mod users;
 mod vfs;
 
 pub use attrs::{AttrInfo, MAX_ATTR_SIZE, decode_attribute_file};
 pub use packages::{Activation, MountType, PACKAGES, PackageEntry, VolumeInfo};
 pub use path::{MAX_PATH, VfsPath};
 pub use refs::{MAX_REF_BYTES, RefKey, ref_key};
-pub use stat::{FsInfo, Stat, StatChange, UserMap, host_inode};
+pub use setup::write_user_files;
+pub use stat::{FsInfo, Stat, StatChange, host_inode};
+pub use users::{
+    GroupEntry, HostDb, HostGroup, HostUser, MAX_DB, MIN_HOST_GID, MIN_HOST_UID, PasswdEntry,
+    UserMap,
+};
 pub use vfs::{ATTRIBUTES, HostPath, INSTALLED_PACKAGES, MAX_LINK_HOPS, Mount, MountedOn, Vfs};

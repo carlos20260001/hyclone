@@ -42,10 +42,7 @@ impl Prefix {
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("secret"), b"host").unwrap();
         fs::set_permissions(outside.join("secret"), fs::Permissions::from_mode(0o600)).unwrap();
-        let users = UserMap {
-            uid: unsafe_free_uid(),
-            gid: 0,
-        };
+        let users = UserMap::owner(unsafe_free_uid(), 0);
         let vfs = Vfs::standard(&prefix, users).unwrap();
         Self {
             dir,

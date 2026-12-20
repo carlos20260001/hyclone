@@ -31,8 +31,9 @@ use haiku_abi::{B_FS_HAS_ATTR, B_FS_IS_PERSISTENT, B_FS_IS_SHARED};
 use crate::{
     packages::{MountType, PACKAGES, PackageVolume},
     path::VfsPath,
-    stat::{FsInfo, UserMap},
+    stat::FsInfo,
     sys::{self, Unlink},
+    users::{HostDb, MAX_DB, UserMap},
     vfs::{ATTRIBUTES, Hidden, INSTALLED_PACKAGES, Vfs},
 };
 
@@ -80,15 +81,58 @@ pub(crate) fn make_dirs(dir: BorrowedFd<'_>, components: &[&[u8]]) -> io::Result
     Ok(current)
 }
 
+/// Whether `name` in `dir` is a regular file (not through a symlink)
+/// holding exactly `bytes`.
+fn holds(dir: BorrowedFd<'_>, name: &[u8], bytes: &[u8]) -> bool {
+    let Ok(file) = sys::open_file(dir, name, false) else {
+        return false;
+    };
+    let limit = u64::try_from(bytes.len()).map_or(u64::MAX, |n| n.saturating_add(1));
+    let mut current = Vec::new();
+    file.take(limit).read_to_end(&mut current).is_ok() && current == bytes
+}
+
 /// Replaces the file `name` in `dir` with `bytes` (a symlink there is
-/// removed, not followed).
+/// removed, not followed). A file that already holds them is left alone:
+/// rewriting identical bytes still dirties the data and its times.
 fn replace_file(dir: BorrowedFd<'_>, name: &[u8], bytes: &[u8]) -> io::Result<()> {
+    if holds(dir, name, bytes) {
+        return Ok(());
+    }
     match sys::unlink_at(dir, name, Unlink::File) {
         Ok(()) => {}
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
         Err(e) => return Err(e),
     }
     sys::create_file(dir, name, 0o644)?.write_all(bytes)
+}
+
+/// Rewrites the prefix's `boot/system/etc/passwd` and `group` from the
+/// user map (the C++ `server_setup_usermap`; see `users`). Runs before the
+/// volumes are mounted, as in the C++ server, so the home directory comes
+/// from the new `passwd`. The files are read and replaced through
+/// descriptors: a symlink in their place is replaced, never followed, and
+/// a file that is not a regular one counts as empty.
+///
+/// # Errors
+///
+/// The `etc` directory cannot be made, or a file cannot be written.
+pub fn write_user_files(prefix: &Path, users: &UserMap, db: &HostDb) -> io::Result<()> {
+    std::fs::create_dir_all(prefix)?;
+    let prefix_fd = sys::open_root(prefix)?;
+    let etc = make_dirs(prefix_fd.as_fd(), &[b"boot", b"system", b"etc"])?;
+    let read = |name: &[u8]| -> Vec<u8> {
+        let mut text = Vec::new();
+        if let Ok(file) = sys::open_file(etc.as_fd(), name, false)
+            && file.take(MAX_DB).read_to_end(&mut text).is_err()
+        {
+            text.clear();
+        }
+        text
+    };
+    let (passwd, group) = users.prefix_files(db, &read(b"passwd"), &read(b"group"));
+    replace_file(etc.as_fd(), b"passwd", &passwd)?;
+    replace_file(etc.as_fd(), b"group", &group)
 }
 
 /// The home directory of user 0 in the prefix's `passwd`.
@@ -117,13 +161,17 @@ fn home_dir(prefix: BorrowedFd<'_>) -> Vec<u8> {
         .unwrap_or_else(|| DEFAULT_HOME.to_vec())
 }
 
-/// (Re)creates the root links in the prefix: a link there is replaced, a
-/// real file or directory kept.
+/// (Re)creates the root links in the prefix: a link there is replaced
+/// unless it already points where it should, a real file or directory
+/// kept.
 fn root_links(prefix: BorrowedFd<'_>) {
     for (name, target) in ROOT_LINKS {
         if let Ok(existing) = sys::open_child(prefix, name, libc::O_PATH) {
             let is_link = sys::fstat(existing.as_fd())
                 .is_ok_and(|st| st.st_mode & libc::S_IFMT == libc::S_IFLNK);
+            if is_link && sys::read_link(existing.as_fd()).is_ok_and(|t| t == target) {
+                continue;
+            }
             if !is_link {
                 eprintln!(
                     "rootfs: keeping {}, which is not a symlink",
@@ -146,11 +194,24 @@ fn root_links(prefix: BorrowedFd<'_>) {
 pub(crate) fn package_state(prefix: BorrowedFd<'_>, volume: &[&[u8]]) -> io::Result<u32> {
     let root = make_dirs(prefix, volume)?;
     let mode = sys::fstat(root.as_fd())?.st_mode & 0o7777;
-    let _ = sys::chmod_node(root.as_fd(), mode | 0o200);
+    // Changed only when a directory must be made: a chmod writes the
+    // directory's metadata (its change time) even with the same mode.
+    let missing = [ATTRIBUTES, INSTALLED_PACKAGES, PACKAGES]
+        .iter()
+        .any(|name| sys::open_child(root.as_fd(), name, libc::O_PATH | libc::O_DIRECTORY).is_err());
+    if !missing {
+        return Ok(mode);
+    }
+    let writable = mode & 0o200 != 0;
+    if !writable {
+        let _ = sys::chmod_node(root.as_fd(), mode | 0o200);
+    }
     let made = [ATTRIBUTES, INSTALLED_PACKAGES, PACKAGES]
         .iter()
         .try_for_each(|name| make_dirs(root.as_fd(), &[name]).map(drop));
-    let _ = sys::chmod_node(root.as_fd(), mode);
+    if !writable {
+        let _ = sys::chmod_node(root.as_fd(), mode);
+    }
     made.map(|()| mode)
 }
 
@@ -174,11 +235,17 @@ fn prepare_system(prefix: BorrowedFd<'_>) -> io::Result<()> {
     let system = make_dirs(prefix, &[b"boot", b"system"])?;
     // boot/system may be read-only (a packagefs root): writable while etc
     // is made.
-    let mode = sys::fstat(system.as_fd())?.st_mode & 0o7777;
-    let _ = sys::chmod_node(system.as_fd(), mode | 0o200);
-    let etc = make_dirs(system.as_fd(), &[b"etc"]);
-    let _ = sys::chmod_node(system.as_fd(), mode);
-    let etc = etc?;
+    // Only when needed: a chmod writes the directory's metadata.
+    let etc = match sys::open_child(system.as_fd(), b"etc", libc::O_PATH | libc::O_DIRECTORY) {
+        Ok(etc) => etc,
+        Err(_) => {
+            let mode = sys::fstat(system.as_fd())?.st_mode & 0o7777;
+            let _ = sys::chmod_node(system.as_fd(), mode | 0o200);
+            let etc = make_dirs(system.as_fd(), &[b"etc"]);
+            let _ = sys::chmod_node(system.as_fd(), mode);
+            etc?
+        }
+    };
     match sys::create_file(etc.as_fd(), b"shadow", 0o600) {
         Ok(_) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),

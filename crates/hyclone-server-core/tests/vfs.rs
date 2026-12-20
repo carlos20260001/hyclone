@@ -53,14 +53,7 @@ impl Harness {
         fs::write(outside.join("secret"), b"host").unwrap();
         fs::set_permissions(outside.join("secret"), fs::Permissions::from_mode(0o600)).unwrap();
         let me = fs::metadata("/proc/self").unwrap();
-        let vfs = Vfs::standard(
-            &prefix,
-            UserMap {
-                uid: me.uid(),
-                gid: me.gid(),
-            },
-        )
-        .unwrap();
+        let vfs = Vfs::standard(&prefix, UserMap::owner(me.uid(), me.gid())).unwrap();
         let runtime = RuntimeDir::open(&dir.join("run")).unwrap();
         let listener = runtime.listen().unwrap();
         let server = Arc::new(Server::new(4).with_vfs(vfs));

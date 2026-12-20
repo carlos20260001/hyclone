@@ -95,6 +95,34 @@ if(HYCLONE_RUST_HPKG)
     add_dependencies(hyclone_server_ffi hyclone_server_ffi_cargo)
 endif()
 
+# The Rust server (crates/hyclone-server, docs/rust/ARCHITECTURE.md §24)
+# installed as bin/hyclone_server in place of the C++ one. The C++ server is
+# still built either way (and tested as security_cxx); OFF installs it.
+option(HYCLONE_RUST_SERVER "Install the Rust server as hyclone_server" OFF)
+if(HYCLONE_RUST_SERVER)
+    find_program(HYCLONE_CARGO cargo REQUIRED)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(_server_profile dev)
+        set(_server_dir debug)
+    else()
+        set(_server_profile release)
+        set(_server_dir release)
+    endif()
+    set(_server_target "${CMAKE_CURRENT_BINARY_DIR}/cargo-server-target")
+    set(HYCLONE_RUST_SERVER_BINARY "${_server_target}/${_server_dir}/hyclone_server")
+    add_custom_target(hyclone_server_rust ALL
+        COMMAND ${CMAKE_COMMAND} -E env
+            "CARGO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cargo-home"
+            "CARGO_TARGET_DIR=${_server_target}"
+            ${HYCLONE_CARGO} build --locked --offline --profile ${_server_profile}
+                -p hyclone-server --bin hyclone_server
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        BYPRODUCTS "${HYCLONE_RUST_SERVER_BINARY}"
+        COMMENT "Building the Rust server (hyclone-server)"
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
 if(HYCLONE_BUILD_GUEST)
     add_subdirectory(monika)
     add_subdirectory(libroot)

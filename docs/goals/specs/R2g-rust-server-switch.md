@@ -1,6 +1,11 @@
 # R2g: guest `bash` on the Rust server
 
-- **Status:** not started.
+- **Status:** opt-in done (2026-12-19, ARCHITECTURE.md §24):
+  `HYCLONE_RUST_SERVER` builds and installs the Rust server; guest
+  `bash`, G1, the security suite, the prefix comparison and a soak pass
+  with it. The default is not flipped yet: REMOVAL.md's R1→R2 gate (CI
+  green on both settings for ten runs, the open HARDENING items of
+  R2a–R2f closed or accepted) is not met.
 - **Needs:** R2a–R2f.
 
 ## Goal

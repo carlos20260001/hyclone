@@ -69,4 +69,9 @@ endif()
 
 # hyclone_server runs unprivileged, as the user who owns the session. Do not
 # give it file capabilities: they apply to every user who runs the binary.
-install(TARGETS hyclone_server DESTINATION bin)
+# With HYCLONE_RUST_SERVER the Rust server is installed under the same name.
+if(HYCLONE_RUST_SERVER)
+    install(PROGRAMS ${HYCLONE_RUST_SERVER_BINARY} DESTINATION bin RENAME hyclone_server)
+else()
+    install(TARGETS hyclone_server DESTINATION bin)
+endif()

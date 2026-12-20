@@ -58,10 +58,7 @@ impl Harness {
         if vfs {
             use std::os::unix::fs::MetadataExt;
             let me = std::fs::metadata("/proc/self").unwrap();
-            let users = hyclone_vfs::UserMap {
-                uid: me.uid(),
-                gid: me.gid(),
-            };
+            let users = hyclone_vfs::UserMap::owner(me.uid(), me.gid());
             server = server.with_vfs(hyclone_vfs::Vfs::standard(&prefix, users).unwrap());
         }
         let server = Arc::new(server);

@@ -54,6 +54,9 @@ pub struct Team {
     id: TeamId,
     /// The guest's ids.
     pub ids: GuestIds,
+    /// The guest's supplementary groups (`setgroups`), empty at first as in
+    /// the C++ server; a forked child gets a copy.
+    pub groups: Vec<u32>,
     /// The team's registered threads.
     threads: BTreeSet<ThreadId>,
     /// Which lifetime of this id the team is: a number no other team has
@@ -180,6 +183,7 @@ impl Teams {
             Team {
                 id,
                 ids,
+                groups: Vec::new(),
                 threads: BTreeSet::new(),
                 incarnation: self.incarnations,
                 images: IdTable::new(),

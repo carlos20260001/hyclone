@@ -8,6 +8,15 @@
 Decide, and fix where wrong, the C++ behaviours the Rust port copied for
 parity (ARCHITECTURE.md §12, §15, §16).
 
+## The rule (2026-12-20)
+
+The system's own kernel sources (`hyclone-deps/airos/src/system/kernel/…`)
+and tests of what userland programs observe decide each quirk; the C++
+HyClone server is one more implementation to compare with, not the
+oracle (ARCHITECTURE.md §24.1a). A difference from the C++ server stands
+when the system's source agrees; each decision cites the file and
+function.
+
 ## The list
 
 | Quirk | Where | Proposed |

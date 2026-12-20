@@ -141,6 +141,28 @@ pub(crate) fn open_file_at(dir: BorrowedFd<'_>, name: &[u8], how: OpenAt) -> io:
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// `daemon(0, 1)`, then standard input and output on `/dev/null`: the
+/// process forks, the parent exits, and the child becomes a session leader
+/// with its working directory at `/`; its standard error stream is kept.
+///
+/// Must be called while the process has one thread: only the calling
+/// thread exists in the child.
+pub(crate) fn daemonize() -> io::Result<()> {
+    // SAFETY: daemon touches no memory of ours; the caller guarantees the
+    // process is single-threaded, so the child is a consistent copy.
+    check(unsafe { libc::daemon(0, 1) })?;
+    let null = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/null")?;
+    for target in [libc::STDIN_FILENO, libc::STDOUT_FILENO] {
+        // SAFETY: dup2 onto a standard stream number replaces that
+        // descriptor atomically; `null` stays open until the call returns.
+        check(unsafe { libc::dup2(null.as_raw_fd(), target) })?;
+    }
+    Ok(())
+}
+
 /// Whether this process may open the file behind `fd` for reading, and for
 /// writing too if `write`: `faccessat` on its `/proc/self/fd` link with the
 /// effective ids. It checks what an `open` through that link would, without

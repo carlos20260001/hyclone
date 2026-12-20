@@ -122,6 +122,32 @@ impl RuntimeDir {
         Ok((ramfs, path))
     }
 
+    /// Detaches the server from its terminal and parent (as the C++ server
+    /// without `--foreground`): it forks, the parent exits, the child is a
+    /// session leader at `/` with its standard input and output on
+    /// `/dev/null`. The standard error stream stays where it was: the
+    /// server keeps no log file (the C++ server wrote `server.log` in the
+    /// runtime directory). The process that returns is a new one, so call
+    /// this before the socket exists and before any thread is started:
+    /// clients name the serving process as their only allowed tracer
+    /// (`get_server_pid`). Paths given relative to the working directory
+    /// must be resolved first (it becomes `/`).
+    ///
+    /// # Errors
+    ///
+    /// `daemon` failed (the process did not detach).
+    pub fn detach(&self) -> Result<(), ServerError> {
+        sys::daemonize().map_err(ServerError::io("detach from", &self.path))
+    }
+
+    /// The socket systemd passed (socket activation), if any: take it
+    /// before [`RuntimeDir::detach`], which changes the process id the
+    /// activation variables name; [`RuntimeDir::listen`] then uses it.
+    #[must_use]
+    pub fn take_activation(&self) -> Option<UnixListener> {
+        sys::activation_socket()
+    }
+
     /// The listening socket: systemd's (socket activation) or a new one at
     /// `server.sock`, accessible to its owner only. A stale socket is
     /// replaced; anything else at that name is an error.

@@ -44,6 +44,17 @@ jobs:
           nm -C build-host-rust/hyclone_server/hyclone_server | grep -q hyclone_hpkg_open
           TMPDIR=/tmp ctest --test-dir build-host-rust --output-on-failure
 
+      - name: Tests with the Rust server installed as hyclone_server
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cmake -S . -B build-host-rust-server -G Ninja -DHYCLONE_BUILD_GUEST=OFF \
+            -DHYCLONE_RUST_SERVER=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_INSTALL_PREFIX=$PWD/install-host-rust-server
+          ninja -C build-host-rust-server install
+          # The installed hyclone_server is the Rust one.
+          grep -a -q "HyClone server (Rust)" install-host-rust-server/bin/hyclone_server
+          TMPDIR=/tmp ctest --test-dir build-host-rust-server --output-on-failure
+
   rust:
     # The Rust workspace (docs/rust/ARCHITECTURE.md §8): formatting, lints,
     # tests, offline from the vendored crates; then xtask checks that the
@@ -166,6 +177,30 @@ jobs:
           # comparison below.
           cp -a hprefix-rust hprefix-g1
           DURATION=60 sh tests/guest/system_servers.sh $PWD/install $PWD/hprefix-g1
+
+      - name: The Rust server (HYCLONE_RUST_SERVER) runs bash, G1 and the security suite
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          cmake -S . -B build-rust-server -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
+            -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DHYCLONE_RUST_SERVER=ON \
+            -DCMAKE_INSTALL_PREFIX=$PWD/install-rust-server
+          make -C build-rust-server -j$(nproc) install
+          grep -a -q "HyClone server (Rust)" install-rust-server/bin/hyclone_server
+          TMPDIR=/tmp ctest --test-dir build-rust-server --output-on-failure
+          cp -a hprefix-rust hprefix-rs
+          mkdir -m 700 /tmp/hcrun-rs
+          export HYCLONE_RUNTIME_DIR=/tmp/hcrun-rs/hyclone HPREFIX=$PWD/hprefix-rs HPATH=/boot/system/bin
+          install-rust-server/bin/hyclone_server --foreground > server-rs.log 2>&1 &
+          for i in $(seq 300); do [ -S /tmp/hcrun-rs/hyclone/server.sock ] && break; sleep 0.1; done
+          timeout 120 install-rust-server/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash; id -un' | tee out-rs.txt
+          grep -q "hello from bash" out-rs.txt
+          ! grep -q "fatal stub" server-rs.log
+          kill $! || true
+          cp -a hprefix-rust hprefix-rs-g1
+          DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-server $PWD/hprefix-rs-g1
+          # A restart with nothing changed writes nothing.
+          cp -a hprefix-rust hprefix-rs-restart
+          sh tests/guest/restart.sh $PWD/install-rust-server $PWD/hprefix-rs-restart
 
       - name: The server with the Rust package reader extracts the same tree
         run: |

@@ -33,8 +33,9 @@ use crate::{
     packages::PackageVolume,
     path::VfsPath,
     refs::{EntryRefs, RefKey, ref_key},
-    stat::{FsInfo, Stat, StatChange, UserMap},
+    stat::{FsInfo, Stat, StatChange},
     sys::{self, status_of},
+    users::UserMap,
 };
 
 /// The most symlinks and bind mounts one resolution crosses (Linux's
@@ -186,7 +187,7 @@ impl Resolution {
     }
 
     /// The node's information as guests see it.
-    fn stat(&self, users: UserMap) -> Result<Stat, Status> {
+    fn stat(&self, users: &UserMap) -> Result<Stat, Status> {
         let node = self.node.as_ref().ok_or(ENTRY_NOT_FOUND)?;
         let mut stat = Stat::from_host(&node.stat, self.mount.id, users);
         for bind in self.binds.iter().rev() {
@@ -274,8 +275,8 @@ impl Vfs {
 
     /// How host ids map to the guest's.
     #[must_use]
-    pub fn users(&self) -> UserMap {
-        self.users
+    pub fn users(&self) -> &UserMap {
+        &self.users
     }
 
     fn mounts(&self) -> RwLockReadGuard<'_, Mounts> {
@@ -557,7 +558,7 @@ impl Vfs {
     ///
     /// As resolution, and `B_ENTRY_NOT_FOUND` if nothing is there.
     pub fn read_stat(&self, root: &VfsPath, path: VfsPath, follow: bool) -> Result<Stat, Status> {
-        self.resolve(root, path, follow)?.stat(self.users)
+        self.resolve(root, path, follow)?.stat(&self.users)
     }
 
     /// Changes a node's information (`write_stat`), in the C++ order:
@@ -587,8 +588,16 @@ impl Vfs {
             sys::chmod_node(node.fd.as_fd(), mode).map_err(host_error)?;
         }
         if change.uid.is_some() || change.gid.is_some() {
-            let uid = change.uid.map_or(u32::MAX, |u| self.users.host_uid(u));
-            let gid = change.gid.map_or(u32::MAX, |g| self.users.host_gid(g));
+            // A guest id with no host id leaves the host's unchanged (-1),
+            // as the C++ `server_write_stat`.
+            let uid = change
+                .uid
+                .and_then(|u| self.users.host_uid(u))
+                .unwrap_or(u32::MAX);
+            let gid = change
+                .gid
+                .and_then(|g| self.users.host_gid(g))
+                .unwrap_or(u32::MAX);
             sys::chown_node(node.fd.as_fd(), uid, gid).map_err(host_error)?;
         }
         if let Some(size) = change.size {
