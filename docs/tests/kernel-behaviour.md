@@ -187,7 +187,7 @@ the kernel tests".
 | `fifo_poll_test` | reads 1, 2, 3; at end of file only POLLHUP, so the loop ends (test alone: no assert; the kernel decides that it ends) | fs/fifo.cpp:Inode::Select (read readiness needs data; B_SELECT_DISCONNECTED when no writer) | PASS | PASS |
 | `fp_excepts_test` | SIGFPE with FPE_FLTINV, then FPE_FLTOVF | arch/x86/arch_int.cpp:x86_unexpected_exception | PASS | PASS |
 | `illegal_instruction_test` | SIGILL with ILL_ILLOPC (10) | arch/x86/arch_int.cpp:x86_unexpected_exception | FAIL: `si_code` 11 (`ILL_ILLOPN`) | FAIL: `si_code` 11 (`ILL_ILLOPN`) |
-| `lock_node_test` | a second process's `BNode::Lock` fails with B_BUSY (test alone: a manual tool, scripted) | fs/vfs.cpp:common_lock_node | MISSING: `_kern_lock_node` | MISSING: `_kern_lock_node` |
+| `lock_node_test` | a second process's `BNode::SetTo` (open) fails with B_BUSY while the first holds the lock (test alone: a manual tool, scripted; corrected in C3: the test fails in `Lock` only if the open succeeds) | fs/vfs.cpp:get_new_fd, common_lock_node | MISSING: `_kern_lock_node` | MISSING: `_kern_lock_node` |
 | `null_poll_test` | POLLOUT at once on /dev/null | device_manager/devfs.cpp:devfs_select (no select hook: notify now); events/wait_for_objects.cpp:common_poll | PASS | PASS |
 | `pipe_fd_table_full_test` | EMFILE without a hang; failed pipes leak nothing; FIFO ENXIO leaves no writer (the test fills at most 4096 descriptors) | fs/vfs.cpp:_user_create_pipe; headers/private/kernel/vfs.h DEFAULT_FD_TABLE_SIZE (256, inherited) | FAIL: EMFILE cases pass; after 4096 `dup()`s `pipe()` still succeeds; FIFO case skipped (`mkfifo` ENOENT) | FAIL: `pipe()` with a full table hangs (cases 1 and 2); after 4096 `dup()`s `pipe()` succeeds; FIFO case skipped |
 | `port_close_test_1` | after close: write B_BAD_PORT_ID; queued messages read; then port_buffer_size B_BAD_PORT_ID at once | port.cpp:writev_port_etc, read_port_etc, _get_port_message_info_etc (closed and empty: B_BAD_PORT_ID) | TIMEOUT: queued messages as the kernel; the last `port_buffer_size` waits | TIMEOUT: queued messages as the kernel; the last `port_buffer_size` waits |
@@ -228,9 +228,26 @@ the kernel tests".
 | `mmap_read_self_test` | exit 0 | vm/vm.cpp:_user_map_file | PASS | PASS |
 | `mmap_resize_test` | SIGSEGV (not SIGBUS, as the comment says) unless a debugger takes the fault (test alone: says SIGBUS; the kernel sends SIGSEGV) | vm/vm.cpp:vm_page_fault | PASS (stops for the debugger) | PASS (stops for the debugger) |
 | `resize_area_tests` | exit 0 | vm/vm.cpp:vm_resize_area, _user_reserve_address_range | FAIL: loader assertion (`loader_reservedrange.cpp:54`) | FAIL: loader assertion (`loader_reservedrange.cpp:54`) |
-| `set_area_protection_test1` | same-team clone with write succeeds; the child sees CoW and clone values | vm/vm.cpp:vm_clone_area (no protection limit within one team), vm_set_area_protection | FAIL: `clone_area` fails with `B_BAD_VALUE` | FAIL: `clone_area` fails with `B_BAD_VALUE` |
+| `set_area_protection_test1` | same-team clone with write succeeds; the forked child's clone of its parent's area, which is not `B_CLONEABLE_AREA`, fails with `B_NOT_ALLOWED` and the child exits (corrected in C3: the test's own expected values assume an older kernel) | vm/vm.cpp:vm_clone_area (no limit within one team; another team's area must be cloneable), vm_set_area_protection | FAIL: `clone_area` fails with `B_BAD_VALUE` | FAIL: `clone_area` fails with `B_BAD_VALUE` |
 | `transfer_area_test` | the receiver reads the sender's text | vm/vm.cpp:transfer_area | PASS | PASS |
 | `unreserve_area_tests` | UNRESERVE_PASS | vm/vm.cpp:vm_unreserve_address_range | FAIL: crashes after 2 of 6 cases (stops for the debugger) | FAIL: crashes after 2 of 6 cases (stops for the debugger) |
+
+### The Rust server after C3 part B (2026-12-20)
+
+Branch `c3-vfs-teams-areas` (`0e7977d`..`5fef710`), built with
+`HYCLONE_RUST_SERVER=ON` into `hyclone-deps/install-c3b` and run as
+above on a copy of the same prefix: **38 of 52** as the kernel behaves
+(30 before). Now PASS: `advisory_locking_test`,
+`illegal_instruction_test`, `lock_node_test`, `madvise_dontneed_test`,
+`mmap_invalid_tests`, `set_area_protection_test1`, `wait_test_2_group`,
+`wait_test_4_group` (the last two and `lock_node_test`,
+`set_area_protection_test1` with the expectations corrected in the table
+above). Unchanged: `resize_area_tests` now fails on the reservation's size
+instead of aborting the loader; `unreserve_area_tests`,
+`profiler_detach_test`, `syscall_restart_test` and
+`pipe_fd_table_full_test` are recorded in R3/R4
+(docs/goals/specs/C3-parity-quirks.md); the port, semaphore, `select`,
+`wait_for_objects` and blocking-call rows belong to part A.
 
 Between the servers: the C++ server hangs in `pipe()` with a full
 descriptor table, crashes in `mmap_cut_tests`, and returns from
