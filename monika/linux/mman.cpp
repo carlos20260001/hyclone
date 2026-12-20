@@ -28,6 +28,14 @@ const addr_t kMaxRandomize = 0x800000ul;
 #define HAIKU_MS_SYNC       0x02
 #define HAIKU_MS_INVALIDATE 0x04
 
+// headers/posix/sys/mman.h
+#define HAIKU_MADV_NORMAL       1
+#define HAIKU_MADV_SEQUENTIAL   2
+#define HAIKU_MADV_RANDOM       3
+#define HAIKU_MADV_WILLNEED     4
+#define HAIKU_MADV_DONTNEED     5
+#define HAIKU_MADV_FREE         6
+
 static int ProcessMmapArgs(void* address, uint32 addressSpec, size_t& size,
     uint32& lock, uint32 protection, uint32 mapping,
     int fd, area_id sourceArea,
@@ -965,9 +973,47 @@ area_id _moni_area_for(void *address)
     return GET_SERVERCALLS()->area_for(address);
 }
 
+// The pages of [address, address + size) that are in memory, in bytes, as
+// the system's kernel reports an area's ram_size (vm/vm.cpp:fill_area_info:
+// the pages its cache holds). Only the caller's own memory can be asked.
+static uint32 ResidentSize(void* address, size_t size)
+{
+    unsigned char pages[256];
+    uint64 resident = 0;
+    for (size_t done = 0; done < size; )
+    {
+        size_t chunk = size - done;
+        if (chunk > sizeof(pages) * B_PAGE_SIZE)
+        {
+            chunk = sizeof(pages) * B_PAGE_SIZE;
+        }
+        if (LINUX_SYSCALL3(__NR_mincore, (char*)address + done, chunk, pages) < 0)
+        {
+            return 0;
+        }
+        size_t count = (chunk + B_PAGE_SIZE - 1) / B_PAGE_SIZE;
+        for (size_t i = 0; i < count; ++i)
+        {
+            resident += pages[i] & 1;
+        }
+        done += chunk;
+    }
+    resident *= B_PAGE_SIZE;
+    return resident > UINT32_MAX ? UINT32_MAX : (uint32)resident;
+}
+
 status_t _moni_get_area_info(area_id area, void* info)
 {
-    return GET_SERVERCALLS()->get_area_info(area, info);
+    status_t status = GET_SERVERCALLS()->get_area_info(area, info);
+    if (status == B_OK)
+    {
+        haiku_area_info* areaInfo = (haiku_area_info*)info;
+        if (areaInfo->team == LINUX_SYSCALL0(__NR_getpid))
+        {
+            areaInfo->ram_size = ResidentSize(areaInfo->address, areaInfo->size);
+        }
+    }
+    return status;
 }
 
 status_t _moni_get_next_area_info(team_id team, ssize_t *cookie, void* info)
@@ -1013,6 +1059,55 @@ status_t _moni_sync_memory(void* address, size_t size, int flags)
     }
 
     long status = LINUX_SYSCALL3(__NR_msync, address, size, linuxFlags);
+
+    if (status < 0)
+    {
+        return LinuxToB(-status);
+    }
+
+    return B_OK;
+}
+
+// As the system's kernel (vm/vm.cpp:_user_memory_advice): the address must be
+// page aligned; MADV_NORMAL, MADV_SEQUENTIAL, MADV_RANDOM and MADV_WILLNEED
+// are accepted and do nothing; MADV_DONTNEED drops the range's private pages
+// (anonymous memory then reads as zeros, a private file mapping as the file;
+// shared memory keeps its data), as the host's MADV_DONTNEED does;
+// MADV_FREE discards anonymous pages; anything else is B_BAD_VALUE.
+status_t _moni_memory_advice(void* address, size_t size, uint32 advice)
+{
+    if (((uintptr_t)address % B_PAGE_SIZE) != 0)
+    {
+        return B_BAD_VALUE;
+    }
+
+    int linuxAdvice;
+    switch (advice)
+    {
+        case HAIKU_MADV_NORMAL:
+        case HAIKU_MADV_SEQUENTIAL:
+        case HAIKU_MADV_RANDOM:
+        case HAIKU_MADV_WILLNEED:
+            return B_OK;
+        case HAIKU_MADV_DONTNEED:
+            linuxAdvice = MADV_DONTNEED;
+            break;
+        case HAIKU_MADV_FREE:
+            linuxAdvice = MADV_FREE;
+            break;
+        default:
+            return B_BAD_VALUE;
+    }
+
+    size = (size + B_PAGE_SIZE - 1) & ~((size_t)B_PAGE_SIZE - 1);
+    long status = LINUX_SYSCALL3(__NR_madvise, address, size, linuxAdvice);
+
+    // The kernel's MADV_FREE leaves memory that is not anonymous alone
+    // (discard_area_range); the host refuses it with EINVAL.
+    if (status == -EINVAL && advice == HAIKU_MADV_FREE)
+    {
+        return B_OK;
+    }
 
     if (status < 0)
     {
