@@ -181,9 +181,9 @@ Now PASS: `port_close_test_1`, `port_close_test_2`, `port_wakeup_test_6`,
 works, b172d2e; a caught signal still does not interrupt
 `_kern_block_thread`, and `_kern_kill_thread` is missing);
 `signal_suspend_resume_test` and `syscall_restart_test` no longer miss
-`_kern_mutex_sem_acquire` (11a706b) but time out on signal restart, the
-first while monika logs `SigCodeLinuxToB: Unsupported sigcode detected.`
-for every `pthread_kill` (23 MB in 40 s); `wait_for_objects_test` still
+`_kern_mutex_sem_acquire` (11a706b) but time out on signal restart (the
+log flood of `SigCodeLinuxToB` during the first is gone since 9f2d980;
+the count is the same with 9f2d980 and 09ff28d); `wait_for_objects_test` still
 misses `_kern_wait_for_objects`. The rows below are the R2g run.
 
 PASS means the server behaves as the kernel does; FAIL and TIMEOUT that it
