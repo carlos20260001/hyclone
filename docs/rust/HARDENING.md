@@ -78,15 +78,18 @@ Threats from other users are the phase 1 security suite's
       reports the log's growth in bytes a minute.
       **Where and how it writes:** the server logs to its standard error
       stream only (under systemd, journald stores, rate-limits, caps and
-      batches it); the one file it logs to is `server.log` in the runtime
-      directory when it detaches (as the C++ server; `/run/user/<uid>`, a
-      tmpfs, truncated at each start). In a container, set a log size
+      batches it), detached or not; it keeps no log file (the C++ server
+      wrote `server.log` when detached). In a container, set a log size
       limit (Docker's default `json-file` driver has none). No `fsync`,
       `fdatasync`, `O_SYNC` or `sync_*` per message or small write: sync
       only data that must survive power loss, in batches (the server has
       none: grep finds no sync call in its crates). State files are
       written only when their content changes (compare first: identical
-      bytes still dirty the data and times), with a restart test. Scratch
+      bytes still dirty the data and times, and a chmod to the same mode
+      the change time), with an end-to-end restart test
+      (`tests/guest/restart.sh`: inode, mtime and ctime of every entry of
+      the prefix unchanged by a restart, outside the system's own writes,
+      each cited from its source) and a unit test. Scratch
       data goes on tmpfs (`shm/`, `ramfs/` in the runtime directory). The
       server has no debug or trace output of its own; guests' debug output
       is rate-limited and deduplicated.
@@ -759,7 +762,6 @@ hours) under the call watchdog, with thread dumps on any stall (tooling
 | `fs_calls.rs` unknown activation type | per ioctl item | removed |
 | `packages.rs` (23) package messages | start-up, and a guest's packagefs `mount` and activation `ioctl` | `RateLimit` 8192 + 60/min; names 256 bytes shown, escaped; packages left unchanged by an earlier run counted, not listed (no replay) |
 | `setup.rs` (6) prefix set-up | start-up | once per start; fixed names |
-| `runtime.rs` log cannot be opened | detaching | once |
 | `sys.rs` activation socket not usable | start-up | once |
 | `main.rs` (16) | start-up, launch_daemon start and end | once per start |
 | `log.rs` | the limiters' own lines | as above |
@@ -783,7 +785,9 @@ inode, modification and change times of each of them as they were):
 | packagefs state directories | made if missing; the volume root chmod'ed only if not writable (was at every start) |
 | `boot/system/lib/libroot.so` | on change (compared first; was rewritten, about 2.5 MB, at every start and packagefs mount) |
 | extracted packages | only what changed (§22b, `hpkgvfs/tests/tree.rs`: a restart rewrites nothing) |
-| `server.log` (runtime directory, detached only) | truncated at each start; on tmpfs |
+| `boot/system` and the packagefs roots | chmod'ed only when a state directory must be made (were at every start: the change time moved) |
+| modes set by extraction | only when different |
+| (no log file) | the server logs to its standard error stream only |
 
 Files the server writes into the prefix are replaced, never appended to,
 so nothing grows across runs. The guests'

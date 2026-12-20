@@ -81,9 +81,8 @@ a symlink, belongs to another user, or is not mode 0700, and it accepts
 connections only from processes of its own user, identified by the kernel
 (`SO_PEERCRED` and a pidfd) rather than by what clients claim.
 
-The server logs to its standard error stream (under systemd, the journal),
-or, when it detaches, to `server.log` in the runtime directory, truncated
-at each start. Every line a guest can cause is rate-limited. When it runs
+The server logs to its standard error stream only (under systemd, the
+journal), also when it detaches; it keeps no log file. Every line a guest can cause is rate-limited. When it runs
 in a container, give the container's log a size limit (for example
 `--log-opt max-size=10m` with Docker's `json-file` driver, which has none
 by default).

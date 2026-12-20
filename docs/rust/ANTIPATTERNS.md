@@ -817,14 +817,17 @@ fills the disk.
   log nothing per pass (the accept loop's one line ends it).
 - **fine** (same category, how logs and state reach the disk): no
   `fsync`/`fdatasync`/`O_SYNC`/`sync_*` anywhere in the server crates;
-  logs go to the standard error stream (journald batches them), the only
-  log file being the detached server's `server.log` on the runtime
-  directory's tmpfs.
+  logs go to the standard error stream (journald batches them), detached
+  or not; the server keeps no log file (`server.log` removed,
+  2026-12-20).
 - **fixed** (same category, rewriting identical state): every start
   rewrote `passwd` and `group`, the network files and `libroot.so`
   (about 2.5 MB), recreated the root links, and chmod'ed `boot/system`
   and each packagefs root; each is now compared first or changed only if
-  needed (restart test: nothing's inode or times change).
+  needed (restart test: nothing's inode or times change). A first unit
+  test missed the chmod of a read-only `boot/system` (its prefix had a
+  writable one); `tests/guest/restart.sh` now compares every entry of a
+  real prefix across restarts.
 - **fixed while porting** (C++ parse exceptions): the user map's parsers
   skip what they cannot parse; the C++ `std::stoi` threw and ended the
   server.

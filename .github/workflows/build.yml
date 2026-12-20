@@ -198,6 +198,9 @@ jobs:
           kill $! || true
           cp -a hprefix-rust hprefix-rs-g1
           DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-server $PWD/hprefix-rs-g1
+          # A restart with nothing changed writes nothing.
+          cp -a hprefix-rust hprefix-rs-restart
+          sh tests/guest/restart.sh $PWD/install-rust-server $PWD/hprefix-rs-restart
 
       - name: The server with the Rust package reader extracts the same tree
         run: |

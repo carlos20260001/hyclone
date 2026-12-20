@@ -1767,10 +1767,13 @@ the guest end-to-end tests on it.
   allowed it with `with_shutdown`; a test server refuses it). Before this
   a guest's `id` printed `uid=2147512329` (the `ENOSYS` status). A team
   now has its supplementary groups (`Team::groups`, copied on `fork`).
-- **Detaching**: without `--foreground` the binary calls `daemon(0, 0)`
+- **Detaching**: without `--foreground` the binary calls `daemon(0, 1)`
   before its socket exists and before any thread starts (clients name
-  the serving pid as their tracer), then sends its standard error to
-  `server.log` in the runtime directory (`O_NOFOLLOW`, truncated, 0600).
+  the serving pid as their tracer), with standard input and output on
+  `/dev/null`. Its standard error stream is kept: the server logs there
+  only (the journal under systemd) and keeps no log file (owner's
+  decision, 2026-12-20; the C++ server wrote `server.log` in the runtime
+  directory).
   A socket passed by systemd is taken before detaching, so socket
   activation works with and without `--foreground`; the C++ server
   compared `LISTEN_PID` after its `daemon` and so ignored the socket.
@@ -1793,6 +1796,19 @@ size from its size pointer (C++: from the buffer), and option names are
 at most 256 bytes and values 4096; `setgroups` takes at most 65 536
 groups (C++: any count); the host files unreadable means the minimal map
 and a log line (C++: no start).
+
+### 24.1a The source of truth (project rule, 2026-12-20)
+
+From now on, what the Rust server should do is decided by the system's
+own kernel sources (`hyclone-deps/airos/src/system/kernel/…`, and the
+userland sources where a server's behaviour is concerned), plus tests of
+what userland programs observe. The C++ HyClone server is one more
+implementation to compare with, no longer the oracle. Where the Rust
+server differs from the C++ one, the difference stands if the system's
+source agrees; cite the file and function. The differential harnesses
+stay as comparisons, and a difference they show is decided against the
+system's source. C3 (docs/goals/specs/C3-parity-quirks.md) applies the
+rule to the quirks copied for parity.
 
 ### 24.2 Bounded logging
 
@@ -1856,6 +1872,46 @@ settings built and installed:
   in threads, descriptors or memory; the log grew 46 bytes a minute.
 - **Differential harnesses** (`HYCLONE_CXX_SERVER` set to the C++
   server): all pass.
+
+### 24.4a Restarts write nothing (2026-12-20)
+
+A review found that a restart with nothing changed rewrote 10 entries
+under `boot/system`: `lib/libroot.so`, `etc/passwd`, `etc/group`, the
+three network files, the directories holding them, and `cache/tmp`. All
+but `cache/tmp` were the server's own writes, and that run's binary was
+built before 6462506 (which compares before writing): its `replace_file`
+unlinked and recreated each file, and the new file often got the freed
+inode number, so it looked rewritten in place. With 6462506, two entries
+still changed: the change time of `boot/system`, which the set-up
+chmod'ed to make the packagefs state directories even when they existed
+(the system package makes it 0551), and that of mcp_server's settings
+directory. The first is fixed (7725f9d); the second is the system's
+own behaviour (`src/servers/mcp/MCPServer.cpp`, `SettingsPath`, chmods it
+at every start).
+
+The unit test of 6462506 did not catch it because its `boot/system` was
+writable (no system package in its prefix), so no chmod ran; it now
+makes it read-only first and fails without the fix. It also never set
+a `libroot.so` (no `with_libroot`).
+
+First boot processing (package_daemon) runs once, as on the system: it
+runs when `packages/administrative` is missing or the flag file left by
+the installer exists (`src/servers/package/Volume.cpp`,
+`Volume::InitPackages`), and the prefix keeps the directory it creates,
+so the second start logs no first-boot line. Its writes to
+`etc/passwd`, `etc/group` and the settings happen on the first start only.
+
+`tests/guest/restart.sh` (CI's guest job runs it with the Rust server):
+a first start, then two more on the same prefix; every entry's inode,
+modification and change time in nanoseconds, size and type after the
+second start must equal those after the third, except where the system
+itself writes at every start: `cache/tmp` (launch_daemon empties it,
+`src/servers/launch/InitTemporaryDirectoryJob.cpp`), `var/log`
+(syslog_daemon appends and rotates at 1 MB,
+`src/servers/syslog_daemon/syslog_output.cpp`), and the change time of
+mcp_server's settings directory. Before 7725f9d it printed
+`FAIL: 2 of 83707 entries changed on a restart with nothing changed`;
+now `restart: 83707 entries, none changed`.
 
 ### 24.5 Bugs found end to end
 
