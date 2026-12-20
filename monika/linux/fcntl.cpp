@@ -67,6 +67,15 @@ int _moni_fcntl(int fd, int op, size_t argument)
             struct flock linux_flock;
             FlockBToLinux(*(struct haiku_flock*)argument, linux_flock);
             status = LINUX_SYSCALL3(__NR_fcntl, fd, F_SETLK, &linux_flock);
+            // The host answers a conflicting lock with EAGAIN or EACCES; the
+            // system's kernel always with B_PERMISSION_DENIED (EACCES):
+            // fs/vfs.cpp:common_fcntl passes no descriptor to
+            // acquire_advisory_lock, which then returns B_PERMISSION_DENIED
+            // instead of waiting.
+            if (status == -EAGAIN || status == -EACCES)
+            {
+                return B_PERMISSION_DENIED;
+            }
             break;
         }
         case HAIKU_F_SETLKW:
