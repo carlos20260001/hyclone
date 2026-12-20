@@ -234,13 +234,19 @@ impl Disk for HostDisk<'_> {
 
     fn set_mode(&mut self, dir: &OwnedFd, name: &[u8], mode: u32) -> io::Result<()> {
         let fd = sys::open_child(dir.as_fd(), name, libc::O_PATH)?;
-        if sys::fstat(fd.as_fd())?.st_mode & libc::S_IFMT == libc::S_IFLNK {
+        let stat = sys::fstat(fd.as_fd())?;
+        // A symlink has no mode of its own; the same mode is not set again
+        // (a chmod writes the change time).
+        if stat.st_mode & libc::S_IFMT == libc::S_IFLNK || stat.st_mode & 0o7777 == mode {
             return Ok(());
         }
         sys::chmod_node(fd.as_fd(), mode)
     }
 
     fn set_directory_mode(&mut self, dir: &OwnedFd, mode: u32) -> io::Result<()> {
+        if sys::fstat(dir.as_fd())?.st_mode & 0o7777 == mode {
+            return Ok(());
+        }
         sys::chmod_node(dir.as_fd(), mode)
     }
 

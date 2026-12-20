@@ -125,6 +125,10 @@ fn a_restart_with_unchanged_users_rewrites_nothing() {
         drop(Vfs::standard(&prefix, UserMap::of_host(&db)).unwrap());
     };
     start();
+    // As in a real prefix, where the system package makes boot/system
+    // read-only (0551): the set-up must not chmod it to make what exists.
+    let system = prefix.join("boot/system");
+    fs::set_permissions(&system, fs::Permissions::from_mode(0o555)).unwrap();
     let watched: Vec<PathBuf> = [
         "boot/system/etc/passwd",
         "boot/system/etc/group",
@@ -151,6 +155,7 @@ fn a_restart_with_unchanged_users_rewrites_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     start();
     let after: Vec<_> = all.iter().map(|path| footprint(path)).collect();
+    fs::set_permissions(&system, fs::Permissions::from_mode(0o755)).unwrap();
     for ((path, before), after) in all.iter().zip(&before).zip(&after) {
         assert_eq!(before, after, "{} was written again", path.display());
     }

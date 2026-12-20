@@ -194,7 +194,14 @@ fn root_links(prefix: BorrowedFd<'_>) {
 pub(crate) fn package_state(prefix: BorrowedFd<'_>, volume: &[&[u8]]) -> io::Result<u32> {
     let root = make_dirs(prefix, volume)?;
     let mode = sys::fstat(root.as_fd())?.st_mode & 0o7777;
-    // Changed only when needed: a chmod writes the directory's metadata.
+    // Changed only when a directory must be made: a chmod writes the
+    // directory's metadata (its change time) even with the same mode.
+    let missing = [ATTRIBUTES, INSTALLED_PACKAGES, PACKAGES]
+        .iter()
+        .any(|name| sys::open_child(root.as_fd(), name, libc::O_PATH | libc::O_DIRECTORY).is_err());
+    if !missing {
+        return Ok(mode);
+    }
     let writable = mode & 0o200 != 0;
     if !writable {
         let _ = sys::chmod_node(root.as_fd(), mode | 0o200);
