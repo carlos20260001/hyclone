@@ -123,6 +123,47 @@ thread_id _moni_load_image(const char* const* flatArgs,
     return pid;
 }
 
+// Waits for a child in process group `group`. The system's kernel checks
+// the group again whenever a child leaves it (team.cpp:_user_setpgid
+// notifies a waiting parent, wait_for_child then answers ECHILD once no
+// child of the group is left). The host checks the group only for the child
+// whose state changes, and never wakes the parent for a child outside the
+// group, so a blocking waitid(P_PGID) waits forever for a child that left.
+// Instead: ask without waiting; while a child of the group is left, wait
+// without reaping for any child's change, then ask again. A change of a
+// child outside the group (one that may stay a zombie) is waited out with a
+// short sleep, so it is not reported again at once.
+static long WaitForGroupChild(id_t group, int linuxFlags, siginfo_t& linuxInfo,
+    struct rusage* linuxUsageInfo)
+{
+    while (true)
+    {
+        memset(&linuxInfo, 0, sizeof(linuxInfo));
+        long status = LINUX_SYSCALL5(__NR_waitid, P_PGID, group,
+            &linuxInfo, linuxFlags | WNOHANG, linuxUsageInfo);
+        if (status < 0 || linuxInfo.si_pid != 0)
+        {
+            return status;
+        }
+
+        siginfo_t changed;
+        memset(&changed, 0, sizeof(changed));
+        status = LINUX_SYSCALL5(__NR_waitid, P_ALL, 0, &changed,
+            linuxFlags | WNOWAIT, NULL);
+        if (status < 0)
+        {
+            return status;
+        }
+
+        if (changed.si_pid != 0
+            && LINUX_SYSCALL1(__NR_getpgid, changed.si_pid) != (long)group)
+        {
+            struct timespec pause = { 0, 20 * 1000 * 1000 };
+            LINUX_SYSCALL2(__NR_nanosleep, &pause, NULL);
+        }
+    }
+}
+
 haiku_pid_t _moni_wait_for_child(thread_id child, uint32 flags,
     haiku_siginfo_t* info, team_usage_info* usageInfo)
 {
@@ -158,9 +199,44 @@ haiku_pid_t _moni_wait_for_child(thread_id child, uint32 flags,
     // Initialize this structure else it'll return crap.
     memset(&linuxInfo, 0, sizeof(linuxInfo));
 
-    // Always pass in linuxInfo for the pid information.
-    long status = LINUX_SYSCALL5(__NR_waitid, child > 0 ? P_PID : P_ALL, child,
-        &linuxInfo, linuxFlags, (usageInfo == NULL) ? NULL : &linuxUsageInfo);
+    // Which children, as the system's kernel reads `child`
+    // (team.cpp:wait_for_child): > 0 that child, -1 any child, 0 those in
+    // the caller's process group, < -1 those in group -child.
+    idtype_t idType = P_ALL;
+    id_t id = 0;
+    if (child > 0)
+    {
+        idType = P_PID;
+        id = child;
+    }
+    else if (child == 0)
+    {
+        long group = LINUX_SYSCALL1(__NR_getpgid, 0);
+        if (group < 0)
+        {
+            return LinuxToB(-group);
+        }
+        idType = P_PGID;
+        id = group;
+    }
+    else if (child < -1)
+    {
+        idType = P_PGID;
+        id = -child;
+    }
+
+    long status;
+    if (idType != P_PGID || (linuxFlags & WNOHANG))
+    {
+        // Always pass in linuxInfo for the pid information.
+        status = LINUX_SYSCALL5(__NR_waitid, idType, id,
+            &linuxInfo, linuxFlags, (usageInfo == NULL) ? NULL : &linuxUsageInfo);
+    }
+    else
+    {
+        status = WaitForGroupChild(id, linuxFlags, linuxInfo,
+            (usageInfo == NULL) ? NULL : &linuxUsageInfo);
+    }
 
     if (status < 0)
     {
