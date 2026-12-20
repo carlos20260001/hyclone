@@ -4,11 +4,12 @@
 //! hyclone_server [--foreground]
 //! ```
 //!
-//! As the C++ server: without `--foreground` it detaches (`daemon(0, 0)`)
-//! before its socket exists and logs to `server.log` in the runtime
-//! directory; with it (how the systemd user unit and the tests run it) it
-//! stays attached and logs to the standard error stream. A socket passed
-//! by systemd is used either way.
+//! As the C++ server: without `--foreground` it detaches before its socket
+//! exists; with it (how the systemd user unit and the tests run it) it
+//! stays attached. Either way it logs to its standard error stream only
+//! and keeps no log file (the C++ server wrote `server.log` in the runtime
+//! directory when detached). A socket passed by systemd is used either
+//! way.
 //!
 //! The prefix is `$HPREFIX`, or `$HOME/.hprefix`, as for the C++ server.
 //! Its `boot/system/etc/passwd` and `group` are rewritten from the user map

@@ -1,5 +1,6 @@
 //! How the binary starts (R2g, as the C++ server): it detaches without
-//! `--foreground` and logs to `server.log` in the runtime directory, it
+//! `--foreground` and keeps logging to its standard error stream (no log
+//! file), it
 //! writes the prefix's `passwd` and `group`, and it starts `launch_daemon`
 //! through the `haiku_loader` next to it.
 
@@ -95,65 +96,41 @@ fn kill(pid: i32) {
 }
 
 #[test]
-fn without_foreground_the_server_detaches_and_logs_to_the_runtime_directory() {
+fn without_foreground_the_server_detaches_and_keeps_logging_to_stderr() {
     let scratch = Scratch::new();
     let runtime = scratch.0.join("runtime");
     let home = scratch.0.join("home");
     fs::create_dir_all(&home).unwrap();
+    // A file, not a pipe: the detached server keeps the stream open.
+    let stderr = scratch.0.join("stderr");
     let status = Command::new(env!("CARGO_BIN_EXE_hyclone_server"))
         .env("HYCLONE_RUNTIME_DIR", &runtime)
         .env_remove("HPREFIX")
         .env("HOME", &home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(fs::File::create(&stderr).unwrap())
         .status()
         .unwrap();
     // The process started returns at once: a detached one serves.
     assert!(status.success());
-    let log = runtime.join("server.log");
-    wait_for("the detached server's log", || {
-        fs::read_to_string(&log).is_ok_and(|text| logged_pid(&text).is_some())
+    wait_for("the detached server's line on stderr", || {
+        fs::read_to_string(&stderr).is_ok_and(|text| logged_pid(&text).is_some())
     });
-    let pid = logged_pid(&fs::read_to_string(&log).unwrap()).unwrap();
+    let pid = logged_pid(&fs::read_to_string(&stderr).unwrap()).unwrap();
     let socket = runtime.join("server.sock");
     wait_for("the detached server's answer", || answers(&socket));
-    let mode = fs::metadata(&log).unwrap().permissions().mode();
     let found = servers_of(&runtime);
+    let mut names: Vec<String> = fs::read_dir(&runtime)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
     kill(pid);
-    assert_eq!(mode & 0o777, 0o600);
     // The serving process is the logged one, and the only one left.
     assert_eq!(found, vec![pid]);
-}
-
-#[test]
-fn a_symlink_in_place_of_the_log_is_not_followed() {
-    let scratch = Scratch::new();
-    let runtime = scratch.0.join("runtime");
-    fs::create_dir_all(&runtime).unwrap();
-    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-    let outside = scratch.0.join("outside");
-    fs::write(&outside, "keep").unwrap();
-    std::os::unix::fs::symlink(&outside, runtime.join("server.log")).unwrap();
-    let home = scratch.0.join("home");
-    fs::create_dir_all(&home).unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_hyclone_server"))
-        .env("HYCLONE_RUNTIME_DIR", &runtime)
-        .env_remove("HPREFIX")
-        .env("HOME", &home)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let socket = runtime.join("server.sock");
-    wait_for("the detached server's answer", || answers(&socket));
-    assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
-    // No log, so its pid is found through its environment.
-    for pid in servers_of(&runtime) {
-        kill(pid);
-    }
+    // No log file in the runtime directory: only the socket and shm/.
+    assert_eq!(names, ["server.sock", "shm"]);
 }
 
 #[test]
