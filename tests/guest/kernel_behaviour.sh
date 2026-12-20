@@ -91,6 +91,12 @@ before() {
         $0 ~ a && !x { x = NR } $0 ~ b && !y { y = NR }
         END { exit !(x && y && x < y) }' "$out"
 }
+# after <a> <b>: a line matching b comes after the first line matching a
+after() {
+    KA=$1 KB=$2 awk 'BEGIN { a = ENVIRON["KA"]; b = ENVIRON["KB"] }
+        $0 ~ a && !x { x = NR; next } x && $0 ~ b { y = 1 }
+        END { exit !y }' "$out"
+}
 need() { # need <description> <command...>: fails the check with a reason
     d=${1:-"$2 $3 failed"}; shift
     "$@" && return 0
@@ -255,7 +261,8 @@ check_port_multi_read_test() {
     need "exit $rc" rc_is 0
 }
 check_port_wakeup_test_1() {
-    need "write did not stay blocked until the read" before "^read port\.\.\." "write port result .*\(No error\)$"
+    need "write did not stay blocked until the read" after "^read port\.\.\." "write port result .*\(No error\)$"
+    need "the blocked write returned before the read" [ "$(sed -n '1,/^read port\.\.\./p' "$out" | grep -c "write port result")" -eq 1 ]
     need "two writes" [ "$(count "write port result .*\(No error\)")" -eq 2 ]
     need "read" has "read port code 1234, size 10 " && need "exit $rc" rc_is 0
 }
@@ -365,16 +372,16 @@ check_unreserve_area_tests() { need "$(grep -m1 UNRESERVE_FAIL "$out")" has "^UN
 
 # --- running -------------------------------------------------------------
 
-# The loader processes that belong to the system servers, not to a test.
-base_pids() { pgrep -f "^$loader " | sort > "$work/base"; }
-new_pids() { pgrep -f "^$loader " | sort | comm -13 "$work/base" -; }
+# The loader processes of the tests: a test binary, or the bash that runs
+# it (the system servers, including those launch_daemon starts during a
+# test, never match).
+test_pids() { pgrep -f "^$loader .*($B/|bash -c cd /tmp; )"; }
 
 run_case() { # <test>
     name=$1
     define "$name" || { echo "unknown test $name"; return 2; }
     out=$work/out
     rm -f "$out" "$out.raw" "$out.dropped"
-    base_pids
     log_start=$(wc -c < "$work/server.log")
     cat > "$work/run.sh" <<EOF
 exec "$loader" /boot/system/bin/bash -c 'cd /tmp; $cmd; echo "[kb-exit \$?]"'
@@ -392,20 +399,23 @@ EOF
     # Children the test left (an orphan that still prints, as in
     # wait_test_3) get a few seconds, then are killed.
     i=0
-    while [ -n "$(new_pids)" ] && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
-    leftover=$(new_pids)
+    while [ -n "$(test_pids)" ] && [ $i -lt 30 ]; do sleep 0.2; i=$((i + 1)); done
+    leftover=$(test_pids)
     [ -n "$leftover" ] && kill -9 $leftover 2>/dev/null
     tr -d '\r' < "$out.raw" > "$out"
     dropped=$(cat "$out.dropped")
     rc=$(sed -n 's/^\[kb-exit \([0-9]*\)\]$/\1/p' "$out" | tail -1)
-    # Stubs the system servers hit all the time are not the test's.
+    # Stubs the server logged during the test; those the system servers hit
+    # all the time are not the test's. (The unimplemented syscalls the C++
+    # server also logs are taken from the guest's output below: the log can
+    # show them late, during the next test.)
     calls=$(tail -c +"$((log_start + 1))" "$work/server.log" \
-        | grep -a -o -E "stub: _?[a-z_]+|unimplemented [a-z]+ _?[a-z_]+|[Nn]ot implemented: _?[a-z_]+" \
+        | grep -a -o -E "stub: _?[a-z][a-z_]+" \
         | grep -v -E "_moni_generic_syscall|_kern_register_syslog_daemon" \
         | sed 's/.* //' | sort -u | tr '\n' ' ')
     # The loader reports the syscalls it does not implement in the guest's
     # own output.
-    calls="$calls$(grep -a -o -E "unimplemented syscall _?[a-z_]+|Unimplemented nub thread operation: [0-9]+" "$out.raw" \
+    calls="$calls$(grep -a -o -E "unimplemented syscall _?[a-z][a-z_]+|Unimplemented nub thread operation: [0-9]+" "$out.raw" \
         | sed 's/^unimplemented syscall //; s/^Unimplemented nub thread operation: /debug nub message /' | sort -u | tr '\n' ' ')"
     why=""
     # A check fails when any of its conditions set a reason.

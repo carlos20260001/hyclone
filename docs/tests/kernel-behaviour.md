@@ -1,0 +1,242 @@
+# The system's kernel tests as a measure of the server
+
+The source of truth for the server's behaviour is the system's own kernel
+sources and tests of what userland programs observe (ARCHITECTURE.md
+§24.1a). The system tree pinned in `tools/airos-objects/pins.env` carries
+its own userland kernel tests in `src/tests/system/kernel/`. This suite
+builds the ones that run as guest programs and check behaviour the server
+implements, runs them against an installed server, and compares what they
+observe with what the kernel does.
+
+- Build: `tests/guest/kernel/build.sh <system tree> <system build dir>
+  <output dir>` (inside `localhost/hyclone-objects-env`). The sources are
+  compiled in place from the pinned tree; nothing is copied into this
+  repository. `tests/guest/kernel/tests.list` names the tests built.
+- Run: `tests/guest/kernel_behaviour.sh <install dir> <prefix> [test ...]`
+  (`KTESTS=<output dir>`). It prints test, expected, observed and
+  PASS/FAIL/TIMEOUT/MISSING, and exits 1 unless every test behaves as the
+  kernel does.
+
+## How the tests are built
+
+The cross-toolchain of the guest-object build
+(`generated.x86_64/cross-tools-x86_64`, gcc 13.3 for `x86_64-unknown-haiku`)
+compiles each test with the jam include order (`build/jam/HeadersRules`,
+`FStandardHeaders`, plus the private kernel and system headers the tests'
+Jamfiles ask for) from the pinned tree's `headers/`. The gcc driver links
+with the Haiku link spec (executables are shared objects started by
+`start_dyn.o`), taking the glue objects (`crti.o`, `crtn.o`,
+`start_dyn.o`, `init_term_dyn.o`) and `libroot.so` from the system build
+(`objects/haiku/x86_64/release/system`), `libstdc++.so` from the
+`gcc_syslibs` bootstrap package, and `libnetwork.so` and `libbe.so` from
+the system build when present (jam builds them on demand when `JAM` names
+`jam0`). Each test is also linked with `liblinebuf.so`, built from this
+repository's `tests/guest/kernel/linebuf.c`: its constructor makes standard
+output line-buffered, so a test killed at its timeout has written what it
+printed (`LD_PRELOAD` cannot do it: the variable reaches the host's dynamic
+loader through the loader processes' environment). It is found through the
+run path `/boot/home/kernel-tests`. At run time the prefix's own libraries
+are used. The 50 binaries and the library take about 750 KiB.
+
+In CI the tests are built in the object-build step, which has the
+cross-toolchain, into `kernel-tests` next to `objects` and cached with it
+(the cache key includes `tests/guest/kernel/*`); the guest job then runs
+them against the Rust server, non-blocking for now.
+
+## How the runner works
+
+One server per run on the given prefix; the binaries are copied to
+`/boot/home/kernel-tests` in it. Each test runs as `bash -c` in the guest
+with `/tmp` as its directory, under `timeout`, through a pseudo-terminal
+(`script`): standard input and output are terminals, as when the tests are
+run by hand, and processes a test leaves behind cannot hold the capture
+open. Input is either at end of file or, for the tests that wait on
+standard input, an empty terminal that stays open. A test's own processes
+left behind (a test binary or its shell; never the system servers, which
+launch_daemon may start during a test) get 6 s, then are killed. Bounds:
+the first 64 KiB of each test's output are kept and the rest counted; the
+server log is cut at 16 MiB (a reader drains the rest); everything goes to
+a temporary directory on tmpfs that is deleted at the end; nothing is
+written per poll, and nothing stays between runs. A failure during which
+the server logged a stub, or the loader printed `unimplemented syscall` or
+`Unimplemented nub thread operation`, is reported as MISSING with the
+calls. `SHOW=1` prints each test's output; `KEEP_LOG=<file>` keeps the
+server log.
+
+## Triage
+
+Every test in `src/tests/system/kernel/` (files and subdirectories). R:
+runs as a guest program and checks behaviour the server implements (built
+and run here). N: needs something the runtime does not provide. T: not a
+test (benchmark, stress loop or manual tool).
+
+| Test | | Reason |
+|---|---|---|
+| `advisory_locking_test.cpp` | R | `fcntl` advisory locks; a manual tool, scripted here with two processes |
+| `durable_write.cpp` | R | write, `fsync`, rename, `fsync` of the directory, then `--check` |
+| `fibo_exec.cpp` | R | `fork` + `execv` + `wait_for_thread` on teams |
+| `fibo_fork.cpp` | R | `fork` + `wait_for_thread` on teams |
+| `fibo_load_image.cpp` | R | `load_image` + `resume_thread` + `wait_for_thread` |
+| `fifo_poll_test.cpp` | R | `poll` on a pipe from `popen` until end of file |
+| `fp_excepts.c` | R | SIGFPE delivery and its `si_code` for trapping FP exceptions |
+| `illegal_instruction_test.cpp` | R | SIGILL with `ILL_ILLOPC` for `ud2` |
+| `lock_node_test.cpp` | R | `BNode::Lock` (`_kern_lock_node`); a manual tool, scripted with two processes |
+| `null_poll_test.cpp` | R | `poll` POLLOUT on `/dev/null` |
+| `pipe_fd_table_full_test.cpp` | R | `pipe` with a full FD table (EMFILE), `pipe2`, FIFO ENXIO |
+| `port_close_test_1.cpp`, `port_close_test_2.cpp` | R | port calls after `close_port` |
+| `port_delete_test.cpp` | R | port calls after `delete_port` |
+| `port_multi_read_test.cpp` | R | 20 threads blocked in `read_port`, one message each |
+| `port_wakeup_test_1.cpp` … `port_wakeup_test_9.cpp` | R | blocked `write_port`/`read_port`/`port_buffer_size` woken by a read, write, close or delete |
+| `profiler_detach_test.cpp` | R | team debugger installed, profilers started, debugger removed |
+| `select_check.cpp` | R | `select` on fds 0-2 |
+| `select_close_test.cpp` | R | `select` while another thread closes one of its fds |
+| `sem_acquire_test1.cpp` | R | a blocked `acquire_sem_etc` waiter killed: who gets the count |
+| `sigint_bug113_test.cpp` | R | signal mask and dispositions a program finds after exec |
+| `signal_fpu_test.cpp` | R | SSE registers kept across signal handlers |
+| `signal_suspend_resume_test.cpp` | R | threads suspended in handlers with `sigsuspend`, SA_RESTART, ignored signals |
+| `sigsuspend_test.cpp` | R | `sigsuspend` with `alarm` |
+| `syscall_restart_test.cpp` | R | blocking calls interrupted by a signal: ignored, handled, SA_RESTART |
+| `user_block_thread_test.cpp` | R | `_kern_block_thread`/`_kern_unblock_thread` and `wait_status` |
+| `wait_for_objects_test.cpp` | R | `wait_for_objects` on semaphores, ports, an fd and a thread |
+| `wait_test_1.c` … `wait_test_4.cpp` | R | `wait`/`waitpid` with process groups and orphans (2 and 4 also with an argument: `waitpid(0)`) |
+| `vm/cow_bug113_test.cpp` | R | copy-on-write of an area across `fork` |
+| `vm/madvise_dontneed_test.cpp` | R | `MADV_DONTNEED` on private, shared and file memory |
+| `vm/mmap_cut_tests.cpp` | R | `munmap`/`mprotect` cutting file mappings, across `fork` |
+| `vm/mmap_fixed_test.cpp` | R | `MAP_FIXED` over an existing mapping |
+| `vm/mmap_invalid_tests.cpp` | R | invalid `mmap` offsets, `resize_area` on a mapping |
+| `vm/mmap_read_self_test.cpp` | R | `pread` into a shared mapping of the same file |
+| `vm/mmap_resize_test.cpp` | R | touching a mapping past the file's end after `ftruncate` |
+| `vm/resize_area_tests.cpp` | R | `resize_area` against address range reservations |
+| `vm/set_area_protection_test1.cpp` | R | `set_area_protection` with clones and CoW copies across `fork` |
+| `vm/transfer_area_test.cpp` | R | `_kern_transfer_area` to another team (receiver and sender) |
+| `vm/unreserve_area_tests.cpp` | R | `_kern_unreserve_address_range` with areas inside |
+| `vm/mlock_test.cpp` | T | not in the Jamfile and broken: `create_area(B_EXACT_ADDRESS)` at NULL, arithmetic on `void*` |
+| `vm/page_fault_cache_merge_test.cpp` | T | endless fork/area stress loop, no result |
+| `vm/reserved_areas_test.cpp` | T | eats memory until allocation fails, then calls `debugger()` |
+| `hello_avx.c` | N | AVX demo program (needs AVX; no system behaviour checked) |
+| `mtrr_power_test.c` | N | MTRR range arithmetic for the kernel's x86 code |
+| `spinlock_contention.cpp` | T | simulation of the kernel's SMP message spinlocks, a benchmark |
+| `syscall_time.cpp` | T | benchmark: time per `_kern_is_computer_on` |
+| `path_resolution_test.cpp` | T | benchmark: `lstat` time per path, no check |
+| `yield_test.cpp` | T | endless real-time `_kern_thread_yield` loop, never ends |
+| `live_query.cpp` | T | interactive tool for live queries (needs a query-capable volume) |
+| `node_monitor_test.cpp` | T | interactive tool: prints node monitor messages until quit (BApplication) |
+| `cache/block_cache_test.cpp` | N | kernel-internal unit test linked with `libkernelland_emu` |
+| `cache/file_map_test.cpp` | N | kernel-internal unit test of `file_map.cpp` with `libkernelland_emu` |
+| `cache/pages_io_test.cpp` | N | kernel-internal test of the file cache's page I/O code |
+| `cache/cache_control.cpp` | N | tool for the cache module syscalls (`CACHE_SYSCALLS`), kernel modules |
+| `cache/file_cache_resize_races_test.cpp` | T | endless truncate/read race stress for the file cache, no result |
+| `device_import/VkHostImport.cpp` | N | GPU driver memory import; not built by jam |
+| `device_manager/` (`dma_resource_test`, `listdev`, `playground/`) | N | the device manager (kernel-internal, drivers) |
+| `disk_device_manager/` | N | the disk device manager (kernel add-on tests) |
+| `file_corruption/` | N | a checksumming file system, driver and disk system (kernel add-ons) |
+| `fs/KPathTest.cpp` | N | kernel-internal unit test of `KPath` |
+| `scheduler/` | N | the kernel scheduler built against `libkernelland_emu` |
+| `slab/Slab.cpp` | N | the slab allocator (kernel-internal) |
+| `swap/swap_test_heap.cpp` | N | needs swap |
+| `unit/` | N | kernel add-on unit tests (lock tests) |
+| `util/` | N | kernel utility classes' unit tests (`libkernelutilstest`) |
+
+Counts: 50 runnable tests (R; 52 rows below, as `wait_test_2` and
+`wait_test_4` also run with an argument), 16 entries that need what the
+runtime does not provide (N; a directory counts once), 10 that are not
+tests (T).
+
+## Expected results
+
+From each test's own checks and comments, and from the kernel source it
+exercises (paths under `src/system/kernel/` unless given). "Test alone"
+marks the cases where the test prints but does not decide, so the kernel
+source decides. Each case's expectation is in the table under Results, next
+to what each server did; the runner's `check_<test>` functions encode them.
+
+## Results (2026-12-20)
+
+Both servers built from the R2g tree (koan at 61b5293): the Rust server
+(`HYCLONE_RUST_SERVER=ON`, `hyclone-deps/install-r2g`) and the C++ server
+(`hyclone-deps/install-r2g-cxx`; `hyclone-deps/install` is an older build).
+Each on its own copy of an untouched prefix filled from
+`tools/manifests/x86_64-20261208-1138.json`, run one after the other
+inside `localhost/hyclone-objects-env` (`--network=none`):
+
+```sh
+podman run --rm --network=none --userns=keep-id -v $PWD:$PWD:z -v $D:$D:z \
+  -e KTESTS=$D/kernel-tests localhost/hyclone-objects-env:latest \
+  sh $PWD/tests/guest/kernel_behaviour.sh $D/install-r2g $D/<prefix copy>
+```
+
+| Server | PASS | FAIL | TIMEOUT | MISSING |
+|---|---|---|---|---|
+| Rust | 30 | 10 | 5 | 7 |
+| C++ | 29 | 11 | 5 | 7 |
+
+PASS means the server behaves as the kernel does; FAIL and TIMEOUT that it
+does not (TIMEOUT: the test was killed while the kernel would have let it
+finish); MISSING names the calls the loader reported as unimplemented
+during the test. The Rust server's differences are items in
+docs/goals/specs/C3-parity-quirks.md, "Differences from the kernel found by
+the kernel tests".
+
+| Test | Kernel's behaviour | Kernel source | Rust | C++ |
+|---|---|---|---|---|
+| `advisory_locking_test` | an overlapping `F_SETLK` from another process fails with EACCES; disjoint ranges lock (test alone: a manual tool, scripted) | fs/vfs.cpp:common_fcntl, acquire_advisory_lock (`B_PERMISSION_DENIED` when not waiting) | FAIL: `EWOULDBLOCK` | FAIL: `EWOULDBLOCK` |
+| `durable_write` | write, fsync, rename and directory fsync succeed; `--check` reads it back | fs/vfs.cpp:_user_fsync, common_rename | PASS | PASS |
+| `fibo_exec` | prints 21 for 8 | team.cpp:fork_team, exec_team; thread.cpp:wait_for_thread_etc | PASS | PASS |
+| `fibo_fork` | prints 21 for 8 | team.cpp:fork_team; thread.cpp:wait_for_thread_etc | PASS | PASS |
+| `fibo_load_image` | prints 21 for 8 | team.cpp:load_image_internal; thread.cpp:wait_for_thread_etc | PASS | PASS |
+| `fifo_poll_test` | reads 1, 2, 3; at end of file only POLLHUP, so the loop ends (test alone: no assert; the kernel decides that it ends) | fs/fifo.cpp:Inode::Select (read readiness needs data; B_SELECT_DISCONNECTED when no writer) | PASS | PASS |
+| `fp_excepts_test` | SIGFPE with FPE_FLTINV, then FPE_FLTOVF | arch/x86/arch_int.cpp:x86_unexpected_exception | PASS | PASS |
+| `illegal_instruction_test` | SIGILL with ILL_ILLOPC (10) | arch/x86/arch_int.cpp:x86_unexpected_exception | FAIL: `si_code` 11 (`ILL_ILLOPN`) | FAIL: `si_code` 11 (`ILL_ILLOPN`) |
+| `lock_node_test` | a second process's `BNode::Lock` fails with B_BUSY (test alone: a manual tool, scripted) | fs/vfs.cpp:common_lock_node | MISSING: `_kern_lock_node` | MISSING: `_kern_lock_node` |
+| `null_poll_test` | POLLOUT at once on /dev/null | device_manager/devfs.cpp:devfs_select (no select hook: notify now); events/wait_for_objects.cpp:common_poll | PASS | PASS |
+| `pipe_fd_table_full_test` | EMFILE without a hang; failed pipes leak nothing; FIFO ENXIO leaves no writer (the test fills at most 4096 descriptors) | fs/vfs.cpp:_user_create_pipe; headers/private/kernel/vfs.h DEFAULT_FD_TABLE_SIZE (256, inherited) | FAIL: EMFILE cases pass; after 4096 `dup()`s `pipe()` still succeeds; FIFO case skipped (`mkfifo` ENOENT) | FAIL: `pipe()` with a full table hangs (cases 1 and 2); after 4096 `dup()`s `pipe()` succeeds; FIFO case skipped |
+| `port_close_test_1` | after close: write B_BAD_PORT_ID; queued messages read; then port_buffer_size B_BAD_PORT_ID at once | port.cpp:writev_port_etc, read_port_etc, _get_port_message_info_etc (closed and empty: B_BAD_PORT_ID) | TIMEOUT: queued messages as the kernel; the last `port_buffer_size` waits | TIMEOUT: queued messages as the kernel; the last `port_buffer_size` waits |
+| `port_close_test_2` | as above; the last read_port B_BAD_PORT_ID at once | port.cpp:read_port_etc | TIMEOUT: queued messages as the kernel; the last `read_port` waits | TIMEOUT: queued messages as the kernel; the last `read_port` waits |
+| `port_delete_test` | every call after delete_port: B_BAD_PORT_ID | port.cpp:delete_port, get_locked_port | PASS | PASS |
+| `port_multi_read_test` | 20 blocked readers each get one message | port.cpp:read_port_etc, writev_port_etc | PASS | PASS |
+| `port_wakeup_test_1` | a write blocked on a full port completes after a read | port.cpp:writev_port_etc, read_port_etc (write_condition) | PASS | PASS |
+| `port_wakeup_test_2` | a read blocked on an empty port gets the next write | port.cpp:read_port_etc | PASS | PASS |
+| `port_wakeup_test_3` | a blocked port_buffer_size returns the next message's size | port.cpp:_get_port_message_info_etc | PASS | PASS |
+| `port_wakeup_test_4` | a blocked write returns B_BAD_PORT_ID on close_port | port.cpp:close_port (NotifyAll(B_BAD_PORT_ID)) | PASS | PASS |
+| `port_wakeup_test_5` | a blocked write returns B_BAD_PORT_ID on delete_port | port.cpp:uninit_port | PASS | PASS |
+| `port_wakeup_test_6` | a blocked read returns B_BAD_PORT_ID on close_port | port.cpp:close_port, read_port_etc | TIMEOUT: the blocked `read_port` is not woken by `close_port` | TIMEOUT: the blocked `read_port` is not woken by `close_port` |
+| `port_wakeup_test_7` | a blocked read returns B_BAD_PORT_ID on delete_port | port.cpp:uninit_port, read_port_etc | PASS | PASS |
+| `port_wakeup_test_8` | a blocked port_buffer_size returns B_BAD_PORT_ID on close_port | port.cpp:close_port, _get_port_message_info_etc | TIMEOUT: the blocked `port_buffer_size` is not woken by `close_port` | TIMEOUT: the blocked `port_buffer_size` is not woken by `close_port` |
+| `port_wakeup_test_9` | a blocked port_buffer_size returns B_BAD_PORT_ID on delete_port | port.cpp:uninit_port | PASS | PASS |
+| `profiler_detach_test` | profilers start on every thread, the debugger goes, next round works: PASS | debug/user_debugger.cpp:install_team_debugger, the nub's B_DEBUG_MESSAGE_START_PROFILER, _user_remove_team_debugger | MISSING: debug nub message 2000 (`B_DEBUG_MESSAGE_START_PROFILER`) | MISSING: debug nub message 2000 (`B_DEBUG_MESSAGE_START_PROFILER`) |
+| `select_check` | terminal fds 0-2 (empty input): `select()` 3, each writable only (test alone: prints only; the kernel decides) | events/wait_for_objects.cpp:common_select; add-ons/kernel/generic/tty/tty.cpp:tty_select | FAIL: `select()` 3, every set cleared | FAIL: this run: the loader did not start (`failed to register runtime_loader image`); the run before: `select()` 3, every set cleared |
+| `select_close_test` | closing a selected fd does not wake `select()`: it keeps waiting (test alone: prints only; the kernel decides) | fs/fd.cpp:deselect_select_infos (B_EVENT_INVALID); events/wait_for_objects.cpp:wait_for_objects_sync::Notify (wakes only for selected events) | PASS (blocks) | PASS (blocks) |
+| `sem_acquire_test1` | count -4; killing the first waiter (2) wakes thread2 (1), not thread3 (2) | sem.cpp:remove_thread_from_sem, switch_sem_etc, get_sem_count | MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` | MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` |
+| `sigint_bug113_test` | after exec: every handler SIG_DFL or SIG_IGN, no flags (test alone: prints only; the kernel decides) | team.cpp:Team::ResetSignalsOnExec | PASS | PASS |
+| `signal_fpu_test` | SSE registers survive every handler return: PASSED | arch/x86/64/thread.cpp:arch_setup_signal_frame, arch_restore_signal_frame | PASS | PASS |
+| `signal_suspend_resume_test` | every suspend/resume handshake completes: PASSED | signal.cpp:handle_signals, _user_sigsuspend; locks/user_mutex.cpp (sem_timedwait) | MISSING: `_kern_mutex_sem_acquire`; no handshake | MISSING: `_kern_mutex_sem_acquire`; no handshake |
+| `sigsuspend_test` | the handler runs inside sigsuspend, which then returns | signal.cpp:_user_sigsuspend | PASS | PASS |
+| `syscall_restart_test` | 27 cases ok: ignored signal, handler without and with SA_RESTART, for snooze, read, write, semaphores, accept, recv | signal.cpp:handle_signals (syscall restart) | TIMEOUT: `snooze` with `SA_RESTART`: `B_INTERRUPTED`; `read` without `SA_RESTART` not interrupted; the blocked `write` never completes; 4 of 27 ok | TIMEOUT: `snooze` with `SA_RESTART`: `B_INTERRUPTED`; `read` without `SA_RESTART` not interrupted; the blocked `write` never completes; 4 of 27 ok |
+| `user_block_thread_test` | PASS, 0 failures | thread.cpp:_user_block_thread, user_block_thread, _user_unblock_thread(s) | MISSING: a caught signal without `SA_RESTART` does not interrupt; `_kern_kill_thread`, `_kern_unblock_threads`; 4 of 7 | MISSING: the wait returns before the unblock; `_kern_kill_thread`, `_kern_unblock_threads`; 4 of 7 |
+| `wait_for_objects_test` | port 2 writable at once, then sem 1, sem 2, port 1 read, port 2 writable, thread gone; then waits (test alone: loops forever; the kernel decides the order) | events/wait_for_objects.cpp:_user_wait_for_objects | MISSING: `_kern_wait_for_objects` | MISSING: `_kern_wait_for_objects` |
+| `wait_test_1` | wait and waitpid fail with ECHILD | team.cpp:wait_for_child | PASS | PASS |
+| `wait_test_2` | child 1 reaped once (status 1), then ECHILD | team.cpp:wait_for_child | PASS | PASS |
+| `wait_test_2_group` | `waitpid(0)`: ECHILD only (child 1 left the group) | team.cpp:wait_for_child, _user_setpgid (notifies the waiting parent) | FAIL: waits for child 1 (status 1), then ECHILD | FAIL: waits for child 1 (status 1), then ECHILD |
+| `wait_test_3` | child 1 reaped once, then ECHILD; the orphan's parent becomes 1 (test alone: the orphan's parent is printed, not checked) | team.cpp:wait_for_child, team_remove_team (children move to the kernel team) | PASS | PASS |
+| `wait_test_4` | child 1 reaped once (status 1), then ECHILD | team.cpp:wait_for_child | PASS | PASS |
+| `wait_test_4_group` | `waitpid(0)`: ECHILD only, after child 1's setpgrp | team.cpp:_user_setpgid, wait_for_child | FAIL: waits for child 1 (status 1), then ECHILD | FAIL: waits for child 1 (status 1), then ECHILD |
+| `cow_bug113_test` | the child's write does not reach the parent: test OK | vm/vm.cpp:vm_copy_area | PASS | PASS |
+| `madvise_dontneed_test` | all checks passed | vm/vm.cpp:_user_memory_advice | MISSING: `_kern_memory_advice` | MISSING: `_kern_memory_advice` |
+| `mmap_cut_tests` | exit 0 | vm/vm.cpp:_user_unmap_memory, _user_set_memory_protection | PASS | FAIL: the team crashes (stops for the debugger) |
+| `mmap_fixed_test` | exit 0 | vm/vm.cpp:_user_map_file | PASS | PASS |
+| `mmap_invalid_tests` | negative offset fails; `resize_area` of a mapping fails; private past the end works, shared past the end fails | vm/vm.cpp:_vm_map_file (shared beyond virtual_end: B_BAD_VALUE) | FAIL: a shared mapping past the end succeeds | FAIL: a shared mapping past the end succeeds |
+| `mmap_read_self_test` | exit 0 | vm/vm.cpp:_user_map_file | PASS | PASS |
+| `mmap_resize_test` | SIGSEGV (not SIGBUS, as the comment says) unless a debugger takes the fault (test alone: says SIGBUS; the kernel sends SIGSEGV) | vm/vm.cpp:vm_page_fault | PASS (stops for the debugger) | PASS (stops for the debugger) |
+| `resize_area_tests` | exit 0 | vm/vm.cpp:vm_resize_area, _user_reserve_address_range | FAIL: loader assertion (`loader_reservedrange.cpp:54`) | FAIL: loader assertion (`loader_reservedrange.cpp:54`) |
+| `set_area_protection_test1` | same-team clone with write succeeds; the child sees CoW and clone values | vm/vm.cpp:vm_clone_area (no protection limit within one team), vm_set_area_protection | FAIL: `clone_area` fails with `B_BAD_VALUE` | FAIL: `clone_area` fails with `B_BAD_VALUE` |
+| `transfer_area_test` | the receiver reads the sender's text | vm/vm.cpp:transfer_area | PASS | PASS |
+| `unreserve_area_tests` | UNRESERVE_PASS | vm/vm.cpp:vm_unreserve_address_range | FAIL: crashes after 2 of 6 cases (stops for the debugger) | FAIL: crashes after 2 of 6 cases (stops for the debugger) |
+
+Between the servers: the C++ server hangs in `pipe()` with a full
+descriptor table, crashes in `mmap_cut_tests`, and returns from
+`_kern_block_thread` before the unblock after a caught signal; the Rust
+server does none of these. The C++ server's loader sometimes fails to
+start a program (`loader_load_runtime: failed to register runtime_loader
+image`): `select_check` in the run above, `fibo_exec` in an earlier one.
+The other results matched the development runs made while the runner was
+being written.
