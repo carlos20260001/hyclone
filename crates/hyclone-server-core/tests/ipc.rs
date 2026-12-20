@@ -177,28 +177,35 @@ fn a_semaphore_counts_and_is_deleted_by_its_owner() {
         guest.call(Call::AcquireSemEtc, &[sem, 3, absolute, 1]),
         err(B_TIMED_OUT)
     );
-    // Both flags at once, an unknown flag, or a zero count: refused.
+    // A negative relative timeout does not wait either
+    // (`sem.cpp:switch_sem_etc`).
+    assert_eq!(
+        guest.call(Call::AcquireSemEtc, &[sem, 3, relative, -5]),
+        err(B_WOULD_BLOCK)
+    );
+    // Both flags at once, or a zero count: refused. B_CAN_INTERRUPT is
+    // accepted, as the system's `_user_acquire_sem_etc` sets it anyway.
     assert_eq!(
         guest.call(Call::AcquireSemEtc, &[sem, 1, relative | absolute, 0]),
-        err(B_BAD_VALUE)
-    );
-    assert_eq!(
-        guest.call(Call::AcquireSemEtc, &[sem, 1, 1, 0]),
         err(B_BAD_VALUE)
     );
     assert_eq!(
         guest.call(Call::AcquireSemEtc, &[sem, 0, 0, 0]),
         err(B_BAD_VALUE)
     );
+    assert_eq!(guest.call(Call::AcquireSemEtc, &[sem, 1, 1, 0]), 0);
+    assert_eq!(guest.sem_count(sem), 1);
+    assert_eq!(guest.call(Call::ReleaseSem, &[sem]), 0);
 
     assert_eq!(guest.call(Call::AcquireSem, &[sem]), 0);
     assert_eq!(guest.sem_count(sem), 1);
     assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 4, 2]), 0);
     assert_eq!(guest.sem_count(sem), 5);
-    assert_eq!(
-        guest.call(Call::ReleaseSemEtc, &[sem, 1, 8]),
-        err(B_BAD_VALUE)
-    );
+    // B_RELEASE_ALL with nobody waiting releases nothing; so does
+    // B_RELEASE_IF_WAITING_ONLY (`sem.cpp:release_sem_etc`).
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 1, 8]), 0);
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 1, 16]), 0);
+    assert_eq!(guest.sem_count(sem), 5);
     assert_eq!(guest.call(Call::ReleaseSem, &[sem]), 0);
     assert_eq!(guest.sem_count(sem), 6);
 
@@ -236,6 +243,74 @@ fn an_absolute_timeout_waits_until_its_moment() {
         err(B_TIMED_OUT)
     );
     assert!(start.elapsed() >= Duration::from_millis(90));
+}
+
+/// The system's `sem_acquire_test1`, over the socket: with one unit, a
+/// waiter for 2 holds up a later waiter for 1, and `get_sem_count` reports
+/// minus what they wait for (`sem.cpp:switch_sem_etc`, `get_sem_count`).
+#[test]
+fn semaphore_waiters_queue_in_order() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let sem = guest.create_sem(1, b"fifo");
+    let waiter = |count: i64| {
+        let path = harness.path.clone();
+        thread::spawn(move || Client::connect(&path).call(Call::AcquireSemEtc, &[sem, count, 0, 0]))
+    };
+    let first = waiter(2);
+    thread::sleep(Duration::from_millis(50));
+    let second = waiter(1);
+    thread::sleep(Duration::from_millis(50));
+    let third = waiter(2);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(guest.sem_count(sem), -4);
+    assert!(!second.is_finished(), "a later waiter went first");
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 1, 0]), 0);
+    assert_eq!(first.join().unwrap(), 0);
+    assert_eq!(guest.sem_count(sem), -3);
+    // B_RELEASE_ALL serves everyone left.
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 0, 8]), 0);
+    assert_eq!(second.join().unwrap(), 0);
+    assert_eq!(third.join().unwrap(), 0);
+    assert_eq!(guest.sem_count(sem), 0);
+}
+
+/// Units left over by a release wake nobody until the next release, and a
+/// newcomer does not take them ahead of the queue (`sem.cpp:release_sem_etc`
+/// hands out only that call's units; `switch_sem_etc` takes units only
+/// while the count, which the queued waiters have lowered, stays >= 0).
+#[test]
+fn leftover_units_wait_for_the_next_release() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let sem = guest.create_sem(1, b"left");
+    let waiter = |count: i64| {
+        let path = harness.path.clone();
+        thread::spawn(move || Client::connect(&path).call(Call::AcquireSemEtc, &[sem, count, 0, 0]))
+    };
+    let first = waiter(2);
+    thread::sleep(Duration::from_millis(50));
+    let second = waiter(1);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(guest.sem_count(sem), -2);
+    // 1 free + 2 released: the waiter for 2 takes the 2 released; the free
+    // unit stays, and the waiter for 1 keeps waiting.
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 2, 0]), 0);
+    assert_eq!(first.join().unwrap(), 0);
+    thread::sleep(Duration::from_millis(50));
+    assert!(!second.is_finished(), "left-over units woke a waiter");
+    assert_eq!(guest.sem_count(sem), 0);
+    // A newcomer does not take the left-over unit ahead of the queue.
+    assert_eq!(
+        guest.call(
+            Call::AcquireSemEtc,
+            &[sem, 1, i64::from(B_RELATIVE_TIMEOUT), 0]
+        ),
+        err(B_WOULD_BLOCK)
+    );
+    assert_eq!(guest.call(Call::ReleaseSem, &[sem]), 0);
+    assert_eq!(second.join().unwrap(), 0);
+    assert_eq!(guest.sem_count(sem), 1);
 }
 
 #[test]
@@ -369,13 +444,93 @@ fn a_port_carries_messages_and_describes_itself() {
     // Closed: no more writes, but what is queued can still be read.
     assert_eq!(guest.write_port(port, 1, b"last", 0, 0), 0);
     assert_eq!(guest.call(Call::ClosePort, &[port]), 0);
-    assert_eq!(guest.call(Call::ClosePort, &[port]), err(B_BAD_PORT_ID));
+    // Again: the system's `port.cpp:close_port` succeeds.
+    assert_eq!(guest.call(Call::ClosePort, &[port]), 0);
     assert_eq!(guest.write_port(port, 1, b"more", 0, 0), err(B_BAD_PORT_ID));
     assert_eq!(guest.call(Call::PortCount, &[port]), 1);
+    assert_eq!(guest.call(Call::PortBufferSizeEtc, &[port, 0, 0]), 4);
+    let mut code = 0i32;
+    let mut buffer = [0u8; 8];
+    let mut read = |guest: &mut Client| {
+        guest.call(
+            Call::ReadPortEtc,
+            &[
+                port,
+                address_mut(&mut code),
+                address_mut(&mut buffer),
+                8,
+                0,
+                0,
+            ],
+        )
+    };
+    assert_eq!(read(&mut guest), 4);
+    // Closed and empty: no wait (`port.cpp:read_port_etc`,
+    // `_get_port_message_info_etc`).
+    assert_eq!(read(&mut guest), err(B_BAD_PORT_ID));
+    assert_eq!(
+        guest.call(Call::PortBufferSizeEtc, &[port, 0, 0]),
+        err(B_BAD_PORT_ID)
+    );
 
     assert_eq!(guest.call(Call::DeletePort, &[port]), 0);
     assert_eq!(guest.call(Call::PortCount, &[port]), err(B_BAD_PORT_ID));
     assert_eq!(guest.find_port(b"mailbox"), err(B_NAME_NOT_FOUND));
+}
+
+/// `close_port` wakes a thread blocked in `read_port` and one blocked in
+/// `port_buffer_size` with `B_BAD_PORT_ID` (`port.cpp:close_port`; the
+/// system's `port_wakeup_test_6` and `_8`).
+#[test]
+fn closing_a_port_wakes_its_blocked_readers() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let port = guest.create_port(1, b"close");
+    let reader = {
+        let path = harness.path.clone();
+        thread::spawn(move || {
+            let mut other = Client::connect(&path);
+            let mut code = 0i32;
+            let mut buffer = [0u8; 8];
+            other.call(
+                Call::ReadPortEtc,
+                &[
+                    port,
+                    address_mut(&mut code),
+                    address_mut(&mut buffer),
+                    8,
+                    0,
+                    0,
+                ],
+            )
+        })
+    };
+    let looker = {
+        let path = harness.path.clone();
+        thread::spawn(move || Client::connect(&path).call(Call::PortBufferSizeEtc, &[port, 0, 0]))
+    };
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(guest.call(Call::ClosePort, &[port]), 0);
+    assert_eq!(reader.join().unwrap(), err(B_BAD_PORT_ID));
+    assert_eq!(looker.join().unwrap(), err(B_BAD_PORT_ID));
+}
+
+/// A relative timeout below 0 does not wait: `B_WOULD_BLOCK`, as the
+/// system's `port.cpp:read_port_etc` and `writev_port_etc` answer.
+#[test]
+fn a_negative_port_timeout_would_block() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let port = guest.create_port(1, b"neg");
+    assert_eq!(
+        guest.call(Call::PortBufferSizeEtc, &[port, i64::from(B_TIMEOUT), -5]),
+        err(B_WOULD_BLOCK)
+    );
+    assert_eq!(guest.write_port(port, 1, b"", 0, 0), 0);
+    assert_eq!(
+        guest.write_port(port, 1, b"", B_TIMEOUT, -5),
+        err(B_WOULD_BLOCK)
+    );
 }
 
 #[test]

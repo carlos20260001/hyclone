@@ -1035,7 +1035,7 @@ ssize_t _moni_select(int numfds,
     {
         if (result > 0)
         {
-            FdSetLinuxToB(linuxReadSetMemory, *writeSet);
+            FdSetLinuxToB(linuxWriteSetMemory, *writeSet);
         }
         else
         {
@@ -1047,7 +1047,7 @@ ssize_t _moni_select(int numfds,
     {
         if (result > 0)
         {
-            FdSetLinuxToB(linuxReadSetMemory, *errorSet);
+            FdSetLinuxToB(linuxErrorSetMemory, *errorSet);
         }
         else
         {

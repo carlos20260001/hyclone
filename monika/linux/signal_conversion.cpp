@@ -236,6 +236,13 @@ void SigactionLinuxToB(const struct linux_sigaction &linuxSigaction, struct haik
 
 int SigCodeLinuxToB(int signal, int siCode)
 {
+    // A signal one thread sends another (pthread_kill, tgkill) is, for the
+    // system's kernel, a signal sent by user code: send_signal_internal
+    // (src/system/kernel/signal.cpp) gives it SI_USER, or SI_QUEUE when
+    // queued. Linux marks it SI_TKILL, which has no counterpart.
+    if (siCode == SI_TKILL)
+        return HAIKU_SI_USER;
+
     switch (siCode)
     {
 #define SUPPORTED_SIGCODE_SI(code) case code: return HAIKU_##code;
@@ -303,7 +310,12 @@ int SigCodeLinuxToB(int signal, int siCode)
             break;
     }
 
-    trace("SigCodeLinuxToB: Unsupported sigcode detected.");
+    // Once per process: this runs for every signal delivered, so a code
+    // that keeps coming must not print a line each time (it wrote tens of
+    // megabytes a minute for pthread_kill before SI_TKILL was mapped).
+    static int reported = 0;
+    if (__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED) == 0)
+        trace("SigCodeLinuxToB: Unsupported sigcode detected (reported once).");
     return 0;
 }
 
@@ -320,7 +332,10 @@ void SiginfoLinuxToB(const siginfo_t &linuxSiginfo, haiku_siginfo_t &siginfo)
     if ((linuxSiginfo.si_signo == SIGPOLL || linuxSiginfo.si_signo == SIGIO)
         && linuxSiginfo.si_band)
     {
-        trace("SiginfoLinuxToB: si_band conversion unimplemented.");
+        // Once per process, for the same reason as above.
+        static int reported = 0;
+        if (__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED) == 0)
+            trace("SiginfoLinuxToB: si_band conversion unimplemented (reported once).");
     }
     // The union should be the same.
     haiku_siginfo_set_si_value(siginfo, (const haiku_sigval&)linuxSiginfo.si_value);

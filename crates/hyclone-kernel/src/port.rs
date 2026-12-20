@@ -174,14 +174,16 @@ impl Port {
     /// Takes the oldest message (`read_port_etc`), waiting up to `timeout`
     /// for one.
     ///
-    /// As in the C++ server, a closed port still hands out its remaining
-    /// messages, and a read on a closed, empty port waits for its timeout
-    /// (ARCHITECTURE.md §15).
+    /// A closed port still hands out its remaining messages; once it is
+    /// closed and empty a read fails at once, and `close_port` wakes the
+    /// readers waiting on it (the system's `port.cpp:read_port_etc`, which
+    /// checks "closed and empty" before it waits and again after every
+    /// wake-up, and `close_port`, which notifies `read_condition`).
     ///
     /// # Errors
     ///
     /// `B_WOULD_BLOCK` or `B_TIMED_OUT` when no message comes;
-    /// `B_BAD_PORT_ID` when the port is deleted.
+    /// `B_BAD_PORT_ID` when the port is deleted, or closed and empty.
     pub fn read(&self, timeout: Timeout, workers: &Workers) -> Result<Message, Status> {
         let state = self.wait_for_message(timeout, workers)?;
         let mut state = state;
@@ -223,16 +225,22 @@ impl Port {
         timeout: Timeout,
         workers: &Workers,
     ) -> Result<MutexGuard<'_, State>, Status> {
+        // Closed and empty: nothing will ever come
+        // (`port.cpp:read_port_etc`, `_get_port_message_info_etc`).
+        let gone = |s: &State| s.deleted || (s.closed && s.messages.is_empty());
         let mut state = self.lock();
+        if gone(&state) {
+            return Err(Status::BAD_PORT_ID);
+        }
         if state.messages.is_empty() {
             if timeout == Timeout::Immediate {
                 return Err(Status::WOULD_BLOCK);
             }
             state = self.wait(state, &self.readable, timeout, workers, |s| {
-                !s.messages.is_empty()
+                s.closed || !s.messages.is_empty()
             });
         }
-        if state.deleted {
+        if gone(&state) {
             return Err(Status::BAD_PORT_ID);
         }
         if state.messages.is_empty() {
@@ -242,16 +250,21 @@ impl Port {
     }
 
     /// Stops further writes (`close_port`); queued messages stay readable.
+    /// Every waiting writer, and every reader once the queue is empty, fails
+    /// with `B_BAD_PORT_ID`. Closing a closed port succeeds again, as the
+    /// system's `port.cpp:close_port` does (it only sets the capacity to 0
+    /// and notifies both conditions).
     ///
     /// # Errors
     ///
-    /// `B_BAD_PORT_ID` when already closed or deleted.
+    /// `B_BAD_PORT_ID` when deleted.
     pub fn close(&self) -> Result<(), Status> {
         let mut state = self.lock();
-        if state.closed || state.deleted {
+        if state.deleted {
             return Err(Status::BAD_PORT_ID);
         }
         state.closed = true;
+        self.readable.notify_all();
         self.writable.notify_all();
         Ok(())
     }
@@ -296,8 +309,14 @@ impl Port {
         PortInfo {
             team: state.team,
             name: state.name.clone(),
-            // At most MAX_QUEUE_LENGTH, so it fits.
-            capacity: i32::try_from(state.capacity).unwrap_or(MAX_QUEUE_LENGTH),
+            // A closed port's capacity is 0 (`port.cpp:close_port` closes
+            // it so, and `fill_port_info` reports it); otherwise at most
+            // MAX_QUEUE_LENGTH, so it fits.
+            capacity: if state.closed {
+                0
+            } else {
+                i32::try_from(state.capacity).unwrap_or(MAX_QUEUE_LENGTH)
+            },
             queue_count: i32::try_from(state.messages.len()).unwrap_or(i32::MAX),
             total_count: state.total_count,
         }

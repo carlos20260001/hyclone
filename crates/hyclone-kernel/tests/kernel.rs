@@ -184,18 +184,45 @@ fn closed_port_keeps_its_messages() {
     port.write(message(1, b"x"), Timeout::Immediate, &workers)
         .unwrap();
     port.close().unwrap();
-    assert_eq!(port.close(), Err(Status::BAD_PORT_ID));
+    // Closing again succeeds, as `port.cpp:close_port` does.
+    assert_eq!(port.close(), Ok(()));
+    assert_eq!(port.info().capacity, 0);
     assert_eq!(
         port.write(message(2, b""), Timeout::Immediate, &workers),
         Err(Status::BAD_PORT_ID)
     );
+    assert_eq!(port.buffer_size(Timeout::Immediate, &workers), Ok(1));
     assert_eq!(port.read(Timeout::Immediate, &workers).unwrap().code, 1);
-    // The C++ server's behaviour, kept for parity (ARCHITECTURE.md §15): a
-    // closed, empty port times out instead of failing at once.
-    assert_eq!(
-        port.read(Timeout::After(SHORT), &workers).err(),
-        Some(Status::TIMED_OUT)
-    );
+    // Closed and empty: every read fails at once, whatever its timeout
+    // (`port.cpp:read_port_etc`, `_get_port_message_info_etc`).
+    for timeout in [Timeout::Immediate, Timeout::After(SHORT), Timeout::Never] {
+        assert_eq!(
+            port.read(timeout, &workers).err(),
+            Some(Status::BAD_PORT_ID)
+        );
+        assert_eq!(
+            port.buffer_size(timeout, &workers),
+            Err(Status::BAD_PORT_ID)
+        );
+    }
+}
+
+#[test]
+fn closing_a_port_wakes_its_readers() {
+    let workers = Workers::new(4);
+    let port = Arc::new(Port::new(1, 1, "c").unwrap());
+    let reader = {
+        let (port, workers) = (Arc::clone(&port), workers.clone());
+        thread::spawn(move || workers.run(|| port.read(Timeout::Never, &workers)))
+    };
+    let looker = {
+        let (port, workers) = (Arc::clone(&port), workers.clone());
+        thread::spawn(move || workers.run(|| port.buffer_size(Timeout::Never, &workers)))
+    };
+    thread::sleep(SHORT);
+    port.close().unwrap();
+    assert_eq!(reader.join().unwrap().err(), Some(Status::BAD_PORT_ID));
+    assert_eq!(looker.join().unwrap(), Err(Status::BAD_PORT_ID));
 }
 
 #[test]
@@ -281,9 +308,10 @@ fn semaphore_waits_and_times_out() {
     };
     thread::sleep(SHORT);
     assert_eq!(sem.waiting(), 1);
-    // The C++ server's count is never negative (ARCHITECTURE.md §15).
-    assert_eq!(sem.count(), 0);
+    // Minus what the waiter wants (`sem.cpp:get_sem_count`).
+    assert_eq!(sem.count(), -2);
     sem.release(1).unwrap();
+    assert_eq!(sem.count(), -1);
     thread::sleep(SHORT);
     assert_eq!(
         sem.waiting(),
@@ -293,6 +321,95 @@ fn semaphore_waits_and_times_out() {
     sem.release(1).unwrap();
     assert_eq!(waiter.join().unwrap(), Ok(()));
     assert_eq!(sem.count(), 0);
+}
+
+/// Spawns a thread waiting for `count` units of `sem`, and waits until it
+/// is queued.
+fn queue_waiter(
+    sem: &Arc<Semaphore>,
+    workers: &Workers,
+    count: i32,
+) -> thread::JoinHandle<Result<(), Status>> {
+    let before = sem.waiting();
+    let waiter = {
+        let (sem, workers) = (Arc::clone(sem), workers.clone());
+        thread::spawn(move || workers.run(|| sem.acquire(count, Timeout::Never, &workers)))
+    };
+    while sem.waiting() == before {
+        thread::sleep(Duration::from_millis(1));
+    }
+    waiter
+}
+
+/// The system's `sem_acquire_test1`: with one unit, a waiter for 2 queued
+/// first holds up a later waiter for 1 (`sem.cpp:switch_sem_etc`), the
+/// count reports what they wait for, and when the first gives up its
+/// place the unit goes to the next in order (`remove_thread_from_sem`).
+#[test]
+fn semaphore_waiters_are_served_in_order() {
+    let workers = Workers::new(8);
+    let sem = Arc::new(Semaphore::new(1, 1, "fifo").unwrap());
+    let (first_tx, first_rx) = mpsc::channel();
+    let first = {
+        let (sem, workers) = (Arc::clone(&sem), workers.clone());
+        thread::spawn(move || {
+            workers.run(|| {
+                first_tx
+                    .send(sem.acquire(2, Timeout::After(SHORT * 4), &workers))
+                    .unwrap();
+            });
+        })
+    };
+    while sem.waiting() == 0 {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let second = queue_waiter(&sem, &workers, 1);
+    let third = queue_waiter(&sem, &workers, 2);
+    assert_eq!(sem.count(), -4);
+    // The first gives up (here: its timeout): the second gets the unit,
+    // the third still waits.
+    assert_eq!(first_rx.recv().unwrap(), Err(Status::TIMED_OUT));
+    first.join().unwrap();
+    assert_eq!(second.join().unwrap(), Ok(()));
+    assert_eq!(sem.waiting(), 1);
+    assert_eq!(sem.count(), -2);
+    sem.release(2).unwrap();
+    assert_eq!(third.join().unwrap(), Ok(()));
+    assert_eq!(sem.count(), 0);
+}
+
+/// `B_RELEASE_ALL` wakes every waiter with what it asked for and leaves
+/// nothing over; a negative count is the status they get; and
+/// `B_RELEASE_IF_WAITING_ONLY` drops units nobody waits for
+/// (`sem.cpp:release_sem_etc`).
+#[test]
+fn releasing_all_wakes_every_waiter() {
+    let workers = Workers::new(8);
+    let sem = Arc::new(Semaphore::new(1, 0, "all").unwrap());
+    let waiters = [
+        queue_waiter(&sem, &workers, 2),
+        queue_waiter(&sem, &workers, 1),
+    ];
+    assert_eq!(sem.count(), -3);
+    sem.release_etc(0, true, false).unwrap();
+    for waiter in waiters {
+        assert_eq!(waiter.join().unwrap(), Ok(()));
+    }
+    assert_eq!(sem.count(), 0);
+    // Nobody waits: nothing to release.
+    sem.release_etc(0, true, false).unwrap();
+    sem.release_etc(3, false, true).unwrap();
+    assert_eq!(sem.count(), 0);
+
+    let waiter = queue_waiter(&sem, &workers, 1);
+    sem.release_etc(haiku_abi::B_INTERRUPTED, true, false)
+        .unwrap();
+    assert_eq!(
+        waiter.join().unwrap(),
+        Err(Status::from_code(haiku_abi::B_INTERRUPTED))
+    );
+    assert_eq!(sem.count(), 0);
+    assert_eq!(sem.release_etc(0, false, false), Err(Status::BAD_VALUE));
 }
 
 #[test]

@@ -103,8 +103,8 @@ fn a_semaphore_waiter_gives_its_slot_back_and_retakes_it_unlocked() {
 }
 
 /// Two waiters and two releases of one unit: both waiters get a unit,
-/// whatever the order (`release` wakes everyone; a waiter that finds no
-/// unit waits again).
+/// whatever the order (`release` hands each unit to the head of the
+/// queue, or keeps it free for a waiter not yet queued).
 #[test]
 fn every_released_unit_reaches_a_semaphore_waiter() {
     check(|| {
@@ -124,6 +124,60 @@ fn every_released_unit_reaches_a_semaphore_waiter() {
         for waiter in waiters {
             assert_eq!(waiter.join().unwrap(), Ok(()));
         }
+        assert_eq!(semaphore.count(), 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Waiters for 2 and for 1 on a semaphore with one unit, in either order,
+/// and releases of 2 then 1 on one slot: both are served whatever the
+/// interleaving, and one unit is left (`sem.cpp:release_sem_etc` hands out
+/// only each call's units, so when both wait the second release is what
+/// serves the waiter for 1).
+#[test]
+fn semaphore_waiters_are_served_in_order() {
+    check(|| {
+        let workers = Workers::new(1);
+        let semaphore = Arc::new(Semaphore::new(1, 1, "s").unwrap());
+        let waiters: Vec<_> = [2, 1]
+            .into_iter()
+            .map(|count| {
+                let (workers, semaphore) = (workers.clone(), Arc::clone(&semaphore));
+                thread::spawn(move || {
+                    workers.run(|| semaphore.acquire(count, Timeout::Never, &workers))
+                })
+            })
+            .collect();
+        workers.run(|| semaphore.release(2)).unwrap();
+        workers.run(|| semaphore.release(1)).unwrap();
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), Ok(()));
+        }
+        assert_eq!(semaphore.count(), 1);
+        assert_eq!(semaphore.waiting(), 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// `B_RELEASE_ALL` wakes every waiter, wherever they are, and leaves the
+/// count at 0.
+#[test]
+fn releasing_all_wakes_every_semaphore_waiter() {
+    check(|| {
+        let workers = Workers::new(1);
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiter = {
+            let (workers, semaphore) = (workers.clone(), Arc::clone(&semaphore));
+            thread::spawn(move || workers.run(|| semaphore.acquire(2, Timeout::Never, &workers)))
+        };
+        // A release of all before the waiter queues would release nothing.
+        while semaphore.waiting() == 0 {
+            thread::yield_now();
+        }
+        workers
+            .run(|| semaphore.release_etc(0, true, false))
+            .unwrap();
+        assert_eq!(waiter.join().unwrap(), Ok(()));
         assert_eq!(semaphore.count(), 0);
         assert_eq!(workers.free(), 1);
     });
@@ -237,6 +291,33 @@ fn deleting_or_closing_a_port_wakes_its_waiters() {
         assert_eq!(
             full.read(Timeout::Immediate, &workers).map(|m| m.code),
             Ok(1)
+        );
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Closing an empty port wakes a reader and a looker waiting on it, and
+/// both fail with `B_BAD_PORT_ID` (`port.cpp:close_port` notifies
+/// `read_condition`); a closed, empty port then fails at once.
+#[test]
+fn closing_an_empty_port_wakes_its_readers() {
+    check(|| {
+        let workers = Workers::new(1);
+        let port = Arc::new(Port::new(1, 1, "p").unwrap());
+        let reader = {
+            let (workers, port) = (workers.clone(), Arc::clone(&port));
+            thread::spawn(move || workers.run(|| port.read(Timeout::Never, &workers)))
+        };
+        let looker = {
+            let (workers, port) = (workers.clone(), Arc::clone(&port));
+            thread::spawn(move || workers.run(|| port.message_info(Timeout::Never, &workers)))
+        };
+        workers.run(|| port.close()).unwrap();
+        assert_eq!(reader.join().unwrap(), Err(Status::BAD_PORT_ID));
+        assert_eq!(looker.join().unwrap(), Err(Status::BAD_PORT_ID));
+        assert_eq!(
+            workers.run(|| port.read(Timeout::Never, &workers)),
+            Err(Status::BAD_PORT_ID)
         );
         assert_eq!(workers.free(), 1);
     });

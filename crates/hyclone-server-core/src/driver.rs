@@ -835,6 +835,17 @@ mod tests {
                 C::CreateSem,
                 &[Word(i64::from(u32::MAX)), At(NAME), Small(3)],
             )
+            // A queued waiter that times out, then B_RELEASE_ALL and
+            // B_RELEASE_IF_WAITING_ONLY (`sem.cpp:release_sem_etc`).
+            .call(0, C::CreateSem, &[Small(1), At(NAME), Small(3)])
+            .call(
+                1,
+                C::AcquireSemEtc,
+                &[Recent(0), Small(2), RELATIVE, Small(10)],
+            )
+            .call(0, C::ReleaseSemEtc, &[Recent(1), Small(0), Small(8)])
+            .call(0, C::ReleaseSemEtc, &[Recent(2), Small(1), Small(16)])
+            .call(0, C::GetSemCount, &[Recent(3), At(OUT)])
     }
 
     fn areas() -> Seed {

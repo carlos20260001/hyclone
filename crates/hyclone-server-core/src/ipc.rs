@@ -37,6 +37,13 @@
 //!   (`id + 1`) does whenever two ports have consecutive ids.
 //! - Deleting one of two ports with the same name leaves the other findable
 //!   (the C++ name map forgets the name altogether).
+//! - Since C3, as the system's kernel: port reads on a closed, empty port
+//!   fail at once, `close_port` wakes readers and may be repeated, ports
+//!   take `B_ABSOLUTE_TIMEOUT`, semaphore waiters are served in order with
+//!   a negative count while they wait, `B_RELEASE_ALL` and
+//!   `B_RELEASE_IF_WAITING_ONLY` work, and a relative timeout at or below
+//!   0 is `B_WOULD_BLOCK` (ARCHITECTURE.md, "C3: ports, semaphores and
+//!   waits as the system's kernel").
 
 use std::{
     collections::{BTreeSet, HashMap, hash_map::Entry},
@@ -44,7 +51,9 @@ use std::{
     sync::Arc,
 };
 
-use haiku_abi::{B_ABSOLUTE_TIMEOUT, B_DO_NOT_RESCHEDULE, B_RELATIVE_TIMEOUT, B_TIMEOUT};
+use haiku_abi::{
+    B_ABSOLUTE_TIMEOUT, B_RELATIVE_TIMEOUT, B_RELEASE_ALL, B_RELEASE_IF_WAITING_ONLY, B_TIMEOUT,
+};
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
     IdTable, MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Semaphore, Status,
@@ -362,28 +371,47 @@ pub(crate) fn write<T: Plain>(process: &Process, address: i64, value: &T) -> Res
         .map_err(|_| Status::BAD_ADDRESS)
 }
 
-/// A port call's timeout: relative with `B_TIMEOUT`, otherwise none (the
-/// C++ server ignores `B_ABSOLUTE_TIMEOUT` on ports).
+/// A port call's timeout, as the system's `port.cpp` reads it
+/// (`read_port_etc`, `writev_port_etc`, `_get_port_message_info_etc`):
+/// relative with `B_TIMEOUT` (`B_RELATIVE_TIMEOUT`), where a timeout at or
+/// below 0 does not wait (`B_WOULD_BLOCK`); absolute with
+/// `B_ABSOLUTE_TIMEOUT`; otherwise none. (The C++ server ignores
+/// `B_ABSOLUTE_TIMEOUT` and answers a negative relative timeout with
+/// `B_TIMED_OUT`.)
 fn port_timeout(server: &Server, flags: u32, timeout: i64) -> Timeout {
     guest::limit(
         server,
         if flags & B_TIMEOUT != 0 {
-            Timeout::relative_micros(timeout)
+            if timeout <= 0 {
+                Timeout::Immediate
+            } else {
+                Timeout::relative_micros(timeout)
+            }
+        } else if flags & B_ABSOLUTE_TIMEOUT != 0 {
+            Timeout::absolute_micros(timeout, sys::monotonic_micros())
         } else {
             Timeout::Never
         },
     )
 }
 
-/// `acquire_sem_etc`'s timeout. Only the relative and absolute flags are
-/// accepted, and not both.
+/// `acquire_sem_etc`'s timeout, as the system's `sem.cpp:switch_sem_etc`
+/// reads it: both timeout flags together are `B_BAD_VALUE`; a relative
+/// timeout at or below 0 does not wait (`B_WOULD_BLOCK`); an absolute one
+/// in the past fails with `B_TIMED_OUT`. Other flags are accepted:
+/// `B_CAN_INTERRUPT` is what the system's `_user_acquire_sem_etc` sets for
+/// every guest call anyway. (The C++ server refuses every other flag.)
 fn semaphore_timeout(flags: u32, timeout: i64) -> Result<Timeout, Status> {
     let both = B_RELATIVE_TIMEOUT | B_ABSOLUTE_TIMEOUT;
-    if flags & !both != 0 || flags & both == both {
+    if flags & both == both {
         return Err(Status::BAD_VALUE);
     }
     Ok(if flags & B_RELATIVE_TIMEOUT != 0 {
-        Timeout::relative_micros(timeout)
+        if timeout <= 0 {
+            Timeout::Immediate
+        } else {
+            Timeout::relative_micros(timeout)
+        }
     } else if flags & B_ABSOLUTE_TIMEOUT != 0 {
         Timeout::absolute_micros(timeout, sys::monotonic_micros())
     } else {
@@ -530,12 +558,16 @@ fn acquire_sem(
     sem.acquire(count, timeout, &server.workers)
 }
 
+/// `release_sem_etc`, with the system's flags (`sem.cpp:release_sem_etc`):
+/// `B_RELEASE_ALL`, `B_RELEASE_IF_WAITING_ONLY`; `B_DO_NOT_RESCHEDULE` and
+/// unknown flags change nothing here. The count is the system's `int32`.
 fn release_sem(server: &Server, id: i32, count: u32, flags: u32) -> Result<(), Status> {
     let sem = semaphore(server, id)?;
-    if flags & !B_DO_NOT_RESCHEDULE != 0 {
-        return Err(Status::BAD_VALUE);
-    }
-    sem.release(i32::try_from(count).map_err(|_| Status::BAD_VALUE)?)
+    sem.release_etc(
+        count.cast_signed(),
+        flags & B_RELEASE_ALL != 0,
+        flags & B_RELEASE_IF_WAITING_ONLY != 0,
+    )
 }
 
 fn get_sem_count(server: &Server, pid: i32, id: i32, address: i64) -> Result<(), Status> {
