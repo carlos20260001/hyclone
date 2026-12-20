@@ -1,4 +1,4 @@
-use std::{sync::PoisonError, time::Instant};
+use std::{collections::VecDeque, sync::PoisonError, time::Instant};
 
 use crate::{
     Status, Timeout, Workers,
@@ -17,16 +17,67 @@ pub struct SemaphoreInfo {
     pub count: i32,
 }
 
+/// One thread waiting in [`Semaphore::acquire`] (the system's
+/// `queued_thread`).
+#[derive(Debug, Clone, Copy)]
+struct Waiter {
+    ticket: u64,
+    count: i32,
+}
+
 #[derive(Debug)]
 struct State {
     team: i32,
     name: Vec<u8>,
+    /// The system's `u.used.count`: the free units less what the queued
+    /// waiters asked for, so negative while anyone waits.
     count: i32,
-    waiting: i32,
+    /// The system's `u.used.net_count`: the free units, not counting
+    /// units already handed to woken waiters.
+    net_count: i32,
+    /// Waiters in arrival order; the head is served first.
+    queue: VecDeque<Waiter>,
+    /// Waiters handed their units (or a status) and not yet returned.
+    woken: Vec<(u64, Result<(), Status>)>,
+    next_ticket: u64,
     deleted: bool,
 }
 
-/// A counting semaphore.
+impl State {
+    /// Hands the head waiter its units with `status` and takes it out of
+    /// the queue.
+    fn wake_head(&mut self, status: Result<(), Status>) {
+        if let Some(head) = self.queue.pop_front() {
+            self.woken.push((head.ticket, status));
+        }
+    }
+
+    /// Takes waiter `ticket` out of the queue after its wait failed, gives
+    /// its units back, and serves the waiters behind it that can now be
+    /// served, in order (`sem.cpp:remove_thread_from_sem`).
+    fn remove_waiter(&mut self, ticket: u64) {
+        let Some(at) = self.queue.iter().position(|w| w.ticket == ticket) else {
+            return;
+        };
+        let Some(waiter) = self.queue.remove(at) else {
+            return;
+        };
+        // Its units were taken off `count` when it queued.
+        self.count = self.count.saturating_add(waiter.count);
+        while let Some(&head) = self.queue.front() {
+            if head.count > self.net_count {
+                break;
+            }
+            self.net_count -= head.count;
+            self.wake_head(Ok(()));
+        }
+    }
+}
+
+/// A counting semaphore, as the system's `sem.cpp` keeps one: waiters
+/// queue in order and are served in order (a waiter that wants more than
+/// is free holds up the ones behind it), and the count goes below zero by
+/// what the waiters ask for.
 #[derive(Debug)]
 pub struct Semaphore {
     state: Mutex<State>,
@@ -48,7 +99,10 @@ impl Semaphore {
                 team,
                 name: truncate_name(name.as_ref()),
                 count,
-                waiting: 0,
+                net_count: count,
+                queue: VecDeque::new(),
+                woken: Vec::new(),
+                next_ticket: 0,
                 deleted: false,
             }),
             released: Condvar::new(),
@@ -59,14 +113,18 @@ impl Semaphore {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes `count` units (`acquire_sem_etc`), waiting up to `timeout` for
-    /// them.
+    /// Takes `count` units (`acquire_sem_etc`), waiting up to `timeout`
+    /// for them, behind the waiters already queued
+    /// (`sem.cpp:switch_sem_etc`). A wait that ends without the units
+    /// gives its place up and lets the waiters behind it through
+    /// (`remove_thread_from_sem`).
     ///
     /// # Errors
     ///
     /// `B_WOULD_BLOCK` (no wait) or `B_TIMED_OUT` when the units do not come;
     /// `B_BAD_SEM_ID` when the semaphore is deleted; `B_BAD_VALUE` for a count
-    /// below 1.
+    /// below 1, or one the count cannot take; a status
+    /// [`Semaphore::release`] hands out with `B_RELEASE_ALL`.
     pub fn acquire(&self, count: i32, timeout: Timeout, workers: &Workers) -> Result<(), Status> {
         if count < 1 {
             return Err(Status::BAD_VALUE);
@@ -75,68 +133,155 @@ impl Semaphore {
         if state.deleted {
             return Err(Status::BAD_SEM_ID);
         }
-        if state.count >= count {
-            state.count -= count;
+        let left_over = state.count.checked_sub(count).ok_or(Status::BAD_VALUE)?;
+        if left_over >= 0 {
+            state.count = left_over;
+            state.net_count -= count;
             return Ok(());
         }
+        let deadline = timeout.deadline();
         if timeout == Timeout::Immediate {
             return Err(Status::WOULD_BLOCK);
         }
+        if deadline.is_some_and(|d| d <= Instant::now()) {
+            return Err(Status::TIMED_OUT);
+        }
 
-        let deadline = timeout.deadline();
+        state.count = left_over;
+        let ticket = state.next_ticket;
+        state.next_ticket = state.next_ticket.wrapping_add(1);
+        state.queue.push_back(Waiter { ticket, count });
         loop {
             let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-            if left.is_some_and(|left| left.is_zero()) {
-                return Err(Status::TIMED_OUT);
+            if !left.is_some_and(|left| left.is_zero()) {
+                // One wait with the worker slot given back, and the lock
+                // released before the slot is taken again (see
+                // `Port::wait`); then the state is locked anew and
+                // checked again.
+                let released = &self.released;
+                workers.blocking(move || {
+                    // The guard is dropped either way, poisoned or not.
+                    match left {
+                        None => drop(released.wait(state)),
+                        Some(left) => drop(released.wait_timeout(state, left)),
+                    }
+                });
+                state = self.lock();
             }
-            // One wait with the worker slot given back, and the lock released
-            // before the slot is taken again (see `Port::wait`); then the
-            // state is locked anew and checked again.
-            state.waiting += 1;
-            let released = &self.released;
-            workers.blocking(move || {
-                // The guard is dropped either way, poisoned or not.
-                match left {
-                    None => drop(released.wait(state)),
-                    Some(left) => drop(released.wait_timeout(state, left)),
-                }
-            });
-            state = self.lock();
-            state.waiting -= 1;
 
+            if let Some(at) = state.woken.iter().position(|(t, _)| *t == ticket) {
+                return state.woken.swap_remove(at).1;
+            }
             if state.deleted {
                 return Err(Status::BAD_SEM_ID);
             }
-            if state.count >= count {
-                state.count -= count;
-                return Ok(());
+            if deadline.is_some_and(|d| d <= Instant::now()) {
+                state.remove_waiter(ticket);
+                self.released.notify_all();
+                return Err(Status::TIMED_OUT);
             }
         }
     }
 
-    /// Gives back `count` units (`release_sem_etc`) and wakes every waiter;
-    /// whichever can take its units first does (as the C++ server does).
+    /// Gives back `count` units (`release_sem_etc`), serving the waiters
+    /// in order (`sem.cpp:release_sem_etc`): the head takes its units if
+    /// the free ones suffice, and a head that wants more holds up the rest.
+    ///
+    /// With `release_all` (`B_RELEASE_ALL`), exactly what the waiters ask
+    /// for is released and every one of them is woken; a negative `count`
+    /// is then the status they get. With `if_waiting_only`
+    /// (`B_RELEASE_IF_WAITING_ONLY`), units nobody waits for are dropped.
     ///
     /// # Errors
     ///
-    /// `B_BAD_SEM_ID` when deleted; `B_BAD_VALUE` for a count below 1 or one
-    /// that would overflow.
-    pub fn release(&self, count: i32) -> Result<(), Status> {
-        if count < 1 {
+    /// `B_BAD_SEM_ID` when deleted; `B_BAD_VALUE` for a count below 1
+    /// (without `release_all`) or one that would overflow.
+    pub fn release_etc(
+        &self,
+        count: i32,
+        release_all: bool,
+        if_waiting_only: bool,
+    ) -> Result<(), Status> {
+        if count <= 0 && !release_all {
             return Err(Status::BAD_VALUE);
         }
         let mut state = self.lock();
         if state.deleted {
             return Err(Status::BAD_SEM_ID);
         }
-        state.count = state.count.checked_add(count).ok_or(Status::BAD_VALUE)?;
-        self.released.notify_all();
+        let mut status = Ok(());
+        let mut count = count;
+        let mut if_waiting_only = if_waiting_only;
+        if release_all {
+            if count < 0 {
+                status = Err(Status::new(count).unwrap_or(Status::BAD_VALUE));
+            }
+            // What the waiters ask for: count is net_count less it.
+            count = state
+                .net_count
+                .checked_sub(state.count)
+                .ok_or(Status::BAD_VALUE)?;
+            if count == 0 {
+                return Ok(());
+            }
+            if_waiting_only = true;
+        }
+        if state.count.checked_add(count).is_none() || state.net_count.checked_add(count).is_none()
+        {
+            return Err(Status::BAD_VALUE);
+        }
+
+        let waiting = state.queue.len();
+        while count > 0 {
+            let Some(&head) = state.queue.front() else {
+                if !if_waiting_only {
+                    state.count += count;
+                    state.net_count += count;
+                }
+                break;
+            };
+            if head.count > state.net_count.saturating_add(count) {
+                state.count += count;
+                state.net_count += count;
+                break;
+            }
+            let delta = count.min(head.count);
+            state.count += delta;
+            state.net_count += delta - head.count;
+            count -= delta;
+            state.wake_head(status);
+        }
+        // The system stops when the released units are used up, even when
+        // the free ones would serve the next waiter: a release of 2 to a
+        // waiter for 2 with 1 unit free leaves a waiter for 1 behind it
+        // waiting for the next release. Here that waiter is served now.
+        // (A deliberate difference, ARCHITECTURE.md §24.7.)
+        while let Some(&head) = state.queue.front() {
+            if head.count > state.net_count {
+                break;
+            }
+            state.net_count -= head.count;
+            state.wake_head(status);
+        }
+        if state.queue.len() != waiting {
+            self.released.notify_all();
+        }
         Ok(())
     }
 
-    /// The count (`get_sem_count`). Like the C++ server, never negative: it
-    /// does not report waiting threads as a negative count
-    /// (ARCHITECTURE.md §15).
+    /// Gives back `count` units (`release_sem`): [`Semaphore::release_etc`]
+    /// without flags.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Semaphore::release_etc`].
+    pub fn release(&self, count: i32) -> Result<(), Status> {
+        self.release_etc(count, false, false)
+    }
+
+    /// The count (`get_sem_count`): the free units, or, while threads
+    /// wait, minus the units they wait for (`sem.cpp:get_sem_count`
+    /// reports `u.used.count`).
     #[must_use]
     pub fn count(&self) -> i32 {
         self.lock().count
@@ -145,13 +290,17 @@ impl Semaphore {
     /// How many threads are waiting.
     #[must_use]
     pub fn waiting(&self) -> i32 {
-        self.lock().waiting
+        i32::try_from(self.lock().queue.len()).unwrap_or(i32::MAX)
     }
 
     /// Marks the semaphore deleted (`delete_sem`) and wakes every waiter;
     /// they fail with `B_BAD_SEM_ID`.
     pub fn delete(&self) {
-        self.lock().deleted = true;
+        let mut state = self.lock();
+        state.deleted = true;
+        // A waiter already handed its units keeps them (`woken`).
+        state.queue.clear();
+        drop(state);
         self.released.notify_all();
     }
 

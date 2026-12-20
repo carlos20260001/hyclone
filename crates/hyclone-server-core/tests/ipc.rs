@@ -177,28 +177,35 @@ fn a_semaphore_counts_and_is_deleted_by_its_owner() {
         guest.call(Call::AcquireSemEtc, &[sem, 3, absolute, 1]),
         err(B_TIMED_OUT)
     );
-    // Both flags at once, an unknown flag, or a zero count: refused.
+    // A negative relative timeout does not wait either
+    // (`sem.cpp:switch_sem_etc`).
+    assert_eq!(
+        guest.call(Call::AcquireSemEtc, &[sem, 3, relative, -5]),
+        err(B_WOULD_BLOCK)
+    );
+    // Both flags at once, or a zero count: refused. B_CAN_INTERRUPT is
+    // accepted, as the system's `_user_acquire_sem_etc` sets it anyway.
     assert_eq!(
         guest.call(Call::AcquireSemEtc, &[sem, 1, relative | absolute, 0]),
-        err(B_BAD_VALUE)
-    );
-    assert_eq!(
-        guest.call(Call::AcquireSemEtc, &[sem, 1, 1, 0]),
         err(B_BAD_VALUE)
     );
     assert_eq!(
         guest.call(Call::AcquireSemEtc, &[sem, 0, 0, 0]),
         err(B_BAD_VALUE)
     );
+    assert_eq!(guest.call(Call::AcquireSemEtc, &[sem, 1, 1, 0]), 0);
+    assert_eq!(guest.sem_count(sem), 1);
+    assert_eq!(guest.call(Call::ReleaseSem, &[sem]), 0);
 
     assert_eq!(guest.call(Call::AcquireSem, &[sem]), 0);
     assert_eq!(guest.sem_count(sem), 1);
     assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 4, 2]), 0);
     assert_eq!(guest.sem_count(sem), 5);
-    assert_eq!(
-        guest.call(Call::ReleaseSemEtc, &[sem, 1, 8]),
-        err(B_BAD_VALUE)
-    );
+    // B_RELEASE_ALL with nobody waiting releases nothing; so does
+    // B_RELEASE_IF_WAITING_ONLY (`sem.cpp:release_sem_etc`).
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 1, 8]), 0);
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 1, 16]), 0);
+    assert_eq!(guest.sem_count(sem), 5);
     assert_eq!(guest.call(Call::ReleaseSem, &[sem]), 0);
     assert_eq!(guest.sem_count(sem), 6);
 
@@ -236,6 +243,36 @@ fn an_absolute_timeout_waits_until_its_moment() {
         err(B_TIMED_OUT)
     );
     assert!(start.elapsed() >= Duration::from_millis(90));
+}
+
+/// The system's `sem_acquire_test1`, over the socket: with one unit, a
+/// waiter for 2 holds up a later waiter for 1, and `get_sem_count` reports
+/// minus what they wait for (`sem.cpp:switch_sem_etc`, `get_sem_count`).
+#[test]
+fn semaphore_waiters_queue_in_order() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let sem = guest.create_sem(1, b"fifo");
+    let waiter = |count: i64| {
+        let path = harness.path.clone();
+        thread::spawn(move || Client::connect(&path).call(Call::AcquireSemEtc, &[sem, count, 0, 0]))
+    };
+    let first = waiter(2);
+    thread::sleep(Duration::from_millis(50));
+    let second = waiter(1);
+    thread::sleep(Duration::from_millis(50));
+    let third = waiter(2);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(guest.sem_count(sem), -4);
+    assert!(!second.is_finished(), "a later waiter went first");
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 1, 0]), 0);
+    assert_eq!(first.join().unwrap(), 0);
+    assert_eq!(guest.sem_count(sem), -3);
+    // B_RELEASE_ALL serves everyone left.
+    assert_eq!(guest.call(Call::ReleaseSemEtc, &[sem, 0, 8]), 0);
+    assert_eq!(second.join().unwrap(), 0);
+    assert_eq!(third.join().unwrap(), 0);
+    assert_eq!(guest.sem_count(sem), 0);
 }
 
 #[test]

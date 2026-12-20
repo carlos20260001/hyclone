@@ -32,9 +32,18 @@ const EXPECTED_DIFFERENCES: &[&str] = &[
     "get_next_port_info: walk",
     // Deleting one of two same-named ports leaves the other findable.
     "find_port: twin after deleting the first",
-    // A negative relative timeout: B_TIMED_OUT at once, as on ports; the
-    // C++ server's semaphore never answers it.
+    // A negative relative timeout: B_WOULD_BLOCK at once, as the system's
+    // `sem.cpp:switch_sem_etc` answers; the C++ server's semaphore never
+    // answers it.
     "acquire_sem_etc: negative relative",
+    // B_CAN_INTERRUPT is accepted, as the system's `_user_acquire_sem_etc`
+    // sets it for every call; the C++ server refuses it. The unit it took
+    // is then missing for the next step.
+    "acquire_sem_etc: B_CAN_INTERRUPT",
+    "acquire_sem_etc: 1 of 1, no wait",
+    // B_RELEASE_ALL is accepted (`sem.cpp:release_sem_etc`); the C++ server
+    // refuses it.
+    "release_sem_etc: B_RELEASE_ALL",
     // Closing a closed port succeeds, as the system's `port.cpp:close_port`
     // does; the C++ server answers B_BAD_PORT_ID.
     "close_port: twice",

@@ -103,8 +103,8 @@ fn a_semaphore_waiter_gives_its_slot_back_and_retakes_it_unlocked() {
 }
 
 /// Two waiters and two releases of one unit: both waiters get a unit,
-/// whatever the order (`release` wakes everyone; a waiter that finds no
-/// unit waits again).
+/// whatever the order (`release` hands each unit to the head of the
+/// queue, or keeps it free for a waiter not yet queued).
 #[test]
 fn every_released_unit_reaches_a_semaphore_waiter() {
     check(|| {
@@ -124,6 +124,58 @@ fn every_released_unit_reaches_a_semaphore_waiter() {
         for waiter in waiters {
             assert_eq!(waiter.join().unwrap(), Ok(()));
         }
+        assert_eq!(semaphore.count(), 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// Waiters for 2 and for 1 on a semaphore with one unit, in either order,
+/// and a release of 2 on one slot: both are served, whatever the
+/// interleaving, and nothing is left over (FIFO hand-off,
+/// `sem.cpp:release_sem_etc`).
+#[test]
+fn semaphore_waiters_are_served_in_order() {
+    check(|| {
+        let workers = Workers::new(1);
+        let semaphore = Arc::new(Semaphore::new(1, 1, "s").unwrap());
+        let waiters: Vec<_> = [2, 1]
+            .into_iter()
+            .map(|count| {
+                let (workers, semaphore) = (workers.clone(), Arc::clone(&semaphore));
+                thread::spawn(move || {
+                    workers.run(|| semaphore.acquire(count, Timeout::Never, &workers))
+                })
+            })
+            .collect();
+        workers.run(|| semaphore.release(2)).unwrap();
+        for waiter in waiters {
+            assert_eq!(waiter.join().unwrap(), Ok(()));
+        }
+        assert_eq!(semaphore.count(), 0);
+        assert_eq!(semaphore.waiting(), 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// `B_RELEASE_ALL` wakes every waiter, wherever they are, and leaves the
+/// count at 0.
+#[test]
+fn releasing_all_wakes_every_semaphore_waiter() {
+    check(|| {
+        let workers = Workers::new(1);
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiter = {
+            let (workers, semaphore) = (workers.clone(), Arc::clone(&semaphore));
+            thread::spawn(move || workers.run(|| semaphore.acquire(2, Timeout::Never, &workers)))
+        };
+        // A release of all before the waiter queues would release nothing.
+        while semaphore.waiting() == 0 {
+            thread::yield_now();
+        }
+        workers
+            .run(|| semaphore.release_etc(0, true, false))
+            .unwrap();
+        assert_eq!(waiter.join().unwrap(), Ok(()));
         assert_eq!(semaphore.count(), 0);
         assert_eq!(workers.free(), 1);
     });
