@@ -56,8 +56,8 @@ use haiku_abi::{
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
-    IdTable, MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Semaphore, Status,
-    TeamId, Teams, Timeout, Wait,
+    Calls, IdTable, MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Semaphore,
+    Status, TeamId, Teams, Timeout, Wait,
 };
 use hyclone_proto::ServercallId;
 
@@ -180,12 +180,18 @@ pub(crate) struct Orphans {
     files: area::Released,
     /// Host watches of the team's node monitor listeners, given back.
     watches: crate::node_monitor::Unwatch,
+    /// The calls of the team's connections, closed once the locks are
+    /// released, so a dead guest's waits end (ARCHITECTURE.md §25).
+    calls: Vec<Arc<Calls>>,
     /// Delivered last, when the fields above are done with.
     pub(crate) notices: Notices,
 }
 
 impl Drop for Orphans {
     fn drop(&mut self) {
+        for calls in self.calls.drain(..) {
+            calls.close();
+        }
         for port in self.ports.drain(..) {
             port.delete();
         }
@@ -209,6 +215,14 @@ impl Server {
         let removed = teams.remove_team(TeamId(pid));
         crate::fs_calls::team_removed_locked(self, pid);
         let mut orphans = self.orphan_objects(pid);
+        // Every connection of the team (teams → connections; a thread's
+        // `calls` are its primary connection's): their calls end as killed.
+        orphans.calls = self
+            .connections()
+            .values()
+            .filter(|c| c.pid == pid)
+            .map(|c| Arc::clone(&c.calls))
+            .collect();
         let nub_port = removed.as_ref().map_or(-1, |t| t.info.debugger_nub_port);
         let (debugger, nub) = self.end_debugging_locked(pid, nub_port);
         orphans.ports.extend(nub);
@@ -241,6 +255,7 @@ impl Server {
             semaphores,
             files,
             watches: crate::node_monitor::Unwatch::default(),
+            calls: Vec::new(),
             notices: Notices::new(self),
         }
     }

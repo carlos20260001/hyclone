@@ -87,6 +87,9 @@ struct CallState {
     pending: Option<(u64, Interruption)>,
     /// What the running call waits on now.
     waiting: Option<Arc<dyn Wake>>,
+    /// The connection's team is gone: every call, running or to come, is
+    /// interrupted as by a kill ([`Calls::close`]).
+    closed: bool,
 }
 
 /// The calls of one connection, as far as interrupting them goes.
@@ -103,6 +106,7 @@ impl fmt::Debug for Calls {
             .field("running", &state.running)
             .field("pending", &state.pending)
             .field("waiting", &state.waiting.is_some())
+            .field("closed", &state.closed)
             .finish()
     }
 }
@@ -198,11 +202,34 @@ impl Calls {
         true
     }
 
+    /// The connection's team is gone (its process died, or it was
+    /// removed): the running call and every later one are interrupted as
+    /// by a kill, so a dead guest's waits end at once and give back what
+    /// they hold (their slot, copies of its descriptors). The object waited
+    /// on is woken after this lock is released.
+    pub fn close(&self) {
+        let wake = {
+            let mut state = self.lock();
+            state.closed = true;
+            if state.running {
+                state.waiting.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(wake) = wake {
+            wake.wake();
+        }
+    }
+
     /// The running call's interruption, if one came that ends a wait of
     /// kind `level`.
     #[must_use]
     pub fn interrupted(&self, level: Interruptible) -> Option<Interruption> {
         let state = self.lock();
+        if state.closed && state.running && level.by(Interruption::Kill) {
+            return Some(Interruption::Kill);
+        }
         match state.pending {
             Some((call, why)) if state.running && call == state.current && level.by(why) => {
                 Some(why)
@@ -340,6 +367,24 @@ mod tests {
         drop(running);
         assert!(calls.is_idle());
         assert!(!calls.interrupt(3, Interruption::Kill));
+    }
+
+    #[test]
+    fn a_closed_connection_interrupts_every_call_as_a_kill() {
+        let calls = Calls::after(1);
+        let running = calls.begin();
+        calls.close();
+        assert_eq!(
+            calls.interrupted(Interruptible::ByKill),
+            Some(Interruption::Kill)
+        );
+        assert_eq!(calls.interrupted(Interruptible::Never), None);
+        drop(running);
+        let _later = calls.begin();
+        assert_eq!(
+            calls.interrupted(Interruptible::BySignal),
+            Some(Interruption::Kill)
+        );
     }
 
     #[test]

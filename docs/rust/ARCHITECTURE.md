@@ -2076,6 +2076,16 @@ interruption against the next call; a port reader leaving the message;
 block, unblock and interruption agreeing on `wait_status`; a selection
 wait against a release and an interruption.
 
+- **A guest that dies** without telling the server (SIGKILL, a crash):
+  removing its team (the reaper's sweep, connect's sweep, the last
+  disconnect) closes the calls of each of the team's connections
+  (`Calls::close`, collected under the teams lock and run when the team's
+  orphans are dropped, after the locks are released). Every
+  interruptible wait, running or to come, then ends as killed and lets go
+  of its slot and of the copies of the guest's descriptors. The waits
+  nothing interrupts end with the team (fork unlock, exec) or at their
+  timeout (requests).
+
 ### wait_for_objects
 
 `wait_for_objects(infos, count, flags, timeout)` follows
