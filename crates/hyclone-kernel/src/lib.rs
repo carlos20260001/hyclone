@@ -13,6 +13,8 @@
 //!   (suspension, `block_thread`, `send_data`, the fork unlock, `exec`).
 //! - [`Calls`] and [`Wait`]: interruptible waits, ended by a caught signal
 //!   or a kill of the waiting thread (ARCHITECTURE.md §25).
+//! - [`Selection`]: one `wait_for_objects` call's entries, which
+//!   semaphores, ports and threads report their events to.
 //! - [`Areas`]: the records of guest memory areas and the files that back
 //!   shared ones.
 //! - [`Ring`]: the messaging areas' command ring, and [`Deliveries`], the
@@ -34,6 +36,7 @@ mod interrupt;
 mod log;
 mod messaging;
 mod port;
+mod select;
 mod semaphore;
 mod status;
 mod sync;
@@ -61,6 +64,11 @@ pub use messaging::{
     AREA_SIZE, AreaMemory, LOCK_COUNTER, Ring, SEND_MESSAGE, fits, init_header, send_message_data,
 };
 pub use port::{MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo};
+pub use select::{
+    ALWAYS_SELECTED, EVENT_ACQUIRE_SEMAPHORE, EVENT_DISCONNECTED, EVENT_ERROR,
+    EVENT_HIGH_PRIORITY_READ, EVENT_HIGH_PRIORITY_WRITE, EVENT_INVALID, EVENT_PRIORITY_READ,
+    EVENT_PRIORITY_WRITE, EVENT_READ, EVENT_WRITE, Selection,
+};
 pub use semaphore::{Semaphore, SemaphoreInfo};
 pub use status::{Status, status_word};
 pub use team::{GuestIds, Team, TeamId, Teams, Thread, ThreadId};

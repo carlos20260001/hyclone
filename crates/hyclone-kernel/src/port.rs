@@ -7,6 +7,7 @@ use std::{
 use crate::{
     Status, Timeout,
     interrupt::{Wait, Wake},
+    select::{EVENT_INVALID, EVENT_READ, EVENT_WRITE, Selection, Selectors},
     sync::{Condvar, Mutex, MutexGuard},
 };
 
@@ -71,6 +72,22 @@ struct State {
     messages: VecDeque<Message>,
     closed: bool,
     deleted: bool,
+    /// The `wait_for_objects` calls watching it (`select_infos`).
+    selectors: Selectors,
+}
+
+impl State {
+    /// What is true of the port now, for a selection (`select_port`).
+    fn events(&self) -> u16 {
+        let mut events = 0;
+        if !self.messages.is_empty() {
+            events |= EVENT_READ;
+        }
+        if self.messages.len() < self.capacity {
+            events |= EVENT_WRITE;
+        }
+        events
+    }
 }
 
 /// A port: a bounded queue of messages between teams.
@@ -104,6 +121,7 @@ impl Port {
                 messages: VecDeque::new(),
                 closed: false,
                 deleted: false,
+                selectors: Selectors::default(),
             }),
             readable: Condvar::new(),
             writable: Condvar::new(),
@@ -192,6 +210,7 @@ impl Port {
             return Err(Status::TIMED_OUT);
         }
         state.messages.push_back(message);
+        state.selectors.notify(EVENT_READ);
         self.readable.notify_one();
         Ok(())
     }
@@ -219,6 +238,7 @@ impl Port {
         let mut state = state;
         let message = state.messages.pop_front().ok_or(Status::TIMED_OUT)?;
         state.total_count = state.total_count.wrapping_add(1);
+        state.selectors.notify(EVENT_WRITE);
         self.writable.notify_one();
         Ok(message)
     }
@@ -302,6 +322,8 @@ impl Port {
             return Err(Status::BAD_PORT_ID);
         }
         state.closed = true;
+        // `close_port`: the selections learn the port is invalid and go.
+        state.selectors.notify_and_clear(EVENT_INVALID);
         self.readable.notify_all();
         self.writable.notify_all();
         Ok(())
@@ -313,8 +335,32 @@ impl Port {
         let mut state = self.lock();
         state.deleted = true;
         state.messages.clear();
+        // `uninit_port`.
+        state.selectors.notify_and_clear(EVENT_INVALID);
         self.readable.notify_all();
         self.writable.notify_all();
+    }
+
+    /// Files entry `index` of `selection` (`port.cpp:select_port`): it
+    /// learns at once whether a message is queued and whether there is
+    /// room, and later each message written or read, and the port's end.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_PORT_ID` when the port is closed or deleted.
+    pub fn select(&self, selection: &Arc<Selection>, index: usize) -> Result<(), Status> {
+        let mut state = self.lock();
+        if state.deleted || state.closed {
+            return Err(Status::BAD_PORT_ID);
+        }
+        let now = state.events();
+        state.selectors.add(selection, index, now);
+        Ok(())
+    }
+
+    /// Takes `selection` out (`deselect_port`).
+    pub fn deselect(&self, selection: &Arc<Selection>) {
+        self.lock().selectors.remove(selection);
     }
 
     /// Whether the port has been closed.

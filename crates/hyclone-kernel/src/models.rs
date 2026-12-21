@@ -39,8 +39,8 @@ use loom::{
 };
 
 use crate::{
-    Calls, Deliveries, Interruptible, Interruption, Mail, Message, Port, Semaphore, Status,
-    TeamEvents, ThreadEvents, Timeout, Wait, Workers,
+    Calls, Deliveries, Interruptible, Interruption, Mail, Message, Port, Selection, Semaphore,
+    Status, TeamEvents, ThreadEvents, Timeout, Wait, Workers,
 };
 
 /// The preemption bound when `LOOM_MAX_PREEMPTIONS` is not set. Bugs of
@@ -801,6 +801,40 @@ fn block_unblock_and_interrupt_agree() {
         }
         // Only the unblock writes the word.
         assert_eq!(word.load(Ordering::SeqCst), -7);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// `wait_for_objects` (ARCHITECTURE.md §25): a wait on a selection that
+/// watches a semaphore ends when the semaphore is released, or when the
+/// call is interrupted, whichever comes first; on one slot, and the
+/// selection leaves the semaphore when deselected.
+#[test]
+fn a_selection_wait_ends_on_a_release_or_an_interruption() {
+    check(|| {
+        let workers = Workers::new(1);
+        let calls = Arc::new(Calls::after(0));
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let selection = Arc::new(Selection::new(&[crate::EVENT_ACQUIRE_SEMAPHORE]));
+        semaphore.select(&selection, 0).unwrap();
+        let waiter = {
+            let selection = Arc::clone(&selection);
+            interruptible(&workers, &calls, Interruptible::BySignal, move |how| {
+                selection.wait(Timeout::Never, how)
+            })
+        };
+        let interrupter = {
+            let (workers, calls) = (workers.clone(), Arc::clone(&calls));
+            thread::spawn(move || workers.run(|| calls.interrupt(1, Interruption::Signal)))
+        };
+        workers.run(|| semaphore.release(1)).unwrap();
+        interrupter.join().unwrap();
+        match waiter.join().unwrap() {
+            Ok(()) => assert_eq!(selection.events(), [crate::EVENT_ACQUIRE_SEMAPHORE]),
+            Err(status) => assert_eq!(status, Status::INTERRUPTED),
+        }
+        semaphore.deselect(&selection);
+        assert_eq!(semaphore.count(), 1);
         assert_eq!(workers.free(), 1);
     });
 }

@@ -678,6 +678,7 @@ mod tests {
     const IMAGE_INFO: usize = 2048;
     const PAIRS: usize = 3072;
     const WANTED: usize = 3200;
+    const WAIT_INFOS: usize = 3328;
     const OUT: usize = 4096;
 
     fn put(image: &mut [u8], at: usize, bytes: &[u8]) {
@@ -751,6 +752,17 @@ mod tests {
             put_u64(&mut image, PAIRS + 16 * index + 8, length);
         }
         put_u64(&mut image, WANTED, 0x4000_0000);
+        // `object_wait_info`s: thread 1001 (B_EVENT_INVALID), port -1
+        // (B_EVENT_READ), descriptor 0 (B_EVENT_READ).
+        for (index, (object, kind, events)) in [(1001, 3u16, 0x1000u16), (-1, 2, 1), (0, 0, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = WAIT_INFOS + 8 * index;
+            put_i32(&mut image, at, object);
+            put(&mut image, at + 4, &kind.to_ne_bytes());
+            put(&mut image, at + 6, &events.to_ne_bytes());
+        }
         image
     }
 
@@ -1220,7 +1232,8 @@ mod tests {
     /// Interruptions (ARCHITECTURE.md §25): one claimed for another
     /// process, one for the caller's own call in progress and one for a
     /// later call, then `kill_thread` of a thread of the same process (its
-    /// handler interrupts its last call), of an unknown thread and of id 0.
+    /// handler interrupts its last call), of an unknown thread and of id 0;
+    /// then `wait_for_objects`.
     fn interrupts() -> Seed {
         Seed::new()
             .call(0, C::CreateSem, &[Small(0), At(NAME), Small(3)])
@@ -1234,6 +1247,23 @@ mod tests {
                 1,
                 C::AcquireSemEtc,
                 &[Recent(6), Small(1), RELATIVE, Small(10)],
+            )
+            // wait_for_objects: the thread alone (nothing happens), then
+            // with an invalid port and a descriptor, then a bad count.
+            .call(
+                0,
+                C::WaitForObjects,
+                &[At(WAIT_INFOS), Small(1), RELATIVE, Small(0)],
+            )
+            .call(
+                0,
+                C::WaitForObjects,
+                &[At(WAIT_INFOS), Small(3), Small(0), Small(0)],
+            )
+            .call(
+                0,
+                C::WaitForObjects,
+                &[At(WAIT_INFOS), Small(-1), Small(0), Small(0)],
             )
     }
 
@@ -1314,6 +1344,11 @@ mod tests {
                 i64::from(haiku_abi::B_BAD_THREAD_ID),
                 i64::from(haiku_abi::B_BAD_VALUE),
                 i64::from(haiku_abi::B_TIMED_OUT),
+                i64::from(haiku_abi::B_WOULD_BLOCK),
+                // The port and the descriptor (none in a simulated
+                // process) are invalid.
+                2,
+                i64::from(haiku_abi::B_BAD_VALUE),
             ],
             "{replies:?}"
         );

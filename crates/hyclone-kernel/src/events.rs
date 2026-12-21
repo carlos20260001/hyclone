@@ -18,6 +18,7 @@ use std::{
 use crate::{
     Status, Timeout,
     interrupt::{Wait, Wake},
+    select::{EVENT_INVALID, Selection, Selectors},
     sync::{Condvar, Mutex, MutexGuard},
 };
 
@@ -50,6 +51,8 @@ struct ThreadState {
     request: Option<PendingRequest>,
     /// The ticket of the next request.
     next_ticket: u64,
+    /// The `wait_for_objects` calls watching the thread (`select_infos`).
+    selectors: Selectors,
 }
 
 /// The largest request the server sends a thread. The server builds every
@@ -143,7 +146,29 @@ impl ThreadEvents {
         state.suspended = false;
         state.mail = None;
         state.request.take_if(|r| r.answer.is_none());
+        // `thread_exit` notifies the select infos with B_EVENT_INVALID.
+        state.selectors.notify_and_clear(EVENT_INVALID);
         self.changed.notify_all();
+    }
+
+    /// Files entry `index` of `selection` (`thread.cpp:select_thread`: a
+    /// thread only reports its end).
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_THREAD_ID` when the thread is gone.
+    pub fn select(&self, selection: &Arc<Selection>, index: usize) -> Result<(), Status> {
+        let mut state = self.lock();
+        if state.gone {
+            return Err(Status::BAD_THREAD_ID);
+        }
+        state.selectors.add(selection, index, 0);
+        Ok(())
+    }
+
+    /// Takes `selection` out (`deselect_thread`).
+    pub fn deselect(&self, selection: &Arc<Selection>) {
+        self.lock().selectors.remove(selection);
     }
 
     /// Whether the thread is suspended.

@@ -80,6 +80,14 @@ status_t _moni_kill_thread(thread_id thread)
     return GET_SERVERCALLS()->kill_thread(thread);
 }
 
+// wait_for_objects (events/wait_for_objects.cpp:_user_wait_for_objects): the
+// server waits on its semaphores, ports and threads and on copies of the
+// descriptors at once; the wait is interruptible as the kernel's.
+ssize_t _moni_wait_for_objects(void* infos, int numInfos, uint32 flags, bigtime_t timeout)
+{
+    return GET_SERVERCALLS()->wait_for_objects(infos, numInfos, flags, timeout);
+}
+
 status_t _moni_send_data(thread_id thread, int32 code, const void* buffer, size_t size)
 {
     return GET_SERVERCALLS()->send_data(thread, code, buffer, size);

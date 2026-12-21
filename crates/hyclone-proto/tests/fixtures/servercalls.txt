@@ -121,3 +121,4 @@
 120 unlock_node 1 int
 121 interrupt_call 4 int;int;unsigned long long;int
 122 kill_thread 1 int
+123 wait_for_objects 4 void*;int;unsigned int;long long

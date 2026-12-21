@@ -11,8 +11,10 @@
 //! `request_ack`, `request_read` and `request_reply` (R2d, `requests`),
 //! the file-system calls over `hyclone-vfs` (R2e, `fs_calls`), and the
 //! messaging service, notifications, node monitoring and debugger calls
-//! (R2f, `messaging`, `notify`, `node_monitor`, `debug`). Every other call
-//! returns `ENOSYS`.
+//! (R2f, `messaging`, `notify`, `node_monitor`, `debug`), interrupted
+//! calls (`interrupt_call`), `kill_thread` and `wait_for_objects`
+//! (ARCHITECTURE.md §25, `wait_objects`). Every other call returns
+//! `ENOSYS`.
 
 mod area;
 mod debug;
@@ -36,6 +38,7 @@ mod simulated;
 mod sys;
 mod team_calls;
 mod thread_info;
+mod wait_objects;
 
 pub use debug::MAX_OUTPUT as MAX_DEBUG_OUTPUT;
 pub use fs_calls::{MAX_DIRENT, MAX_FDS, MAX_IOCTL_BUFFER};
@@ -46,6 +49,7 @@ pub use runtime::{RAMFS, RuntimeDir, SHM, SOCKET, default_path};
 pub use server::{MAX_CONNECTIONS, REAP_INTERVAL, Server};
 pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE, kill_signal};
 pub use thread_info::ThreadInfo;
+pub use wait_objects::{MAX_WAIT_DESCRIPTORS, MAX_WAIT_OBJECTS};
 
 /// Entry points for the fuzz targets in `fuzz/`; not part of the API.
 #[doc(hidden)]

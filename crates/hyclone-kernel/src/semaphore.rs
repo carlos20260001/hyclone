@@ -8,6 +8,7 @@ use crate::{
     Status, Timeout,
     interrupt::{Wait, Wake},
     port::truncate_name,
+    select::{EVENT_ACQUIRE_SEMAPHORE, EVENT_INVALID, Selection, Selectors},
     sync::{Condvar, Mutex, MutexGuard},
 };
 
@@ -46,6 +47,8 @@ struct State {
     woken: Vec<(u64, Result<(), Status>)>,
     next_ticket: u64,
     deleted: bool,
+    /// The `wait_for_objects` calls watching it (`u.used.select_infos`).
+    selectors: Selectors,
 }
 
 impl State {
@@ -75,6 +78,10 @@ impl State {
             }
             self.net_count -= head.count;
             self.wake_head(Ok(()));
+        }
+        // `remove_thread_from_sem`: acquirable now.
+        if self.count > 0 {
+            self.selectors.notify(EVENT_ACQUIRE_SEMAPHORE);
         }
     }
 }
@@ -116,6 +123,7 @@ impl Semaphore {
                 woken: Vec::new(),
                 next_ticket: 0,
                 deleted: false,
+                selectors: Selectors::default(),
             }),
             released: Condvar::new(),
         })
@@ -295,6 +303,10 @@ impl Semaphore {
         if state.queue.len() != waiting {
             self.released.notify_all();
         }
+        // `release_sem_etc`: acquirable now.
+        if state.count > 0 {
+            state.selectors.notify(EVENT_ACQUIRE_SEMAPHORE);
+        }
         Ok(())
     }
 
@@ -329,8 +341,36 @@ impl Semaphore {
         state.deleted = true;
         // A waiter already handed its units keeps them (`woken`).
         state.queue.clear();
+        // `uninit_sem`.
+        state.selectors.notify_and_clear(EVENT_INVALID);
         drop(state);
         self.released.notify_all();
+    }
+
+    /// Files entry `index` of `selection` (`sem.cpp:select_sem`), which
+    /// learns at once if the semaphore can be acquired, and later when it
+    /// can be again, or goes.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_SEM_ID` when deleted.
+    pub fn select(&self, selection: &Arc<Selection>, index: usize) -> Result<(), Status> {
+        let mut state = self.lock();
+        if state.deleted {
+            return Err(Status::BAD_SEM_ID);
+        }
+        let now = if state.count > 0 {
+            EVENT_ACQUIRE_SEMAPHORE
+        } else {
+            0
+        };
+        state.selectors.add(selection, index, now);
+        Ok(())
+    }
+
+    /// Takes `selection` out (`deselect_sem`).
+    pub fn deselect(&self, selection: &Arc<Selection>) {
+        self.lock().selectors.remove(selection);
     }
 
     /// The owning team.

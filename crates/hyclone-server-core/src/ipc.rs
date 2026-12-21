@@ -401,7 +401,7 @@ fn port_timeout(server: &Server, flags: u32, timeout: i64) -> Timeout {
 /// in the past fails with `B_TIMED_OUT`. Other flags are accepted:
 /// `B_CAN_INTERRUPT` is what the system's `_user_acquire_sem_etc` sets for
 /// every guest call anyway. (The C++ server refuses every other flag.)
-fn semaphore_timeout(flags: u32, timeout: i64) -> Result<Timeout, Status> {
+pub(crate) fn semaphore_timeout(flags: u32, timeout: i64) -> Result<Timeout, Status> {
     let both = B_RELATIVE_TIMEOUT | B_ABSOLUTE_TIMEOUT;
     if flags & both == both {
         return Err(Status::BAD_VALUE);

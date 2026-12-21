@@ -22,6 +22,7 @@ use crate::{
     server::{Connection, Server},
     team_calls,
     thread_info::ThreadInfo,
+    wait_objects,
 };
 
 /// Refused `connect` and `request_ack` claims: any client can make them
@@ -100,6 +101,13 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 ServercallId::RequestReply => reply(requests::reply(server, connection, a1)),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
+                ServercallId::WaitForObjects => value(wait_objects::wait_for_objects(
+                    server,
+                    (context.pid, wait),
+                    (a1, a2),
+                    uint(request.args[2]),
+                    request.args[3],
+                )),
                 ServercallId::RegisterMessagingService => {
                     value(messaging::register(server, context.pid, int(a1), int(a2)))
                 }

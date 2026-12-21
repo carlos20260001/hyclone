@@ -666,6 +666,45 @@ pub(crate) fn plain_from<T: hyclone_auth::Plain>(bytes: &[u8]) -> Option<T> {
     Some(unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<T>()) })
 }
 
+/// A new event counter (`eventfd`), non-blocking and closed on exec: the
+/// bell a `wait_for_objects` wait on host descriptors also polls.
+pub(crate) fn event_fd() -> io::Result<OwnedFd> {
+    // SAFETY: eventfd takes no memory.
+    let fd = check(unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) })?;
+    // SAFETY: `fd` was just returned by eventfd and is owned by no one
+    // else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Adds 1 to the event counter `fd`. A full counter, or a closed one,
+/// changes nothing a waiter would miss: it is readable either way.
+pub(crate) fn ring(fd: BorrowedFd<'_>) {
+    let one: u64 = 1;
+    // SAFETY: writes the 8 bytes of a live local value.
+    let _ = unsafe { libc::write(fd.as_raw_fd(), (&raw const one).cast(), size_of::<u64>()) };
+}
+
+/// Resets the event counter `fd` (a read of its value).
+pub(crate) fn drain(fd: BorrowedFd<'_>) {
+    let mut value: u64 = 0;
+    // SAFETY: reads at most 8 bytes into a live local value.
+    let _ = unsafe { libc::read(fd.as_raw_fd(), (&raw mut value).cast(), size_of::<u64>()) };
+}
+
+/// `poll` on `fds` for at most `timeout_ms` (-1: no limit). Returns how
+/// many have events; an interrupted poll counts as none.
+pub(crate) fn poll(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> io::Result<usize> {
+    let count = libc::nfds_t::try_from(fds.len())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: `fds` is a live slice of `count` pollfd entries, which poll
+    // only writes `revents` of.
+    match check(unsafe { libc::poll(fds.as_mut_ptr(), count, timeout_ms) }) {
+        Ok(ready) => Ok(usize::try_from(ready).unwrap_or(0)),
+        Err(e) if e.raw_os_error() == Some(libc::EINTR) => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{io, os::fd::AsRawFd, os::unix::net::UnixListener};
