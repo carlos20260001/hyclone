@@ -21,6 +21,11 @@ static void SigActionTrampoline(int signal, siginfo_t *siginfo, void *context);
 static int sSignalSubsystemLock = HYCLONE_SUBSYSTEM_LOCK_UNINITIALIZED;
 haiku_sigaction sHaikuSignalHandlers[HAIKU_NSIG];
 
+// SIGKILLTHR can be neither caught, ignored nor blocked (signal.cpp:
+// BLOCKABLE_SIGNALS, sigaction_internal, sigprocmask_internal): the loader's
+// handler for it ends the thread (kill_thread).
+static const haiku_sigset_t kUnblockableSignals = 1ul << (HAIKU_SIGKILLTHR - 1);
+
 extern "C"
 {
 
@@ -28,7 +33,7 @@ status_t _moni_sigaction(int sig, const struct haiku_sigaction *action, struct h
 {
     CHECK_COMMPAGE();
 
-    if (sig >= HAIKU_NSIG)
+    if (sig >= HAIKU_NSIG || sig == HAIKU_SIGKILLTHR)
     {
         return B_BAD_VALUE;
     }
@@ -44,7 +49,9 @@ status_t _moni_sigaction(int sig, const struct haiku_sigaction *action, struct h
     if (action != NULL)
     {
         linuxSigaction = &linuxSigactionMemory;
-        SigactionBToLinux(*action, *linuxSigaction);
+        struct haiku_sigaction blockable = *action;
+        blockable.sa_mask &= ~kUnblockableSignals;
+        SigactionBToLinux(blockable, *linuxSigaction);
 
         if (linuxSigaction->handler != SIG_IGN && linuxSigaction->handler != SIG_DFL)
         {
@@ -108,7 +115,7 @@ status_t _moni_set_signal_mask(int how, const haiku_sigset_t *set, haiku_sigset_
 
     if (set != NULL)
     {
-        linuxSetMemory = SigSetBToLinux(*set);
+        linuxSetMemory = SigSetBToLinux(*set & ~kUnblockableSignals);
         linuxSet = &linuxSetMemory;
     }
 

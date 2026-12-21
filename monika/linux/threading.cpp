@@ -72,6 +72,14 @@ status_t _moni_unblock_threads(thread_id* threads, uint32 count, status_t status
     return B_OK;
 }
 
+// kill_thread (thread.cpp:thread_kill_thread sends SIGKILLTHR): the server
+// checks the thread and the caller's permission and signals the thread,
+// whose handler in the loader ends its servercall and the thread.
+status_t _moni_kill_thread(thread_id thread)
+{
+    return GET_SERVERCALLS()->kill_thread(thread);
+}
+
 status_t _moni_send_data(thread_id thread, int32 code, const void* buffer, size_t size)
 {
     return GET_SERVERCALLS()->send_data(thread, code, buffer, size);
