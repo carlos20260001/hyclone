@@ -177,6 +177,24 @@ tree's Rust server, `hyclone-deps/install-c3`):
 |---|---|---|---|---|
 | Rust, after C3 | 43 | 3 | 2 | 4 |
 
+After the kernel gaps (branch `kernel-gaps`, `ff689e4`, built into
+`hyclone-deps/install-kgaps`, same prefix and image, 2026-12-21; the
+baseline `install-c3` rerun the same day gave 43):
+
+| Server | PASS | FAIL | TIMEOUT | MISSING |
+|---|---|---|---|---|
+| Rust, kernel gaps | 46 | 3 | 2 | 1 |
+
+Now PASS: `user_block_thread_test` (a caught signal interrupts
+`_kern_block_thread` with `wait_status` left armed; before, the read of
+the reply failed and the call answered ENOSYS), `sem_acquire_test1`
+(`_kern_kill_thread`: the killed waiter's place goes to thread 2) and
+`wait_for_objects_test` (ARCHITECTURE.md §25). Unchanged:
+`syscall_restart_test` (TIMEOUT: `snooze` and pipe restart are in monika,
+R4; the blocked pipe `write` stops it before the semaphore cases),
+`signal_suspend_resume_test` (TIMEOUT), `profiler_detach_test`,
+`pipe_fd_table_full_test`, `resize_area_tests`, `unreserve_area_tests`.
+
 The rows below give each part's own run.
 
 After C3 part A (branch `c3-ipc-waits`, the Rust server and libroot
@@ -231,14 +249,14 @@ the kernel tests".
 | `profiler_detach_test` | profilers start on every thread, the debugger goes, next round works: PASS | debug/user_debugger.cpp:install_team_debugger, the nub's B_DEBUG_MESSAGE_START_PROFILER, _user_remove_team_debugger | MISSING: debug nub message 2000 (`B_DEBUG_MESSAGE_START_PROFILER`) | MISSING: debug nub message 2000 (`B_DEBUG_MESSAGE_START_PROFILER`) |
 | `select_check` | terminal fds 0-2 (empty input): `select()` 3, each writable only (test alone: prints only; the kernel decides) | events/wait_for_objects.cpp:common_select; add-ons/kernel/generic/tty/tty.cpp:tty_select | FAIL: `select()` 3, every set cleared | FAIL: this run: the loader did not start (`failed to register runtime_loader image`); the run before: `select()` 3, every set cleared |
 | `select_close_test` | closing a selected fd does not wake `select()`: it keeps waiting (test alone: prints only; the kernel decides) | fs/fd.cpp:deselect_select_infos (B_EVENT_INVALID); events/wait_for_objects.cpp:wait_for_objects_sync::Notify (wakes only for selected events) | PASS (blocks) | PASS (blocks) |
-| `sem_acquire_test1` | count -4; killing the first waiter (2) wakes thread2 (1), not thread3 (2) | sem.cpp:remove_thread_from_sem, switch_sem_etc, get_sem_count | MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` | MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` |
+| `sem_acquire_test1` | count -4; killing the first waiter (2) wakes thread2 (1), not thread3 (2) | sem.cpp:remove_thread_from_sem, switch_sem_etc, get_sem_count; thread.cpp:thread_kill_thread | PASS since `kernel-gaps`; R2g: MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` | MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` |
 | `sigint_bug113_test` | after exec: every handler SIG_DFL or SIG_IGN, no flags (test alone: prints only; the kernel decides) | team.cpp:Team::ResetSignalsOnExec | PASS | PASS |
 | `signal_fpu_test` | SSE registers survive every handler return: PASSED | arch/x86/64/thread.cpp:arch_setup_signal_frame, arch_restore_signal_frame | PASS | PASS |
 | `signal_suspend_resume_test` | every suspend/resume handshake completes: PASSED | signal.cpp:handle_signals, _user_sigsuspend; locks/user_mutex.cpp (sem_timedwait) | MISSING: `_kern_mutex_sem_acquire`; no handshake | MISSING: `_kern_mutex_sem_acquire`; no handshake |
 | `sigsuspend_test` | the handler runs inside sigsuspend, which then returns | signal.cpp:_user_sigsuspend | PASS | PASS |
 | `syscall_restart_test` | 27 cases ok: ignored signal, handler without and with SA_RESTART, for snooze, read, write, semaphores, accept, recv | signal.cpp:handle_signals (syscall restart) | TIMEOUT: `snooze` with `SA_RESTART`: `B_INTERRUPTED`; `read` without `SA_RESTART` not interrupted; the blocked `write` never completes; 4 of 27 ok | TIMEOUT: `snooze` with `SA_RESTART`: `B_INTERRUPTED`; `read` without `SA_RESTART` not interrupted; the blocked `write` never completes; 4 of 27 ok |
-| `user_block_thread_test` | PASS, 0 failures | thread.cpp:_user_block_thread, user_block_thread, _user_unblock_thread(s) | MISSING: a caught signal without `SA_RESTART` does not interrupt; `_kern_kill_thread`, `_kern_unblock_threads`; 4 of 7 | MISSING: the wait returns before the unblock; `_kern_kill_thread`, `_kern_unblock_threads`; 4 of 7 |
-| `wait_for_objects_test` | port 2 writable at once, then sem 1, sem 2, port 1 read, port 2 writable, thread gone; then waits (test alone: loops forever; the kernel decides the order) | events/wait_for_objects.cpp:_user_wait_for_objects | MISSING: `_kern_wait_for_objects` | MISSING: `_kern_wait_for_objects` |
+| `user_block_thread_test` | PASS, 0 failures | thread.cpp:_user_block_thread, user_block_thread, _user_unblock_thread(s) | PASS since `kernel-gaps`; R2g: MISSING: a caught signal without `SA_RESTART` does not interrupt; `_kern_kill_thread`, `_kern_unblock_threads`; 4 of 7 | MISSING: the wait returns before the unblock; `_kern_kill_thread`, `_kern_unblock_threads`; 4 of 7 |
+| `wait_for_objects_test` | port 2 writable at once, then sem 1, sem 2, port 1 read, port 2 writable, thread gone; then waits (test alone: loops forever; the kernel decides the order) | events/wait_for_objects.cpp:_user_wait_for_objects | PASS since `kernel-gaps`; R2g: MISSING: `_kern_wait_for_objects` | MISSING: `_kern_wait_for_objects` |
 | `wait_test_1` | wait and waitpid fail with ECHILD | team.cpp:wait_for_child | PASS | PASS |
 | `wait_test_2` | child 1 reaped once (status 1), then ECHILD | team.cpp:wait_for_child | PASS | PASS |
 | `wait_test_2_group` | `waitpid(0)`: ECHILD only (child 1 left the group) | team.cpp:wait_for_child, _user_setpgid (notifies the waiting parent) | FAIL: waits for child 1 (status 1), then ECHILD | FAIL: waits for child 1 (status 1), then ECHILD |

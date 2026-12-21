@@ -523,6 +523,34 @@ Status (2026-12-13, ARCHITECTURE.md §21):
 - [ ] Independent audit of `requests.rs` and the request state in
       `events.rs`.
 
+**Interruptible waits (§25, branch `kernel-gaps`, 2026-12-21)**, which
+touch R2d's client waits:
+
+- [x] Inventory: `interrupt_call(pid, tid, call, kill)` (all
+      guest-controlled; pid and tid checked as `connect`'s claim, the
+      call number only compared, never used to allocate), `kill_thread(tid)`
+      (checked as `thread_send_signal`; the signal goes through the
+      target's pidfd), `wait_for_objects(infos, count, flags, timeout)`
+      (count bounded before allocation: 4096 entries, 1024 descriptors).
+- [x] An interruption reaches only the claimed thread's own primary
+      connection and only the call it names; a late or stale one is
+      dropped (tickets, as requests have).
+- [x] Locks: `Calls` and `Selection` are leaves under an object's lock;
+      the interrupter wakes the object with no lock of its own held; no
+      wait holds a lock; every interruptible wait gives its slot back
+      (one-slot socket tests `tests/interrupts.rs`,
+      `tests/wait_objects.rs`; six loom models).
+- [x] A request handler that borrows the thread's connection keeps the
+      call count with the socket, so an interruption never names a
+      handler's call. The server's own waits for a client (requests) are
+      not interruptible: they keep their timeout.
+- [x] Fuzz driver: the new calls, and simulated threads answering a kill
+      with `interrupt_call`; seed `interrupts`.
+- [x] Logging: no new log call; refused claims go through the existing
+      rate limit.
+- [ ] A guest handler that makes a servercall while its thread is blocked
+      in one still shares the primary connection (recorded in §25).
+
 ## R2e: VFS, `hpkgvfs`, `packagefs`
 
 Ported (ARCHITECTURE.md §22, §22b): resolution, the host-backed file
