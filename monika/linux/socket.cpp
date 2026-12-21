@@ -415,7 +415,7 @@ status_t _moni_getsockopt(int socket, int level, int option,
                     return B_OK;
                 }
                 default:
-                    trace("_kern_getsockopt: Unimplemented SOL_SOCKET option.");
+                    trace_once("_kern_getsockopt: Unimplemented SOL_SOCKET option.");
                     return HAIKU_POSIX_ENOSYS;
             }
         }
@@ -442,12 +442,12 @@ status_t _moni_getsockopt(int socket, int level, int option,
                     return B_OK;
                 }
                 default:
-                    trace("_kern_getsockopt: Unimplemented IPPROTO_TCP option.");
+                    trace_once("_kern_getsockopt: Unimplemented IPPROTO_TCP option.");
                     return HAIKU_POSIX_ENOSYS;
             }
         }
         break;
-#define UNIMPLEMENTED_LEVEL(name) case HAIKU_##name: trace("Unimplemented getsockopt level: "#name); return HAIKU_POSIX_EPROTONOSUPPORT;
+#define UNIMPLEMENTED_LEVEL(name) case HAIKU_##name: trace_once("Unimplemented getsockopt level: "#name); return HAIKU_POSIX_EPROTONOSUPPORT;
         UNIMPLEMENTED_LEVEL(IPPROTO_IP)
         UNIMPLEMENTED_LEVEL(IPPROTO_IPV6)
         UNIMPLEMENTED_LEVEL(IPPROTO_ICMP)
@@ -456,7 +456,7 @@ status_t _moni_getsockopt(int socket, int level, int option,
         UNIMPLEMENTED_LEVEL(IPPROTO_UDP)
 #undef UNIMPLEMENTED_LEVEL
         default:
-            trace("Unsupported getsockopt level.");
+            trace_once("Unsupported getsockopt level.");
             return HAIKU_POSIX_EPROTONOSUPPORT;
     }
 }
@@ -532,7 +532,7 @@ status_t _moni_setsockopt(int socket, int level, int option,
                     return B_OK;
                 }
                 default:
-                    trace("_kern_setsockopt: Unimplemented SOL_SOCKET option.");
+                    trace_once("_kern_setsockopt: Unimplemented SOL_SOCKET option.");
                     return HAIKU_POSIX_ENOSYS;
             }
         }
@@ -555,12 +555,12 @@ status_t _moni_setsockopt(int socket, int level, int option,
                     return B_OK;
                 }
                 default:
-                    trace("_kern_setsockopt: Unimplemented IPPROTO_TCP option.");
+                    trace_once("_kern_setsockopt: Unimplemented IPPROTO_TCP option.");
                     return HAIKU_POSIX_ENOSYS;
             }
         }
         break;
-#define UNIMPLEMENTED_LEVEL(name) case HAIKU_##name: trace("Unimplemented setsockopt level: "#name); return HAIKU_POSIX_EPROTONOSUPPORT;
+#define UNIMPLEMENTED_LEVEL(name) case HAIKU_##name: trace_once("Unimplemented setsockopt level: "#name); return HAIKU_POSIX_EPROTONOSUPPORT;
         UNIMPLEMENTED_LEVEL(IPPROTO_IP)
         UNIMPLEMENTED_LEVEL(IPPROTO_IPV6)
         UNIMPLEMENTED_LEVEL(IPPROTO_ICMP)
@@ -569,7 +569,7 @@ status_t _moni_setsockopt(int socket, int level, int option,
         UNIMPLEMENTED_LEVEL(IPPROTO_UDP)
 #undef UNIMPLEMENTED_LEVEL
         default:
-            trace("Unsupported setsockopt level.");
+            trace_once("Unsupported setsockopt level.");
             return HAIKU_POSIX_EPROTONOSUPPORT;
     }
 }
@@ -635,7 +635,7 @@ static int SendMessageFlagsBToLinux(int flags)
         flags &= ~HAIKU_MSG_EOF;
     }
 #define SUPPORTED_SEND_MESSAGE_FLAG(name) if (flags & HAIKU_##name) linuxFlags |= name;
-#define UNSUPPORTED_SEND_MESSAGE_FLAG(name) if (flags & HAIKU_##name) trace("Unsupported send message flag: "#name);
+#define UNSUPPORTED_SEND_MESSAGE_FLAG(name) if (flags & HAIKU_##name) trace_once("Unsupported send message flag: "#name);
 #include "socket_values.h"
 #undef SUPPORTED_SEND_MESSAGE_FLAG
 #undef UNSUPPORTED_SEND_MESSAGE_FLAG
@@ -647,12 +647,12 @@ static int TcpOptionBToLinux(int option)
     switch (option)
     {
 #define SUPPORTED_TCP_OPTION(name) case HAIKU_##name: return name;
-#define UNSUPPORTED_TCP_OPTION(name) case HAIKU_##name: trace("Unsupported tcp option: "#name); return -1;
+#define UNSUPPORTED_TCP_OPTION(name) case HAIKU_##name: trace_once("Unsupported tcp option: "#name); return -1;
 #include "socket_values.h"
 #undef SUPPORTED_TCP_OPTION
 #undef UNSUPPORTED_TCP_OPTION
         default:
-            trace("Unsupported tcp option.");
+            trace_once("Unsupported tcp option.");
             return -1;
     }
 }

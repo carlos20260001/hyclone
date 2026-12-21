@@ -17,14 +17,15 @@ int SocketFamilyBToLinux(int family)
     {
 #define SUPPORTED_SOCKET_FAMILY(name) case HAIKU_##name: return name;
 #define UNSUPPORTED_SOCKET_FAMILY(name) case HAIKU_##name: \
-    GET_SERVERCALLS()->debug_output("Unsupported socket family: "#name, \
-    sizeof("Unsupported socket family: "#name)); \
+    ONCE(GET_SERVERCALLS()->debug_output("Unsupported socket family: "#name " (reported once)", \
+    sizeof("Unsupported socket family: "#name " (reported once)"))); \
     return -1;
 #include "socket_values.h"
 #undef SUPPORTED_SOCKET_FAMILY
 #undef UNSUPPORTED_SOCKET_FAMILY
         default:
-            GET_SERVERCALLS()->debug_output("Unsupported socket family.", sizeof("Unsupported socket family."));
+            ONCE(GET_SERVERCALLS()->debug_output("Unsupported socket family (reported once).",
+                sizeof("Unsupported socket family (reported once).")));
             return -1;
     }
 }
@@ -37,7 +38,7 @@ int SocketTypeBToLinux(int type)
 #include "socket_values.h"
 #undef SUPPORTED_SOCKET_TYPE
         default:
-            trace("Unsupported socket type.");
+            trace_once("Unsupported socket type.");
             return -1;
     }
 }
@@ -50,7 +51,7 @@ int SocketTypeLinuxToB(int type)
 #include "socket_values.h"
 #undef SUPPORTED_SOCKET_TYPE
         default:
-            trace("Unsupported socket type.");
+            trace_once("Unsupported socket type.");
             return -1;
     }
 }
@@ -64,12 +65,12 @@ int SocketProtocolBToLinux(int protocol)
     switch (protocol)
     {
 #define SUPPORTED_SOCKET_PROTOCOL(name) case HAIKU_##name: return name;
-#define UNSUPPORTED_SOCKET_PROTOCOL(name) case HAIKU_##name: trace("Unsupported socket protocol: "#name); return -1;
+#define UNSUPPORTED_SOCKET_PROTOCOL(name) case HAIKU_##name: trace_once("Unsupported socket protocol: "#name); return -1;
 #include "socket_values.h"
 #undef SUPPORTED_SOCKET_PROTOCOL
 #undef UNSUPPORTED_SOCKET_PROTOCOL
         default:
-            trace("Unsupported socket protocol.");
+            trace_once("Unsupported socket protocol.");
             return -1;
     }
 }
@@ -120,7 +121,7 @@ int SocketAddressBToLinux(const struct haiku_sockaddr *addr, haiku_socklen_t add
             in6->sin6_scope_id = haiku_in6->sin6_scope_id;
             return sizeof(struct sockaddr_in6);
         }
-#define UNIMPLEMENTED_SOCKADDR(name) case HAIKU_##name: trace("Unimplemented sockaddr: "#name); return -1;
+#define UNIMPLEMENTED_SOCKADDR(name) case HAIKU_##name: trace_once("Unimplemented sockaddr: "#name); return -1;
         //UNIMPLEMENTED_SOCKADDR(AF_INET);
         UNIMPLEMENTED_SOCKADDR(AF_APPLETALK);
         UNIMPLEMENTED_SOCKADDR(AF_ROUTE);
@@ -133,7 +134,7 @@ int SocketAddressBToLinux(const struct haiku_sockaddr *addr, haiku_socklen_t add
         UNIMPLEMENTED_SOCKADDR(AF_BLUETOOTH);
 #undef UNIMPLEMENTED_SOCKADDR
         default:
-            trace("Unsupported socket family.");
+            trace_once("Unsupported socket family.");
             return -1;
     }
 }
@@ -185,7 +186,7 @@ int SocketAddressLinuxToB(const struct sockaddr *addr, struct haiku_sockaddr_sto
             haiku_in6->sin6_scope_id = linux_in6->sin6_scope_id;
             return sizeof(struct haiku_sockaddr_in6);
         }
-#define UNIMPLEMENTED_SOCKADDR(name) case name: trace("Unimplemented sockaddr: "#name); return -1;
+#define UNIMPLEMENTED_SOCKADDR(name) case name: trace_once("Unimplemented sockaddr: "#name); return -1;
         //UNIMPLEMENTED_SOCKADDR(AF_INET);
         UNIMPLEMENTED_SOCKADDR(AF_APPLETALK);
         UNIMPLEMENTED_SOCKADDR(AF_ROUTE);
@@ -195,7 +196,7 @@ int SocketAddressLinuxToB(const struct sockaddr *addr, struct haiku_sockaddr_sto
         UNIMPLEMENTED_SOCKADDR(AF_BLUETOOTH);
 #undef UNIMPLEMENTED_SOCKADDR
         default:
-            trace("Unsupported socket family.");
+            trace_once("Unsupported socket family.");
             return -1;
     }
 }
@@ -205,12 +206,12 @@ int SocketOptionBToLinux(int option)
     switch (option)
     {
 #define SUPPORTED_SOCKET_OPTION(name) case HAIKU_##name: return name;
-#define UNSUPPORTED_SOCKET_OPTION(name) case HAIKU_##name: trace("Unsupported socket option: "#name); return -1;
+#define UNSUPPORTED_SOCKET_OPTION(name) case HAIKU_##name: trace_once("Unsupported socket option: "#name); return -1;
 #include "socket_values.h"
 #undef SUPPORTED_SOCKET_OPTION
 #undef UNSUPPORTED_SOCKET_OPTION
         default:
-            trace("Unsupported socket option.");
+            trace_once("Unsupported socket option.");
             return -1;
     }
 }

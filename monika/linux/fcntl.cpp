@@ -98,7 +98,7 @@ int _moni_fcntl(int fd, int op, size_t argument)
             }
             break;
         default:
-            trace("Unsupported fcntl");
+            trace_once("Unsupported fcntl");
             return HAIKU_POSIX_EINVAL;
     }
 

@@ -355,7 +355,7 @@ status_t _moni_snooze_etc(bigtime_t time, int timebase, int32 flags, bigtime_t* 
         case HAIKU_CLOCK_THREAD_CPUTIME_ID:
             linuxClockid = CLOCK_THREAD_CPUTIME_ID;
         default:
-            trace("_kern_snooze_etc: unknown timebase.");
+            trace_once("_kern_snooze_etc: unknown timebase.");
             return B_BAD_VALUE;
         break;
     }

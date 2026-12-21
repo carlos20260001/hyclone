@@ -45,7 +45,7 @@ void _moni_debugger(const char* userString)
 
 void _moni_register_syslog_daemon(port_id port)
 {
-    _moni_debug_output("stub: _kern_register_syslog_daemon");
+    ONCE(_moni_debug_output("stub: _kern_register_syslog_daemon (reported once)"));
 }
 
 status_t _moni_install_default_debugger(port_id debuggerPort)

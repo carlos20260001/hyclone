@@ -37,7 +37,7 @@ int SignalBToLinux(int signal)
         return HYCLONE_MIN_AVAILABLE_REALTIME_SIGNAL + signal - SIGNAL_REALTIME_MIN;
     }
 
-    trace("SignalBToLinux: unsupported signal");
+    trace_once("SignalBToLinux: unsupported signal");
     return SIGUSR1;
 }
 
@@ -57,7 +57,7 @@ int SignalLinuxToB(int signal)
 
 #undef SUPPORTED_SIGNAL
 
-    trace("SignalLinuxToB: unsupported signal");
+    trace_once("SignalLinuxToB: unsupported signal");
     return HAIKU_SIGUSR1;
 }
 
@@ -91,7 +91,7 @@ int SigFlagsBToLinux(int flags)
 
     if (flags != 0)
     {
-        trace("SigFlagsBToLinux: Unsupported flags detected.");
+        trace_once("SigFlagsBToLinux: Unsupported flags detected.");
     }
 
     return linuxFlags;
@@ -114,7 +114,7 @@ int SigFlagsLinuxToB(int flags)
 
     if (flags != 0)
     {
-        trace("SigFlagsLinuxToB: Unsupported flags detected.");
+        trace_once("SigFlagsLinuxToB: Unsupported flags detected.");
         if (flags & SA_RESTORER)
         {
             panic("wtf");
@@ -322,9 +322,7 @@ int SigCodeLinuxToB(int signal, int siCode)
     // Once per process: this runs for every signal delivered, so a code
     // that keeps coming must not print a line each time (it wrote tens of
     // megabytes a minute for pthread_kill before SI_TKILL was mapped).
-    static int reported = 0;
-    if (__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED) == 0)
-        trace("SigCodeLinuxToB: Unsupported sigcode detected (reported once).");
+    trace_once("SigCodeLinuxToB: Unsupported sigcode detected.");
     return 0;
 }
 
@@ -342,9 +340,7 @@ void SiginfoLinuxToB(const siginfo_t &linuxSiginfo, haiku_siginfo_t &siginfo)
         && linuxSiginfo.si_band)
     {
         // Once per process, for the same reason as above.
-        static int reported = 0;
-        if (__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED) == 0)
-            trace("SiginfoLinuxToB: si_band conversion unimplemented (reported once).");
+        trace_once("SiginfoLinuxToB: si_band conversion unimplemented.");
     }
     // The union should be the same.
     haiku_siginfo_set_si_value(siginfo, (const haiku_sigval&)linuxSiginfo.si_value);

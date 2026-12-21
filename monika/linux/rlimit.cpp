@@ -46,7 +46,7 @@ int _moni_getrlimit(int resource, struct haiku_rlimit *rlp)
 #define SUPPORTED_RLIMIT(name) \
     case HAIKU_##name: break;
 #define UNSUPPORTED_RLIMIT(name) \
-    case HAIKU_##name: trace("Unsupported rlimit: "#name); return HAIKU_POSIX_ENOSYS;
+    case HAIKU_##name: trace_once("Unsupported rlimit: "#name); return HAIKU_POSIX_ENOSYS;
 #include "rlimit_values.h"
 #undef SUPPORTED_RLIMIT
 #undef UNSUPPORTED_RLIMIT
@@ -74,7 +74,7 @@ int _moni_setrlimit(int resource, const struct haiku_rlimit * rlp)
 #define SUPPORTED_RLIMIT(name) \
     case HAIKU_##name: break;
 #define UNSUPPORTED_RLIMIT(name) \
-    case HAIKU_##name: trace("Unsupported rlimit: "#name); return HAIKU_POSIX_ENOSYS;
+    case HAIKU_##name: trace_once("Unsupported rlimit: "#name); return HAIKU_POSIX_ENOSYS;
 #include "rlimit_values.h"
 #undef SUPPORTED_RLIMIT
 #undef UNSUPPORTED_RLIMIT

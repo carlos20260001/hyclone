@@ -811,6 +811,13 @@ lock taken in a signal handler that the interrupted code may hold.
 **S:** `no_std`, no allocator: every buffer is the caller's, bounded by
 the syscall's own limits; conversions are `hyclone-convert`'s (fuzzed).
 
+- [x] **Logging audit of the C++ monika** (2026-12-21, ANTIPATTERNS.md
+      pass 34): all 45 diagnostic sites; every one a guest can reach on
+      each call reports once per process (`trace_once`, `ONCE` in
+      `linux/linux_debug.h`). The Rust monika keeps the rule: a
+      diagnostic on a per-call path is once per call site and process,
+      async-signal-safe.
+
 **D:** the hardest class: monika runs inside every guest thread, in
 signal handlers, and across `fork`. Rules to enforce and test: no lock
 held across a servercall that can block on another guest thread; locks

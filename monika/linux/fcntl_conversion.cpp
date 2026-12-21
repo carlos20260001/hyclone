@@ -26,7 +26,7 @@ int OFlagsBToLinux(int flags)
         linuxFlags |= name;
 #define UNSUPPORTED_OFLAG(name)                                 \
     if (flags & HAIKU_##name)                                   \
-        trace("OFlagsBToLinux: unsupported flag: "#name);
+        trace_once("OFlagsBToLinux: unsupported flag: "#name);
 
 #include "fcntl_values.h"
 
@@ -74,7 +74,7 @@ int SeekTypeBToLinux(int seekType)
     case HAIKU_SEEK_END:
         return SEEK_END;
     default:
-        trace("SeekTypeBToLinux: Unknown seek type.");
+        trace_once("SeekTypeBToLinux: Unknown seek type.");
         return -1;
     }
 }
@@ -90,7 +90,7 @@ int SeekTypeLinuxToB(int seekType)
     case SEEK_END:
         return HAIKU_SEEK_END;
     default:
-        trace("SeekTypeBToLinux: Unknown seek type.");
+        trace_once("SeekTypeBToLinux: Unknown seek type.");
         return -1;
     }
 }

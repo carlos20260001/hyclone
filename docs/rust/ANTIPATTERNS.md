@@ -26,7 +26,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 33.**
+Goal: at least 100 passes. **Passes done: 34.**
 
 ## Open findings
 
@@ -836,7 +836,34 @@ fills the disk.
 - **noted, not fixed**: the C++ server's logging (every debug output
   line, a line per connection), gone with it at R3.
 
-## Tools in use
+### Pass 34 — 2026-12-21
+
+Scope: every diagnostic the guest syscall layer (monika, C++) writes,
+under the project's logging rule (the common S item of HARDENING.md): 45
+call sites. Category: **unbounded logging** (pass 33), first applied to
+the C++ that runs inside every guest.
+
+- **fixed:** 38 `trace()` warnings (unsupported flags, ioctls, rlimits,
+  socket options and levels, signals and signal flags, seek types, the
+  snooze time base) printed on every call that reached them; a program
+  looping over one writes without bound. The `SI_TKILL` case did: 23 MB
+  in 40 s (C3, 9f2d980). Each now uses `trace_once` (linux_debug.h): the
+  first time a call site is reached in a process, never again.
+- **fixed:** six other writers on per-call paths: the
+  `_moni_generic_syscall` stub (two lines a call, seen repeating in
+  server logs), the two disk-device stubs, the syslog-daemon stub, the
+  unsupported socket family (two sites, to the server's debug output) and
+  "Unknown ioctl: <n>" (printf). Each is wrapped in `ONCE(…)`.
+- **fine:** `panic()` and `_kern_loading_app_failed` (once per process by
+  nature); the generated stubs for unimplemented syscalls (already once
+  each); the fatal stubs (the program ends); the guest's own
+  `debug_output` text (the program's deliberate output, rate-limited by
+  the server since R2g).
+- The mechanism: an atomic exchange on a static flag per call site, safe
+  in signal handlers, with no lock or allocation. Checked: the guest tree
+  builds, and the kernel suite stays at 43 of 52.
+
+
 
 Added 2026-12-13, run in the checks image
 (`tools/airos-objects/Containerfile.checks`, on top of the build image,

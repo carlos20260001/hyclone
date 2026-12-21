@@ -52,7 +52,7 @@ status_t _moni_ioctl(int fd, uint32 op, void* buffer, size_t length)
 {
 #define STUB_IOCTL(name)                     \
     case HAIKU_##name:                       \
-        trace("Unimplemented ioctl: "#name); \
+        trace_once("Unimplemented ioctl: "#name); \
         break;
 
     switch (op)
@@ -385,8 +385,8 @@ status_t _moni_ioctl(int fd, uint32 op, void* buffer, size_t length)
             }
             // Trace this, until we have better tools
             // such as strace on Hyclone.
-            GET_HOSTCALLS()->printf("Unknown ioctl: %d\n", op);
-            trace("Unknown ioctl.");
+            // The first unknown op of the process only (linux_debug.h).
+            ONCE(GET_HOSTCALLS()->printf("Unknown ioctl: %d (reported once)\n", op));
             return B_BAD_VALUE;
         }
     }
@@ -478,7 +478,7 @@ static void TermiosBToLinux(const haiku_termios& haikuTermios, linux_termios& li
         linuxTermios.c_cflag |= name;
 #define UNSUPPORTED_CFLAG(name)                 \
     if (haikuTermios.c_cflag & HAIKU_##name)    \
-        trace("Unsupported c_cflag: "#name);
+        trace_once("Unsupported c_cflag: "#name);
 #include "ioctl_values.h"
 #undef SUPPORTED_CFLAG
 #undef UNSUPPORTED_CFLAG
@@ -517,13 +517,13 @@ static void TermiosBToLinux(const haiku_termios& haikuTermios, linux_termios& li
     if ((haikuTermios.c_cflag & HAIKU_RTSFLOW) &&
         !(haikuTermios.c_cflag & HAIKU_CTSFLOW))
     {
-        trace("Unsupported c_cflag: RTSFLOW without CTSFLOW");
+        trace_once("Unsupported c_cflag: RTSFLOW without CTSFLOW");
     }
 
     if ((haikuTermios.c_cflag & HAIKU_CTSFLOW) &&
         !(haikuTermios.c_cflag & HAIKU_RTSFLOW))
     {
-        trace("Unsupported c_cflag: CTSFLOW without RTSFLOW");
+        trace_once("Unsupported c_cflag: CTSFLOW without RTSFLOW");
     }
 }
 
