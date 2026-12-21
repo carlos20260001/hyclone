@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cstring>
 #include <linux/futex.h>
+#include <sys/types.h>
 #include <time.h>
 
 #include "BeDefs.h"
