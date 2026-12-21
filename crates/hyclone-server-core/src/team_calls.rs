@@ -65,8 +65,8 @@ use haiku_abi::{
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
-    IdTable, MAX_NAME, Mail, RateLimit, Status, Team, TeamId, TeamInfo, Teams, ThreadEvents,
-    ThreadId, Timeout,
+    Calls, IdTable, Interruptible, MAX_NAME, Mail, RateLimit, Status, Team, TeamId, TeamInfo,
+    Teams, ThreadEvents, ThreadId, Timeout, Wait,
 };
 use hyclone_proto::ServercallId;
 use hyclone_vfs::UserMap;
@@ -93,16 +93,27 @@ pub const EXEC_WAIT: Duration = Duration::from_secs(10);
 
 /// Runs one of R2c's calls on `connection`, or `None` if `call` is not
 /// one (the one list of R2c's calls is this function's `match`).
+///
+/// `calls` are the connection's calls, which interrupt the waits that the
+/// kernel makes interruptible: `block_thread` by any caught signal
+/// (`thread.cpp:_user_block_thread`, `B_CAN_INTERRUPT`); `send_data`,
+/// `receive_data` and a suspended thread only by a kill
+/// (`_user_send_data`, `_user_receive_data`: `B_KILL_CAN_INTERRUPT`;
+/// `signal.cpp:send_signal_to_thread_locked` wakes a suspended thread for
+/// `SIGKILLTHR`).
 pub(crate) fn dispatch(
     server: &Server,
     connection: u64,
+    calls: &Calls,
     call: ServercallId,
     args: [i64; 6],
 ) -> Option<Result<i64, Status>> {
     use ServercallId as C;
+    let by_kill = Wait::new(&server.workers).interruptible(calls, Interruptible::ByKill);
+    let by_signal = Wait::new(&server.workers).interruptible(calls, Interruptible::BySignal);
     // The dispatcher found the connection just before; it is only gone if
     // it disconnected in between.
-    let Some(Connection { pid, tid, .. }) = server.connections().get(&connection).copied() else {
+    let Some(Connection { pid, tid, .. }) = server.connections().get(&connection).cloned() else {
         return Some(Err(Status::BAD_VALUE));
     };
     let [a1, a2, a3, a4, ..] = args;
@@ -134,19 +145,20 @@ pub(crate) fn dispatch(
         C::SuspendThread => done(suspend_thread(server, tid, int(a1))),
         C::ResumeThread => done(thread_events(server, int(a1)).map(|events| events.resume())),
         C::WaitForResume => {
-            done(thread_events(server, tid).map(|events| events.wait_for_resume(&server.workers)))
+            done(thread_events(server, tid).and_then(|events| events.wait_for_resume(by_kill)))
         }
         C::RegisterUserThread => done(register_user_thread(server, tid, a1)),
-        C::BlockThread => block_thread(server, (pid, tid), uint(a1), a2),
+        C::BlockThread => block_thread(server, (pid, tid), by_signal, uint(a1), a2),
+        C::KillThread => done(kill_thread(server, pid, int(a1))),
         C::UnblockThread => done(unblock_thread(server, int(a1), int(a2))),
         C::SendData => done(send_data(
             server,
-            (pid, tid),
+            (pid, tid, by_kill),
             int(a1),
             int(a2),
             (a3, size(a4)),
         )),
-        C::ReceiveData => receive_data(server, (pid, tid), a1, (a2, size(a3))),
+        C::ReceiveData => receive_data(server, (pid, tid, by_kill), a1, (a2, size(a3))),
         _ => return None,
     };
     Some(result)
@@ -629,6 +641,7 @@ fn block_timeout(flags: u32, timeout: i64) -> Timeout {
 fn block_thread(
     server: &Server,
     (pid, tid): (i32, i32),
+    wait: Wait<'_>,
     flags: u32,
     timeout: i64,
 ) -> Result<i64, Status> {
@@ -642,11 +655,56 @@ fn block_thread(
     events
         .block(
             guest::limit(server, block_timeout(flags, timeout)),
-            &server.workers,
+            wait,
             || read_status(&process, word),
             |status| write_status(&process, word, status),
         )
         .map(i64::from)
+}
+
+/// The host signal that kills a guest thread: the loader's `SIGKILLTHR`,
+/// `SIGRTMIN + 0` (`extended_signal.h`).
+#[must_use]
+pub fn kill_signal() -> i32 {
+    libc::SIGRTMIN()
+}
+
+/// `kill_thread` (`thread.cpp:thread_kill_thread`, which sends the thread
+/// `SIGKILLTHR`): the thread gets the host's thread-kill signal. Its
+/// handler in the guest ends the call the thread is blocked in, if any
+/// (`interrupt_call` for a kill), and then the thread; the main thread's
+/// takes the team with it (`signal.cpp:handle_signals`). Who may kill
+/// whom is `thread.cpp:thread_check_permissions`: a thread of the same
+/// team, a team running as root, or one with the target's real user.
+///
+/// # Errors
+///
+/// `B_BAD_VALUE` for an id at or below 0; `B_BAD_THREAD_ID` when the
+/// thread is not registered or cannot be signalled; `B_NOT_ALLOWED`.
+fn kill_thread(server: &Server, pid: i32, tid: i32) -> Result<(), Status> {
+    if tid <= 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    let team = {
+        let teams = server.teams();
+        let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
+        let target = teams.team(thread.team()).ok_or(Status::BAD_THREAD_ID)?;
+        let caller = teams.team(TeamId(pid)).ok_or(Status::BAD_VALUE)?;
+        let allowed =
+            target.id() == caller.id() || caller.ids.euid == 0 || target.ids.uid == caller.ids.uid;
+        if !allowed {
+            return Err(Status::NOT_ALLOWED);
+        }
+        thread.team()
+    };
+    // Only a process the registry holds is signalled, through its pidfd.
+    let process = server
+        .registry
+        .handle(team.0)
+        .map_err(|_| Status::BAD_THREAD_ID)?;
+    process
+        .signal_thread(tid, kill_signal())
+        .map_err(|_| Status::BAD_THREAD_ID)
 }
 
 /// `unblock_thread`: stores `status` in the thread's `wait_status` word and
@@ -673,7 +731,7 @@ fn unblock_thread(server: &Server, tid: i32, status: i32) -> Result<(), Status> 
 /// unread one.
 fn send_data(
     server: &Server,
-    (pid, sender): (i32, i32),
+    (pid, sender, wait): (i32, i32, Wait<'_>),
     tid: i32,
     code: i32,
     (buffer, length): (i64, usize),
@@ -686,18 +744,18 @@ fn send_data(
     caller(server, pid)?
         .read_bytes(size(buffer), &mut data)
         .map_err(|_| Status::BAD_ADDRESS)?;
-    events.send(Mail { sender, code, data }, &server.workers)
+    events.send(Mail { sender, code, data }, wait)
 }
 
 /// `receive_data`: takes the calling thread's message, waiting for one;
 /// copies as much as fits and the sender, and returns the code.
 fn receive_data(
     server: &Server,
-    (pid, tid): (i32, i32),
+    (pid, tid, wait): (i32, i32, Wait<'_>),
     sender: i64,
     (buffer, length): (i64, usize),
 ) -> Result<i64, Status> {
-    let mail = thread_events(server, tid)?.receive(&server.workers)?;
+    let mail = thread_events(server, tid)?.receive(wait)?;
     let process = caller(server, pid)?;
     let copied = mail.data.len().min(length);
     process
@@ -837,10 +895,7 @@ mod tests {
             },
             {
                 let t = Arc::clone(&thread);
-                spawn(Box::new(move |s| {
-                    t.wait_for_resume(&s.workers);
-                    Ok(0)
-                }))
+                spawn(Box::new(move |s| t.wait_for_resume(&s.workers).map(|()| 0)))
             },
             {
                 let t = Arc::clone(&thread);

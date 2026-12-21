@@ -26,17 +26,21 @@
 //! [`PREEMPTIONS`] preemptions per run unless `LOOM_MAX_PREEMPTIONS` says
 //! otherwise.
 
+// The objects are shared through the standard library's `Arc`: an
+// interruptible wait names its object to its call as an `Arc<dyn Wake>`,
+// which loom's `Arc` cannot be turned into. Reference counts are not what
+// these models check; the locks, waits and wake-ups are loom's.
+use std::sync::Arc;
+
 use loom::{
     model::Builder as Model,
-    sync::{
-        Arc,
-        atomic::{AtomicI32, AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicI32, AtomicUsize, Ordering},
     thread,
 };
 
 use crate::{
-    Deliveries, Mail, Message, Port, Semaphore, Status, TeamEvents, ThreadEvents, Timeout, Workers,
+    Calls, Deliveries, Interruptible, Interruption, Mail, Message, Port, Semaphore, Status,
+    TeamEvents, ThreadEvents, Timeout, Wait, Workers,
 };
 
 /// The preemption bound when `LOOM_MAX_PREEMPTIONS` is not set. Bugs of
@@ -394,7 +398,7 @@ fn removing_a_thread_wakes_every_waiter() {
         };
         workers.run(|| events.remove());
         assert_eq!(receiver.join().unwrap(), Err(Status::BAD_THREAD_ID));
-        resumer.join().unwrap();
+        resumer.join().unwrap().unwrap();
         assert_eq!(workers.free(), 1);
     });
 }
@@ -612,5 +616,191 @@ fn closing_ends_the_delivery_threads_wait() {
         let delivered = thread.join().unwrap();
         assert!(delivered <= pushed);
         assert!(queue.is_empty());
+    });
+}
+
+/// Runs `wait` on a new thread as call 1 of `calls`, under a slot of
+/// `workers`.
+fn interruptible<R: Send + 'static>(
+    workers: &Workers,
+    calls: &Arc<Calls>,
+    level: Interruptible,
+    wait: impl FnOnce(Wait<'_>) -> R + Send + 'static,
+) -> thread::JoinHandle<R> {
+    let (workers, calls) = (workers.clone(), Arc::clone(calls));
+    thread::spawn(move || {
+        let running = calls.begin();
+        let how = Wait::new(&workers).interruptible(&calls, level);
+        let result = workers.run(|| wait(how));
+        drop(running);
+        result
+    })
+}
+
+/// ARCHITECTURE.md §25: an interruption, whether it comes before the call
+/// begins, before it waits or while it waits, ends a semaphore wait on one
+/// slot; the waiter gives its place and its slot back.
+#[test]
+fn an_interruption_ends_a_semaphore_wait() {
+    check(|| {
+        let workers = Workers::new(1);
+        let calls = Arc::new(Calls::after(0));
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiter = {
+            let semaphore = Arc::clone(&semaphore);
+            interruptible(&workers, &calls, Interruptible::BySignal, move |how| {
+                semaphore.acquire(1, Timeout::Never, how)
+            })
+        };
+        assert!(workers.run(|| calls.interrupt(1, Interruption::Signal)));
+        assert_eq!(waiter.join().unwrap(), Err(Status::INTERRUPTED));
+        assert_eq!(semaphore.count(), 0);
+        assert_eq!(semaphore.waiting(), 0);
+        assert_eq!(workers.free(), 1);
+        assert!(calls.is_idle());
+    });
+}
+
+/// A release and an interruption at once: the waiter has the unit, or is
+/// interrupted and the unit stays free; it never hangs and never loses it.
+#[test]
+fn an_interruption_racing_a_release_loses_no_unit() {
+    check(|| {
+        let workers = Workers::new(1);
+        let calls = Arc::new(Calls::after(0));
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiter = {
+            let semaphore = Arc::clone(&semaphore);
+            interruptible(&workers, &calls, Interruptible::BySignal, move |how| {
+                semaphore.acquire(1, Timeout::Never, how)
+            })
+        };
+        let interrupter = {
+            let (workers, calls) = (workers.clone(), Arc::clone(&calls));
+            thread::spawn(move || workers.run(|| calls.interrupt(1, Interruption::Kill)))
+        };
+        workers.run(|| semaphore.release(1)).unwrap();
+        interrupter.join().unwrap();
+        match waiter.join().unwrap() {
+            Ok(()) => assert_eq!(semaphore.count(), 0),
+            Err(status) => {
+                assert_eq!(status, Status::INTERRUPTED);
+                assert_eq!(semaphore.count(), 1);
+            }
+        }
+        assert_eq!(semaphore.waiting(), 0);
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// The ticket: an interruption of call 1 never ends call 2's wait,
+/// whenever it comes (before call 1, during it, or after it).
+#[test]
+fn an_interruption_never_reaches_a_later_call() {
+    check(|| {
+        let workers = Workers::new(1);
+        let calls = Arc::new(Calls::after(0));
+        let semaphore = Arc::new(Semaphore::new(1, 0, "s").unwrap());
+        let waiter = {
+            let (workers, calls, semaphore) =
+                (workers.clone(), Arc::clone(&calls), Arc::clone(&semaphore));
+            thread::spawn(move || {
+                // Call 1 does not wait; call 2 does.
+                drop(calls.begin());
+                let running = calls.begin();
+                let how = Wait::new(&workers).interruptible(&calls, Interruptible::BySignal);
+                let result = workers.run(|| semaphore.acquire(1, Timeout::Never, how));
+                drop(running);
+                result
+            })
+        };
+        workers.run(|| calls.interrupt(1, Interruption::Kill));
+        workers.run(|| semaphore.release(1)).unwrap();
+        assert_eq!(waiter.join().unwrap(), Ok(()));
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// A port reader and an interruption: the message is read, or the read is
+/// interrupted and the message stays queued for the next reader.
+#[test]
+fn an_interrupted_port_reader_leaves_the_message() {
+    check(|| {
+        let workers = Workers::new(1);
+        let calls = Arc::new(Calls::after(0));
+        let port = Arc::new(Port::new(1, 1, "p").unwrap());
+        let reader = {
+            let port = Arc::clone(&port);
+            interruptible(&workers, &calls, Interruptible::BySignal, move |how| {
+                port.read(Timeout::Never, how).map(|m| m.code)
+            })
+        };
+        let interrupter = {
+            let (workers, calls) = (workers.clone(), Arc::clone(&calls));
+            thread::spawn(move || workers.run(|| calls.interrupt(1, Interruption::Signal)))
+        };
+        workers
+            .run(|| port.write(message(4), Timeout::Never, &workers))
+            .unwrap();
+        interrupter.join().unwrap();
+        match reader.join().unwrap() {
+            Ok(code) => {
+                assert_eq!(code, 4);
+                assert_eq!(port.info().queue_count, 0);
+            }
+            Err(status) => {
+                assert_eq!(status, Status::INTERRUPTED);
+                assert_eq!(port.info().queue_count, 1);
+            }
+        }
+        assert_eq!(workers.free(), 1);
+    });
+}
+
+/// `block_thread`, `unblock_thread` and an interruption at once: the
+/// blocked thread ends with the unblock's status or `B_INTERRUPTED`, and
+/// an interruption never writes the guest's word (it stays armed unless
+/// the unblock wrote it).
+#[test]
+fn block_unblock_and_interrupt_agree() {
+    check(|| {
+        let workers = Workers::new(1);
+        let calls = Arc::new(Calls::after(0));
+        let events = Arc::new(ThreadEvents::new());
+        let word = Arc::new(AtomicI32::new(1));
+        let blocked = {
+            let (events, word) = (Arc::clone(&events), Arc::clone(&word));
+            interruptible(&workers, &calls, Interruptible::BySignal, move |how| {
+                events.block(
+                    Timeout::Never,
+                    how,
+                    || Ok(word.load(Ordering::SeqCst)),
+                    |status| {
+                        word.store(status, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+            })
+        };
+        let interrupter = {
+            let (workers, calls) = (workers.clone(), Arc::clone(&calls));
+            thread::spawn(move || workers.run(|| calls.interrupt(1, Interruption::Signal)))
+        };
+        workers
+            .run(|| {
+                events.unblock(-7, |status| {
+                    word.store(status, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+            .unwrap();
+        interrupter.join().unwrap();
+        match blocked.join().unwrap() {
+            Ok(status) => assert_eq!(status, -7),
+            Err(status) => assert_eq!(status, Status::INTERRUPTED),
+        }
+        // Only the unblock writes the word.
+        assert_eq!(word.load(Ordering::SeqCst), -7);
+        assert_eq!(workers.free(), 1);
     });
 }

@@ -44,7 +44,7 @@ pub use ipc::MAX_MESSAGE_SIZE;
 pub use requests::{REQUEST_TIMEOUT, request_signal};
 pub use runtime::{RAMFS, RuntimeDir, SHM, SOCKET, default_path};
 pub use server::{MAX_CONNECTIONS, REAP_INTERVAL, Server};
-pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE};
+pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE, kill_signal};
 pub use thread_info::ThreadInfo;
 
 /// Entry points for the fuzz targets in `fuzz/`; not part of the API.

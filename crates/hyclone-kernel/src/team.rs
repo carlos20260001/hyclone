@@ -8,6 +8,7 @@ use crate::{
     IdTable,
     events::{TeamEvents, ThreadEvents},
     image::{Image, TeamInfo},
+    interrupt::Calls,
 };
 
 /// A team id: a guest process, and on Linux its process id.
@@ -122,6 +123,10 @@ pub struct Thread {
     /// Its suspension, `block_thread` and mailbox. Shared, so a call can
     /// wait on it without the teams lock.
     pub events: Arc<ThreadEvents>,
+    /// The calls of the thread's primary connection, which
+    /// `interrupt_call` interrupts (the connection's, set when it connects;
+    /// ARCHITECTURE.md §25).
+    pub calls: Arc<Calls>,
 }
 
 impl Thread {
@@ -138,6 +143,7 @@ impl Thread {
             stack_end: 0,
             user_thread: 0,
             events: Arc::new(ThreadEvents::new()),
+            calls: Arc::new(Calls::default()),
         }
     }
 

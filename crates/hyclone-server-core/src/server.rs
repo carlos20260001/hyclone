@@ -18,7 +18,7 @@ use std::{
     thread::Builder,
 };
 
-use hyclone_kernel::{Condition, RateLimit, TeamId, Teams, Workers};
+use hyclone_kernel::{Calls, Condition, RateLimit, TeamId, Teams, Workers};
 use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 use hyclone_vfs::{UserMap, Vfs};
 
@@ -75,7 +75,7 @@ impl Drop for ConnectionPlace {
 }
 
 /// What a connection is to the server once its `connect` succeeded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Connection {
     pub pid: i32,
     pub tid: i32,
@@ -86,6 +86,10 @@ pub(crate) struct Connection {
     /// The incarnation of the team this connection joined: its disconnect
     /// only touches that team, never a later one that reused the pid.
     pub incarnation: u64,
+    /// Its calls, numbered as the client numbers them, which
+    /// `interrupt_call` interrupts (for a primary connection; see
+    /// `hyclone_kernel::Calls`).
+    pub calls: Arc<Calls>,
 }
 
 /// The server's state, shared by all connections.

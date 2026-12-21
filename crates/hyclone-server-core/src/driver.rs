@@ -15,7 +15,9 @@
 //! simulated thread answers a request at once when the server signals it
 //! (`request_ack`, `request_read`, `request_reply` on a connection of its
 //! own), with the answer the input set last, unless the input made it
-//! silent.
+//! silent. Signalled to die (`kill_thread`), it sends `interrupt_call` for
+//! a kill of its last call on a connection of its own, as the loader's
+//! handler does (ARCHITECTURE.md §25); its connection stays.
 //!
 //! # The input
 //!
@@ -50,11 +52,12 @@
 //! too, until another thread acted.
 
 use std::{
+    collections::HashMap,
     fs::File,
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     sync::{
-        Arc, Weak,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
 };
@@ -71,6 +74,7 @@ use crate::{
     ipc::int,
     server::Server,
     simulated::{Handler, Simulated, World},
+    team_calls::kill_signal,
 };
 
 /// Where a simulated process's memory starts.
@@ -225,13 +229,15 @@ fn address(offset: usize) -> i64 {
     i64::try_from(BASE.saturating_add(offset)).unwrap_or(i64::MAX)
 }
 
-/// What the simulated threads answer requests with, and the connection
-/// ids, shared by the driver and the threads' handler.
+/// What the simulated threads answer requests with, the connection ids,
+/// and the number of requests each thread sent on its connection (the call
+/// an interruption names), shared by the driver and the threads' handler.
 #[derive(Debug, Default)]
 struct Script {
     answer: AtomicI64,
     silent: AtomicBool,
     last_connection: AtomicU64,
+    calls: Mutex<HashMap<i32, i64>>,
 }
 
 impl Script {
@@ -245,10 +251,7 @@ impl Script {
 /// A simulated thread's answer to a request, on a connection of its own,
 /// as the guest library's signal handler gives it.
 fn handler(server: Weak<Server>, script: Arc<Script>) -> Handler {
-    Arc::new(move |pid, tid| {
-        if script.silent.load(Ordering::Relaxed) {
-            return;
-        }
+    Arc::new(move |pid, tid, signal| {
         let Some(server) = server.upgrade() else {
             return;
         };
@@ -259,6 +262,24 @@ fn handler(server: Weak<Server>, script: Arc<Script>) -> Handler {
         let connection = script.connection();
         let call =
             |call, args| dispatch::dispatch(&server, connection, &peer, &Request::new(call, args));
+        if signal == kill_signal() {
+            let last = script
+                .calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&tid)
+                .copied()
+                .unwrap_or(0);
+            call(
+                ServercallId::InterruptCall,
+                [i64::from(pid), i64::from(tid), last, 1, 0, 0],
+            );
+            dispatch::disconnect(&server, connection);
+            return;
+        }
+        if script.silent.load(Ordering::Relaxed) {
+            return;
+        }
         if call(
             ServercallId::RequestAck,
             [i64::from(pid), i64::from(tid), 0, 0, 0, 0],
@@ -374,7 +395,10 @@ impl<'a> Run<'a> {
     /// Slot `slot`'s request, as its connection's thread sends it.
     fn send(&mut self, slot: usize, request: &Request) {
         let Some(Slot {
-            connection, peer, ..
+            connection,
+            peer,
+            tid,
+            ..
         }) = self.slots.get(slot)
         else {
             return;
@@ -382,6 +406,13 @@ impl<'a> Run<'a> {
         if self.would_wait(*connection, request) {
             return;
         }
+        *self
+            .script
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(*tid)
+            .or_default() += 1;
         let server = self.server;
         let reply = server
             .workers
@@ -470,7 +501,9 @@ impl<'a> Run<'a> {
                 let fresh = self.new_connection();
                 if let Some(slot) = self.slots.get_mut(slot) {
                     let old = std::mem::replace(&mut slot.connection, fresh);
+                    let tid = slot.tid;
                     self.end_connection(old);
+                    self.forget_calls(tid);
                 }
             }
             0xf5 => {
@@ -499,11 +532,22 @@ impl<'a> Run<'a> {
             if let Some(slot) = self.slots.get_mut(slot) {
                 slot.connection = connection;
                 slot.peer = Peer::Simulated(Arc::clone(&process));
+                let tid = slot.tid;
+                self.forget_calls(tid);
             }
         }
         if let Some(entry) = self.processes.get_mut(index) {
             *entry = process;
         }
+    }
+
+    /// Thread `tid` has a new connection: no call made on it yet.
+    fn forget_calls(&self, tid: i32) {
+        self.script
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&tid);
     }
 
     /// The connection ends, as when its socket closes.
@@ -518,7 +562,7 @@ impl<'a> Run<'a> {
         let Some(call) = request.call() else {
             return false;
         };
-        let Some(caller) = self.server.connections().get(&connection).copied() else {
+        let Some(caller) = self.server.connections().get(&connection).cloned() else {
             return false;
         };
         let teams = self.server.teams();
@@ -1173,8 +1217,29 @@ mod tests {
             .call(0, C::InstallTeamDebugger, &[OTHER, Recent(6)])
     }
 
+    /// Interruptions (ARCHITECTURE.md §25): one claimed for another
+    /// process, one for the caller's own call in progress and one for a
+    /// later call, then `kill_thread` of a thread of the same process (its
+    /// handler interrupts its last call), of an unknown thread and of id 0.
+    fn interrupts() -> Seed {
+        Seed::new()
+            .call(0, C::CreateSem, &[Small(0), At(NAME), Small(3)])
+            .call(0, C::InterruptCall, &[OTHER, OTHER, Small(3), Small(0)])
+            .call(0, C::InterruptCall, &[PARENT, PARENT, Small(4), Small(0)])
+            .call(0, C::InterruptCall, &[PARENT, PARENT, Small(9), Small(1)])
+            .call(0, C::KillThread, &[PARENT_SECOND])
+            .call(0, C::KillThread, &[Small(7)])
+            .call(0, C::KillThread, &[Small(0)])
+            .call(
+                1,
+                C::AcquireSemEtc,
+                &[Recent(6), Small(1), RELATIVE, Small(10)],
+            )
+    }
+
     fn seeds() -> Vec<(&'static str, Seed)> {
         vec![
+            ("interrupts", interrupts()),
             ("messaging", messaging()),
             ("nodes", nodes()),
             ("debugger", debugger()),
@@ -1229,6 +1294,29 @@ mod tests {
         assert!(replies[8] < 0, "{replies:?}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The interruption seeds reach their handlers: a claim for another
+    /// process is refused, the caller's own call is interrupted, a kill of
+    /// a thread of the same process signals it, bad ids are refused.
+    #[test]
+    fn the_interruption_seeds_reach_the_handlers() {
+        let replies = Servercalls::new().run(&interrupts().0);
+        assert_eq!(replies[..4], [0, 0, 0, 0], "{replies:?}");
+        assert!(replies[4] > 0, "create_sem: {replies:?}");
+        assert_eq!(
+            replies[5..],
+            [
+                i64::from(haiku_abi::B_NOT_ALLOWED),
+                0,
+                0,
+                0,
+                i64::from(haiku_abi::B_BAD_THREAD_ID),
+                i64::from(haiku_abi::B_BAD_VALUE),
+                i64::from(haiku_abi::B_TIMED_OUT),
+            ],
+            "{replies:?}"
+        );
     }
 
     /// R2f's seeds reach their handlers: the messaging service registers

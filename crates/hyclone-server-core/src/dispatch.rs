@@ -3,7 +3,12 @@
 
 use haiku_abi::{B_BAD_VALUE, B_NOT_ALLOWED, B_OK, HAIKU_POSIX_ENOSYS};
 use hyclone_auth::{AttachResult, RemotePtr};
-use hyclone_kernel::{GuestIds, RateLimit, Status, TeamId, Teams, ThreadId, status_word};
+use std::sync::Arc;
+
+use hyclone_kernel::{
+    Calls, GuestIds, Interruptible, Interruption, RateLimit, Status, TeamId, Teams, ThreadId, Wait,
+    status_word,
+};
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
@@ -29,6 +34,8 @@ static REFUSED_CLAIMS: RateLimit =
 struct Context {
     pid: i32,
     tid: i32,
+    /// The connection's calls (see `hyclone_kernel::Calls`).
+    calls: Arc<Calls>,
 }
 
 /// A handler's outcome; [`reply`] turns it into the wire's status word.
@@ -64,11 +71,23 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
             }
             value(requests::acknowledge(server, connection, (pid, tid)))
         }
+        Some(ServercallId::InterruptCall) => reply(interrupt_call(
+            server,
+            (connection, peer),
+            (a1, a2),
+            request.args[2],
+            request.args[3],
+        )),
         Some(call) => {
             let Some(context) = context(server, connection) else {
                 return i64::from(B_BAD_VALUE);
             };
-            match call {
+            // The call is running until the reply: `interrupt_call` may end
+            // its waits.
+            let running = context.calls.begin();
+            let wait =
+                Wait::new(&server.workers).interruptible(&context.calls, Interruptible::BySignal);
+            let reply = match call {
                 ServercallId::Disconnect => {
                     disconnect(server, connection);
                     i64::from(B_OK)
@@ -141,16 +160,20 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     uint(a2),
                     (int(request.args[2]), int(request.args[3])),
                 )),
-                call => match ipc::dispatch(server, context.pid, call, request.args)
+                call => match ipc::dispatch(server, context.pid, wait, call, request.args)
                     .or_else(|| ids::dispatch(server, context.pid, call, request.args))
                     .or_else(|| area::dispatch(server, context.pid, call, request.args))
-                    .or_else(|| team_calls::dispatch(server, connection, call, request.args))
+                    .or_else(|| {
+                        team_calls::dispatch(server, connection, &context.calls, call, request.args)
+                    })
                     .or_else(|| fs_calls::dispatch(server, context.pid, call, request.args))
                 {
                     Some(result) => value(result),
                     None => i64::from(HAIKU_POSIX_ENOSYS),
                 },
-            }
+            };
+            drop(running);
+            reply
         }
         None => i64::from(HAIKU_POSIX_ENOSYS),
     }
@@ -167,9 +190,52 @@ fn claim_is_peers(peer: &Peer, pid: i64, tid: i64) -> bool {
 /// The established connection's process and thread, if its process is still
 /// held.
 fn context(server: &Server, connection: u64) -> Option<Context> {
-    let Connection { pid, tid, .. } = *server.connections().get(&connection)?;
+    let Connection {
+        pid, tid, calls, ..
+    } = server.connections().get(&connection)?.clone();
     server.teams().team(TeamId(pid))?;
-    Some(Context { pid, tid })
+    Some(Context { pid, tid, calls })
+}
+
+/// `interrupt_call(pid, tid, call, kill)`, on a connection of its own (a
+/// new one, as `request_ack`'s): thread `tid` of process `pid`, which must
+/// be the peer's own (the claim check of `connect`), had call number
+/// `call` of its primary connection interrupted on the host, by a caught
+/// signal whose handler has no `SA_RESTART`, or by a kill when `kill` is
+/// not 0. That call's interruptible waits end with `B_INTERRUPTED`, now
+/// or as soon as it waits (ARCHITECTURE.md §25). A call that has ended is
+/// left alone.
+fn interrupt_call(
+    server: &Server,
+    (connection, peer): (u64, &Peer),
+    (pid, tid): (i64, i64),
+    call: i64,
+    kill: i64,
+) -> CallResult {
+    if !claim_is_peers(peer, pid, tid) {
+        REFUSED_CLAIMS.log(format_args!(
+            "Connection {connection} claimed pid {pid} tid {tid}: refused"
+        ));
+        return Err(Status::NOT_ALLOWED);
+    }
+    let call = u64::try_from(call).map_err(|_| Status::BAD_VALUE)?;
+    let calls = {
+        let teams = server.teams();
+        let thread = teams
+            .thread(ThreadId(
+                i32::try_from(tid).map_err(|_| Status::BAD_THREAD_ID)?,
+            ))
+            .filter(|thread| i64::from(thread.team().0) == pid)
+            .ok_or(Status::BAD_THREAD_ID)?;
+        Arc::clone(&thread.calls)
+    };
+    let why = if kill == 0 {
+        Interruption::Signal
+    } else {
+        Interruption::Kill
+    };
+    calls.interrupt(call, why);
+    Ok(())
 }
 
 fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) -> CallResult {
@@ -220,6 +286,9 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         .team(TeamId(pid))
         .map(|team| team.incarnation())
         .ok_or(Status::NOT_ALLOWED)?;
+    // `connect` is the connection's first call; the thread's interruptions
+    // go to this connection's calls from now on.
+    let calls = Arc::new(Calls::after(1));
     if teams.add_thread(TeamId(pid), ThreadId(tid)) {
         notices.push(Event::Thread(ThreadEvent::Added, tid, pid));
     } else {
@@ -235,6 +304,9 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
             }
         }
     }
+    if let Some(thread) = teams.thread_mut(ThreadId(tid)) {
+        thread.calls = Arc::clone(&calls);
+    }
     server.connections().insert(
         connection,
         Connection {
@@ -242,6 +314,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
             tid,
             primary: true,
             incarnation,
+            calls,
         },
     );
     drop(teams);
@@ -273,6 +346,7 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
         tid,
         primary,
         incarnation,
+        ..
     }) = server.connections().remove(&connection)
     else {
         return;
@@ -401,6 +475,7 @@ mod tests {
             tid: 77,
             primary: true,
             incarnation,
+            calls: Arc::default(),
         };
         server.connections().insert(1, stale(old));
         disconnect(&server, 1);
@@ -427,6 +502,7 @@ mod tests {
                 tid: 88,
                 primary: false,
                 incarnation,
+                calls: Arc::default(),
             },
         );
         disconnect(&server, 1);

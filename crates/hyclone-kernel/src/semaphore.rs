@@ -1,7 +1,12 @@
-use std::{collections::VecDeque, sync::PoisonError, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, PoisonError},
+    time::Instant,
+};
 
 use crate::{
-    Status, Timeout, Workers,
+    Status, Timeout,
+    interrupt::{Wait, Wake},
     port::truncate_name,
     sync::{Condvar, Mutex, MutexGuard},
 };
@@ -74,6 +79,13 @@ impl State {
     }
 }
 
+impl Wake for Semaphore {
+    fn wake(&self) {
+        let _state = self.lock();
+        self.released.notify_all();
+    }
+}
+
 /// A counting semaphore, as the system's `sem.cpp` keeps one: waiters
 /// queue in order and are served in order (a waiter that wants more than
 /// is free holds up the ones behind it), and the count goes below zero by
@@ -124,8 +136,18 @@ impl Semaphore {
     /// `B_WOULD_BLOCK` (no wait) or `B_TIMED_OUT` when the units do not come;
     /// `B_BAD_SEM_ID` when the semaphore is deleted; `B_BAD_VALUE` for a count
     /// below 1, or one the count cannot take; a status
-    /// [`Semaphore::release`] hands out with `B_RELEASE_ALL`.
-    pub fn acquire(&self, count: i32, timeout: Timeout, workers: &Workers) -> Result<(), Status> {
+    /// [`Semaphore::release`] hands out with `B_RELEASE_ALL`;
+    /// `B_INTERRUPTED` when `wait` is interrupted before the units come
+    /// (`sem.cpp:switch_sem_etc`: the thread's wait is interruptible, and a
+    /// thread already handed its units keeps them).
+    pub fn acquire<'w>(
+        self: &Arc<Self>,
+        count: i32,
+        timeout: Timeout,
+        wait: impl Into<Wait<'w>>,
+    ) -> Result<(), Status> {
+        let wait = wait.into();
+        let workers = wait.workers();
         if count < 1 {
             return Err(Status::BAD_VALUE);
         }
@@ -145,6 +167,12 @@ impl Semaphore {
         }
         if deadline.is_some_and(|d| d <= Instant::now()) {
             return Err(Status::TIMED_OUT);
+        }
+        // A signal that came before the wait ends it at once
+        // (`thread.cpp:thread_block` with a signal pending).
+        let _watch = wait.watch(Arc::clone(self) as Arc<dyn Wake>);
+        if wait.interrupted() {
+            return Err(Status::INTERRUPTED);
         }
 
         state.count = left_over;
@@ -175,10 +203,17 @@ impl Semaphore {
             if state.deleted {
                 return Err(Status::BAD_SEM_ID);
             }
-            if deadline.is_some_and(|d| d <= Instant::now()) {
+            // An interrupted waiter gives its place up as one that timed
+            // out (`remove_thread_from_sem`).
+            let interrupted = wait.interrupted();
+            if interrupted || deadline.is_some_and(|d| d <= Instant::now()) {
                 state.remove_waiter(ticket);
                 self.released.notify_all();
-                return Err(Status::TIMED_OUT);
+                return Err(if interrupted {
+                    Status::INTERRUPTED
+                } else {
+                    Status::TIMED_OUT
+                });
             }
         }
     }
