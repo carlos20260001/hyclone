@@ -4,7 +4,7 @@
 
 use std::{
     cell::Cell,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     ffi::{CString, c_int, c_void},
     sync::atomic::{AtomicBool, AtomicI32, Ordering},
 };
@@ -12,12 +12,13 @@ use std::{
 use haiku_abi::{B_BAD_ADDRESS, B_NOT_ALLOWED, B_OK, haiku_area_info};
 use hyclone_loader_core::{
     abi::{ThreadCreationAttributes, USER_STACK_GUARD_SIZE, USER_STACK_SIZE},
-    debugger::{self as core, Info, NubMessage, Origin, Profiles},
+    debugger::{self as core, Info, NubMessage, Origin, Profiles, Tally},
 };
 use hyclone_proto::ServercallId;
 
 use crate::{
     locks::SignalMutex,
+    profiler::Sampler,
     servercalls::{self, ptr, ptr_mut, size},
     sys::proc,
     threads,
@@ -25,8 +26,24 @@ use crate::{
 
 /// The debugger's state.
 pub static STATE: SignalMutex<Option<Info>> = SignalMutex::new(None);
-/// The profiles the nub keeps (after [`STATE`] in the lock order).
-pub static PROFILES: SignalMutex<Option<Profiles>> = SignalMutex::new(None);
+/// The profiles the nub keeps, with each profiled thread's sampler.
+#[derive(Debug, Default)]
+pub struct NubProfiles {
+    table: Profiles,
+    samplers: HashMap<i32, Sampler>,
+}
+
+impl NubProfiles {
+    /// The debugger went (`_user_remove_team_debugger`, the nub's end):
+    /// every profile ends, its timer with it (`stop_team_profilers`).
+    fn clear(&mut self) {
+        self.table.clear();
+        self.samplers.clear();
+    }
+}
+
+/// The profiles (after [`STATE`] in the lock order).
+pub static PROFILES: SignalMutex<Option<NubProfiles>> = SignalMutex::new(None);
 /// Whether a debugger is installed (read on every syscall, so outside the
 /// lock).
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -66,6 +83,12 @@ pub fn reset() {
     NUB_THREAD.store(-1, Ordering::Relaxed);
     SYSCALL_START.set(-1);
     with(|info| *info = Info::none());
+    // The parent's timers are not the child's; its slots are free again.
+    if let Some(profiles) = PROFILES.lock().take() {
+        for (_, sampler) in profiles.samplers {
+            sampler.forget();
+        }
+    }
 }
 
 /// Sends a debugger message for this thread and waits until the debugger
@@ -384,6 +407,70 @@ fn lookup(thread: i32, area: Option<i32>) -> core::Lookup {
     }
 }
 
+/// `B_DEBUG_MESSAGE_START_PROFILER`: the table's answer, and a sampling
+/// timer for a thread it accepts (`schedule_profiling_timer`). A thread
+/// for which no sampler can be had (all [`crate::profiler::SLOTS`] in use,
+/// or no host timer) is profiled without samples.
+fn start_profile(
+    found: core::Lookup,
+    (thread, interval, sample_area): (i32, i64, i32),
+    (stack_depth, variable): (i32, bool),
+    area_size: usize,
+) -> Vec<u8> {
+    let mut guard = PROFILES.lock();
+    let profiles = guard.get_or_insert_with(NubProfiles::default);
+    let reply = profiles
+        .table
+        .start(found, thread, interval, sample_area, stack_depth, variable);
+    let accepted = reply.get(..4) == Some(&B_OK.to_ne_bytes()[..]);
+    if let Some(profile) = profiles.table.get(thread).filter(|_| accepted) {
+        let depth = usize::try_from(profile.stack_depth).unwrap_or(1);
+        if let Some(sampler) = Sampler::start(thread, profile.interval, depth, variable, area_size)
+        {
+            profiles.samplers.insert(thread, sampler);
+        }
+    }
+    reply
+}
+
+/// `B_DEBUG_MESSAGE_STOP_PROFILER`: the sampler stops, its samples go into
+/// the debugger's sample area (through the server: the loader cannot map
+/// it), and the reply says how many.
+fn stop_profile(found: core::Lookup, origin: Origin, thread: i32) -> Vec<u8> {
+    let (sampler, area) = {
+        let mut guard = PROFILES.lock();
+        let profiles = guard.get_or_insert_with(NubProfiles::default);
+        (
+            profiles.samplers.remove(&thread),
+            profiles.table.get(thread).map(|p| p.sample_area),
+        )
+    };
+    let collected = sampler.map(Sampler::stop).unwrap_or_default();
+    let mut tally = Tally {
+        sample_count: 0,
+        dropped_ticks: i32::try_from(collected.dropped).unwrap_or(i32::MAX),
+    };
+    if let Some(area) = area.filter(|_| !collected.samples.is_empty() && found.in_team) {
+        let bytes: Vec<u8> = collected
+            .samples
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        let written = servercalls::call(
+            ServercallId::WriteDebuggerArea,
+            &[area.into(), 0, ptr(bytes.as_ptr()), size(bytes.len())],
+        );
+        if written == 0 {
+            tally.sample_count = i32::try_from(collected.samples.len()).unwrap_or(i32::MAX);
+        }
+    }
+    PROFILES
+        .lock()
+        .get_or_insert_with(NubProfiles::default)
+        .table
+        .stop(found, origin, thread, tally)
+}
+
 /// The nub message codes reported unhandled (after [`PROFILES`] in the
 /// lock order).
 pub static SEEN: SignalMutex<BTreeSet<i32>> = SignalMutex::new(BTreeSet::new());
@@ -420,7 +507,8 @@ extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
             // The port is gone: so is the debugger, and its profiles
             // (`_user_remove_team_debugger`).
             INSTALLED.store(false, Ordering::Relaxed);
-            if let Some(profiles) = PROFILES.lock().as_mut() {
+            let gone = PROFILES.lock().take();
+            if let Some(mut profiles) = gone {
                 profiles.clear();
             }
             return 0;
@@ -460,13 +548,12 @@ extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
                 variable_stack_depth,
             } => {
                 let found = lookup(thread, Some(sample_area));
-                let reply = PROFILES.lock().get_or_insert_with(Profiles::default).start(
+                let area_size = core::Memory::area(&mut Memory, sample_area).map_or(0, |a| a.1);
+                let reply = start_profile(
                     found,
-                    thread,
-                    interval,
-                    sample_area,
-                    stack_depth,
-                    variable_stack_depth,
+                    (thread, interval, sample_area),
+                    (stack_depth, variable_stack_depth),
+                    area_size,
                 );
                 write_reply(reply_port, op, &reply);
             }
@@ -477,10 +564,7 @@ extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
                     nub_port,
                 };
                 let found = lookup(thread, None);
-                let reply = PROFILES
-                    .lock()
-                    .get_or_insert_with(Profiles::default)
-                    .stop(found, origin, thread);
+                let reply = stop_profile(found, origin, thread);
                 write_reply(reply_port, op, &reply);
             }
             NubMessage::Other(_) => unhandled(op),

@@ -133,6 +133,12 @@ impl Objects {
         self.semaphores.get(id).cloned()
     }
 
+    /// Takes semaphore `id` out of the registry; the caller deletes it once
+    /// the registry lock is released.
+    pub(crate) fn remove_semaphore(&mut self, id: i32) -> Option<Arc<Semaphore>> {
+        self.semaphores.remove(id)
+    }
+
     /// Registers a semaphore and returns its id.
     #[cfg(test)]
     pub(crate) fn add_semaphore(&mut self, sem: Arc<Semaphore>) -> Option<i32> {

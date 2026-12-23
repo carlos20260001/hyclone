@@ -122,3 +122,5 @@
 121 interrupt_call 4 int;int;unsigned long long;int
 122 kill_thread 1 int
 123 wait_for_objects 4 void*;int;unsigned int;long long
+124 remove_team_debugger 1 int
+125 write_debugger_area 4 int;size_t;const void*;size_t

@@ -1,5 +1,6 @@
 //! The debugger calls (R2f, `server_debug.cpp`): `debug_output`,
-//! `install_default_debugger`, `install_team_debugger` and `register_nub`,
+//! `install_default_debugger`, `install_team_debugger`, `register_nub`, and
+//! `remove_team_debugger` and `write_debugger_area` (the Rust server's only),
 //! and the debugger's `B_DEBUGGER_MESSAGE_TEAM_DELETED` when a debugged
 //! team goes.
 //!
@@ -352,6 +353,127 @@ pub(crate) fn register_nub(
     Ok(())
 }
 
+/// How many times, and how long apart, `remove_team_debugger` looks for the
+/// nub thread to have ended (at most a second).
+const NUB_LOOKS: usize = 100;
+const NUB_LOOK_INTERVAL: Duration = Duration::from_millis(10);
+
+/// `B_PERMISSION_DENIED`.
+const PERMISSION_DENIED: Status = Status::from_code(haiku_abi::B_PERMISSION_DENIED);
+
+/// `remove_team_debugger(team)`, as `debug/user_debugger.cpp:
+/// _user_remove_team_debugger`: `B_BAD_VALUE` when no debugger is installed,
+/// `B_PERMISSION_DENIED` unless the caller runs as root, as the team's
+/// effective user or is its debugger. The record goes (a new debugger may
+/// attach), the nub port is deleted, which ends the nub thread in the
+/// debugged team and with it the debugger and its profiles there, and the
+/// call waits for that thread to end, as the kernel waits for its nub
+/// thread. The write lock goes with the debugger: the threads waiting for
+/// it get `B_BAD_SEM_ID`, as they do when the debugger dies.
+pub(crate) fn remove_team_debugger(server: &Server, pid: i32, team: i32) -> Result<(), Status> {
+    let (nub_port, nub_thread, write_lock) = {
+        let mut teams = server.teams();
+        let caller_euid = teams.team(TeamId(pid)).ok_or(Status::BAD_VALUE)?.ids.euid;
+        let target = teams.team_mut(TeamId(team)).ok_or(Status::BAD_TEAM_ID)?;
+        let mut debugged = server.debug.teams();
+        let record = debugged
+            .get(&team)
+            .filter(|d| d.installed)
+            .copied()
+            .ok_or(Status::BAD_VALUE)?;
+        if caller_euid != 0 && caller_euid != target.ids.euid && record.team != pid {
+            return Err(PERMISSION_DENIED);
+        }
+        debugged.remove(&team);
+        let nub = (
+            target.info.debugger_nub_port,
+            target.info.debugger_nub_thread,
+        );
+        target.info.debugger_nub_port = -1;
+        target.info.debugger_nub_thread = -1;
+        (nub.0, nub.1, record.write_lock)
+    };
+    let (nub, lock) = {
+        let mut objects = server.objects();
+        let nub = (nub_port >= 0)
+            .then(|| objects.remove_port(nub_port))
+            .flatten();
+        let lock = (write_lock >= 0)
+            .then(|| objects.remove_semaphore(write_lock))
+            .flatten();
+        (nub, lock)
+    };
+    if let Some(port) = nub {
+        port.delete();
+    }
+    if let Some(sem) = lock {
+        sem.delete();
+    }
+    if nub_thread >= 0 {
+        for _ in 0..NUB_LOOKS {
+            if server.teams().thread(ThreadId(nub_thread)).is_none() {
+                break;
+            }
+            let pause = guest::limit_duration(server, NUB_LOOK_INTERVAL);
+            server.workers.blocking(|| std::thread::sleep(pause));
+        }
+    }
+    Ok(())
+}
+
+/// The most bytes one `write_debugger_area` copies.
+pub const MAX_AREA_WRITE: usize = 1 << 20;
+
+/// `write_debugger_area(area, offset, buffer, size)`: the profiler's samples
+/// (`debug/user_debugger.cpp:profiling_do_sample` writes them into the
+/// debugger's sample area, which the kernel clones into itself). The loader
+/// of a debugged team cannot map its debugger's memory, so the server copies
+/// `size` bytes from the caller's `buffer` to `offset` in `area`. Only a team
+/// whose debugger is installed may write, and only into an area of that
+/// debugger (`B_NOT_ALLOWED` otherwise); the range must lie inside the area
+/// and be at most [`MAX_AREA_WRITE`] bytes (`B_BAD_VALUE`).
+pub(crate) fn write_debugger_area(
+    server: &Server,
+    pid: i32,
+    area: i32,
+    offset: usize,
+    (buffer, length): (i64, usize),
+) -> Result<(), Status> {
+    let debugger = server
+        .debug
+        .teams()
+        .get(&pid)
+        .filter(|d| d.installed)
+        .map(|d| d.team)
+        .ok_or(Status::NOT_ALLOWED)?;
+    if length > MAX_AREA_WRITE {
+        return Err(Status::BAD_VALUE);
+    }
+    let address = {
+        let areas = server.areas();
+        let found = areas.get(area).ok_or(Status::BAD_VALUE)?;
+        if found.info.team != debugger {
+            return Err(Status::NOT_ALLOWED);
+        }
+        offset
+            .checked_add(length)
+            .filter(|&end| end <= found.info.size)
+            .ok_or(Status::BAD_VALUE)?;
+        found
+            .info
+            .address
+            .checked_add(offset)
+            .ok_or(Status::BAD_VALUE)?
+    };
+    let mut data = vec![0u8; length];
+    caller(server, pid)?
+        .read_bytes(size(buffer), &mut data)
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    caller(server, debugger)?
+        .write_bytes(address, &data)
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -359,9 +481,11 @@ mod tests {
     use hyclone_kernel::{GuestIds, Port, Semaphore, TeamId, ThreadId, Timeout, Workers};
 
     use super::{
-        DEBUGGER_MESSAGE_SIZE, Debugger, TEAM_DELETED, install_request, register_nub, team_deleted,
+        DEBUGGER_MESSAGE_SIZE, Debugger, PERMISSION_DENIED, TEAM_DELETED, install_request,
+        register_nub, remove_team_debugger, team_deleted, write_debugger_area,
     };
     use crate::server::Server;
+    use hyclone_kernel::Status;
 
     fn file_team(server: &Server, pid: i32) {
         let mut teams = server.teams();
@@ -410,6 +534,70 @@ mod tests {
         assert_eq!(lock.count(), 1);
         assert!(server.objects().find_port(b"nub").is_none());
         assert!(server.debug.is_empty());
+    }
+
+    #[test]
+    fn removing_the_debugger_ends_the_nub_and_frees_the_team() {
+        let server = Server::new(1);
+        let (_, lock) = debugging(&server);
+        // No debugger for team 1; team 2's may be removed by its debugger.
+        assert_eq!(remove_team_debugger(&server, 2, 1), Err(Status::BAD_VALUE));
+        assert_eq!(
+            remove_team_debugger(&server, 1, 99),
+            Err(Status::BAD_TEAM_ID)
+        );
+        assert_eq!(remove_team_debugger(&server, 1, 2), Ok(()));
+        assert!(server.debug.is_empty());
+        assert!(server.objects().find_port(b"nub").is_none());
+        assert_eq!(
+            lock.acquire(1, Timeout::Immediate, &Workers::new(1)),
+            Err(Status::BAD_SEM_ID)
+        );
+        let teams = server.teams();
+        let info = &teams.team(TeamId(2)).unwrap().info;
+        assert_eq!((info.debugger_nub_port, info.debugger_nub_thread), (-1, -1));
+        drop(teams);
+        assert_eq!(remove_team_debugger(&server, 1, 2), Err(Status::BAD_VALUE));
+    }
+
+    #[test]
+    fn only_root_the_owner_or_the_debugger_may_remove_it() {
+        let server = Server::new(1);
+        debugging(&server);
+        let mut teams = server.teams();
+        teams.add_team(
+            TeamId(3),
+            GuestIds {
+                euid: 1000,
+                ..GuestIds::default()
+            },
+        );
+        teams.team_mut(TeamId(2)).unwrap().ids.euid = 2000;
+        drop(teams);
+        assert_eq!(remove_team_debugger(&server, 3, 2), Err(PERMISSION_DENIED));
+        assert!(!server.debug.is_empty());
+        server.debug.teams().clear();
+    }
+
+    #[test]
+    fn only_a_debugged_team_writes_into_its_debuggers_area() {
+        let server = Server::new(1);
+        file_team(&server, 4);
+        assert_eq!(
+            write_debugger_area(&server, 4, 1, 0, (0x1000, 8)),
+            Err(Status::NOT_ALLOWED)
+        );
+        debugging(&server);
+        // Debugged, but the area is no one's: no such area.
+        assert_eq!(
+            write_debugger_area(&server, 2, 12345, 0, (0x1000, 8)),
+            Err(Status::BAD_VALUE)
+        );
+        assert_eq!(
+            write_debugger_area(&server, 2, 12345, 0, (0x1000, super::MAX_AREA_WRITE + 1)),
+            Err(Status::BAD_VALUE)
+        );
+        server.debug.teams().clear();
     }
 
     #[test]

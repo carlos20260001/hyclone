@@ -58,4 +58,10 @@ port_id _moni_install_team_debugger(team_id team, port_id debuggerPort)
     return GET_SERVERCALLS()->install_team_debugger(team, debuggerPort);
 }
 
+// debug/user_debugger.cpp:_user_remove_team_debugger, in the server.
+status_t _moni_remove_team_debugger(team_id team)
+{
+    return GET_SERVERCALLS()->remove_team_debugger(team);
+}
+
 }

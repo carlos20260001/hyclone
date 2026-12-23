@@ -1,8 +1,10 @@
 /* The Rust loader's guest checks (docs/rust/LOADER.md §6): descriptors
    near the top of the guest's range, fork while another thread holds
-   monika's signal lock, and two threads waiting for one thread. Prints
-   "ok"/"FAIL" per check; exits 0 when all pass. */
+   monika's signal lock, two threads waiting for one thread, and the
+   profiler's samples with remove_team_debugger. Prints "ok"/"FAIL" per
+   check; exits 0 when all pass. */
 #include <OS.h>
+#include <debugger.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -142,12 +144,106 @@ check_two_waiters(void)
 	CHECK("two threads waiting for one get its value", results[0] == 7 && results[1] == 7);
 }
 
+static status_t
+spin(void* data)
+{
+	(void)data;
+	volatile unsigned counter = 0;
+	for (;;)
+		counter++;
+	return 0;
+}
+
+/* A debugger profiles a spinning thread of a child team
+   (debug/user_debugger.cpp: B_DEBUG_MESSAGE_START_PROFILER, the sampling
+   timer, B_DEBUG_MESSAGE_STOP_PROFILER), then removes itself
+   (_user_remove_team_debugger). */
+static void
+check_profiler(void)
+{
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		thread_id t = spawn_thread(spin, "spin", B_NORMAL_PRIORITY, NULL);
+		resume_thread(t);
+		for (;;)
+			snooze(1000000);
+	}
+	thread_id spinner = -1;
+	for (int t = 0; t < 200 && spinner < 0; t++) {
+		snooze(10000);
+		int32 cookie = 0;
+		thread_info info;
+		while (get_next_thread_info(child, &cookie, &info) == B_OK) {
+			if (info.thread != child)
+				spinner = info.thread;
+		}
+	}
+	port_id debuggerPort = create_port(100, "loader_checks debugger");
+	port_id replyPort = create_port(10, "loader_checks reply");
+	port_id nub = install_team_debugger(child, debuggerPort);
+	void* address = NULL;
+	area_id area = create_area("loader_checks samples", &address, B_ANY_ADDRESS,
+		64 * 1024, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA);
+	CHECK("profiler: a debugger and a sample area", spinner >= 0 && nub >= 0 && area >= 0);
+
+	debug_nub_start_profiler start;
+	memset(&start, 0, sizeof(start));
+	start.reply_port = replyPort;
+	start.thread = spinner;
+	start.interval = 1000;
+	start.sample_area = area;
+	start.stack_depth = 1;
+	write_port(nub, B_DEBUG_MESSAGE_START_PROFILER, &start, sizeof(start));
+	debug_nub_start_profiler_reply started;
+	memset(&started, 0, sizeof(started));
+	int32 code;
+	ssize_t size = read_port_etc(replyPort, &code, &started, sizeof(started),
+		B_RELATIVE_TIMEOUT, 2000000);
+	CHECK("profiler: started", size >= 0 && started.error == B_OK);
+
+	snooze(300000);
+	debug_nub_stop_profiler stop;
+	memset(&stop, 0, sizeof(stop));
+	stop.reply_port = replyPort;
+	stop.thread = spinner;
+	write_port(nub, B_DEBUG_MESSAGE_STOP_PROFILER, &stop, sizeof(stop));
+	debug_profiler_update update;
+	memset(&update, 0, sizeof(update));
+	size = read_port_etc(replyPort, &code, &update, sizeof(update),
+		B_RELATIVE_TIMEOUT, 2000000);
+	int nonzero = 0;
+	const addr_t* samples = (const addr_t*)address;
+	for (int i = 0; i < update.sample_count && i < 64 * 1024 / (int)sizeof(addr_t); i++)
+		nonzero += samples[i] != 0;
+	printf("     %d samples, %d dropped\n", (int)update.sample_count,
+		(int)update.dropped_ticks);
+	CHECK("profiler: samples in the debugger's area",
+		size >= 0 && update.stopped && update.sample_count > 0
+			&& nonzero == update.sample_count);
+
+	CHECK("remove_team_debugger", remove_team_debugger(child) == B_OK);
+	CHECK("remove_team_debugger again: B_BAD_VALUE",
+		remove_team_debugger(child) == B_BAD_VALUE);
+	port_id again = install_team_debugger(child, debuggerPort);
+	CHECK("a debugger again after the removal", again >= 0);
+	if (again >= 0)
+		remove_team_debugger(child);
+
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
+	delete_area(area);
+	delete_port(replyPort);
+	delete_port(debuggerPort);
+}
+
 int
 main(void)
 {
 	check_descriptors();
 	check_fork_under_signal_lock();
 	check_two_waiters();
+	check_profiler();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }

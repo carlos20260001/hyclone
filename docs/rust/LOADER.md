@@ -297,7 +297,7 @@ started and the shared areas mapped again from their files.
 
 ## 4. The `unsafe` inventory
 
-**Total: 104 sites** (2026-12-23, after the second review, of 6dd9687), all in `crates/haiku-loader/src/sys/`;
+**Total: 112 sites** (2026-12-23, after the profiler's sampling timers; 104 before), all in `crates/haiku-loader/src/sys/`;
 `hyclone-loader-core` has none (`forbid(unsafe_code)`), and the rest of
 `haiku-loader` denies `unsafe_code`. A site is an `unsafe` block, an
 `unsafe impl`, an `#[unsafe(...)]` attribute, an `unsafe extern "C" fn`
@@ -320,6 +320,7 @@ Why each kind cannot be safe:
 | `sys/mem.rs` | 6 | the loader's own `Mapping` (`mmap`, `mprotect`, writes, `munmap`, each checked against the mapping), `MAP_FIXED` of a shared area's file over pages `/proc/self/maps` shows mapped | raw memory |
 | `sys/tls.rs` | 4 | the guest's TLS slots and `user_thread` in the loader's TLS | raw pointers into thread-local storage handed to guest code |
 | `sys/futex.rs` | 6 | `FUTEX_WAIT`, `FUTEX_WAKE` (on a word, and on an address only), the thread's mutex wait slot (a reference to the waiter it owns, taken back once, and marked gone by the kill handler) | raw system calls; a reference kept by a thread-local slot |
+| `sys/profile.rs` | 8 | the profiler's sampling timers (`timer_create` on another thread's CPU-time clock with `SIGEV_THREAD_ID`, `timer_settime`, `timer_delete`, `Send` for the timer id), the zeroed `sigevent`, the interrupted instruction and frame pointers read from the handler's `ucontext_t` (one block per architecture) | foreign calls; a C struct; the kernel's context of a running handler |
 | `sys/jump.rs` | 3 | entering guest code (saving the context and the floating-point control state, then setting the guest's mask) and leaving it (`global_asm!`), and their declarations | assembly; leaving abandons frames |
 | `sys/entry.rs` | 1 | `#[unsafe(no_mangle)] main` | the C entry point of a `no_main` binary |
 
@@ -396,6 +397,14 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/proc.rs:350` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
 | `crates/haiku-loader/src/sys/proc.rs:364` | `printf` | an unsafe function: its contract is the # Safety section above, |
 | `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | the caller's printf contract (above); vdprintf only formats |
+| `crates/haiku-loader/src/sys/profile.rs:33` | `thread_cpu_clock` | a timer_t is the host kernel's timer id, which any thread of |
+| `crates/haiku-loader/src/sys/profile.rs:42` | `start` | an all-zero sigevent is a valid value (integers and a |
+| `crates/haiku-loader/src/sys/profile.rs:49` | `start` | both pointers are to live locals for the call; |
+| `crates/haiku-loader/src/sys/profile.rs:64` | `start` | `timer.0` is the timer just created; `spec` is a live |
+| `crates/haiku-loader/src/sys/profile.rs:80` | `drop` | the timer is this value's own, deleted once here; a |
+| `crates/haiku-loader/src/sys/profile.rs:96` | `handler` | `context` is the ucontext_t the host kernel passed to |
+| `crates/haiku-loader/src/sys/profile.rs:125` | `interrupted` | the caller's contract: a live ucontext_t, whose gregs |
+| `crates/haiku-loader/src/sys/profile.rs:140` | `interrupted` | the caller's contract: a live ucontext_t, whose |
 | `crates/haiku-loader/src/sys/signals.rs:13` | `EMPTY` | sigset_t is an array of integers; all zero bits is the empty set |
 | `crates/haiku-loader/src/sys/signals.rs:35` | `blockable` | `set` is a local sigset_t; sigfillset and sigdelset only |
 | `crates/haiku-loader/src/sys/signals.rs:49` | `kill_only` | `set` is a local sigset_t; sigdelset only writes into it. |

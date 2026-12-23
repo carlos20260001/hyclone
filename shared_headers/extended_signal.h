@@ -7,7 +7,8 @@
 // On Linux, we reserve:
 // 3 for unmappable Haiku signals (SIGKILLTHR, SIGRESERVED1, SIGRESERVED2)
 // 1 for handling requests from hyclone_server
-#define HYCLONE_RESERVED_REALTIME_SIGNALS 4
+// 1 for the profiler's sampling timers (the Rust loader's)
+#define HYCLONE_RESERVED_REALTIME_SIGNALS 5
 #else
 #warning "Define the number of reserved signal for this host."
 #define HYCLONE_RESERVED_REALTIME_SIGNALS 0
@@ -32,6 +33,7 @@
 #define SIGRESERVED1    (SIGRTMIN + 1)
 #define SIGRESERVED2    (SIGRTMIN + 2)
 #define SIGREQUEST      (SIGRTMIN + 3)
+#define SIGPROFILE      (SIGRTMIN + 4)
 #else
 #warning "Define the reserved signals for this host."
 #endif

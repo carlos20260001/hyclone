@@ -154,6 +154,16 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     int(a1),
                     int(a2),
                 )),
+                ServercallId::WriteDebuggerArea => reply(debug::write_debugger_area(
+                    server,
+                    context.pid,
+                    int(a1),
+                    size(a2),
+                    (request.args[2], size(request.args[3])),
+                )),
+                ServercallId::RemoveTeamDebugger => {
+                    reply(debug::remove_team_debugger(server, context.pid, int(a1)))
+                }
                 ServercallId::RegisterNub => reply(debug::register_nub(
                     server,
                     context.pid,
