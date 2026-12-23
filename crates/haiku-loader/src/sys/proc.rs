@@ -345,6 +345,8 @@ pub fn exit(status: i32) -> ! {
     unsafe { libc::_exit(status) }
 }
 
+// SAFETY: glibc's vdprintf, declared as <stdio.h> does (a va_list is
+// passed as `VaList`).
 unsafe extern "C" {
     fn vdprintf(fd: libc::c_int, format: *const c_char, args: std::ffi::VaList<'_>) -> libc::c_int;
 }
@@ -357,6 +359,8 @@ unsafe extern "C" {
 ///
 /// `format` is a terminated format string whose conversions match the
 /// variadic arguments (C's `printf` contract).
+// SAFETY: an unsafe function: its contract is the # Safety section above,
+// which monika's calls keep.
 pub unsafe extern "C" fn printf(format: *const c_char, args: ...) -> libc::c_int {
     if format.is_null() {
         return -1;

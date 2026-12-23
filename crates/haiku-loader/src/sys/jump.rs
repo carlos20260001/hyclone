@@ -60,6 +60,8 @@ std::arch::global_asm!(
 /// A guest thread entry (`thread_creation_attributes::entry`).
 pub type Entry = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
 
+// SAFETY: both functions are defined by the global_asm! above, with these
+// signatures and the C calling convention.
 unsafe extern "C" {
     fn hyclone_loader_enter(entry: Entry, a1: *mut c_void, a2: *mut c_void, ctx: *mut usize)
     -> i64;

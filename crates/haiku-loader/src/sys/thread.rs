@@ -137,6 +137,10 @@ use hyclone_loader_core::abi::ThreadCreationAttributes;
 /// registered: on the creator's stack, which waits.
 struct Start {
     attributes: ThreadCreationAttributes,
+    /// The creator's guest signal mask, which the thread starts with
+    /// (`thread.cpp:create_thread`: the creator's `sig_block_mask`); the
+    /// host thread inherits the creator's blocked loader mask instead.
+    mask: libc::sigset_t,
     tid: AtomicI32,
     started: AtomicU32,
 }
@@ -174,7 +178,11 @@ pub fn set_guest_main(main: GuestMain) {
 extern "C" fn guest_trampoline(arg: *mut c_void) -> *mut c_void {
     // SAFETY: `arg` is the creator's `Start`, live until `notify` (the
     // creator waits); the attributes are copied out before anything else.
-    let attributes = unsafe { (*arg.cast::<Start>().cast_const()).attributes };
+    let (attributes, mask) = unsafe {
+        let start = arg.cast::<Start>().cast_const();
+        ((*start).attributes, (*start).mask)
+    };
+    super::signals::set_mask(&mask);
     let value = match GUEST_MAIN.get() {
         Some(main) => main(attributes, Started(arg.cast_const())),
         None => {
@@ -195,6 +203,7 @@ pub fn spawn_guest(
 ) -> Result<(Pthread, i32), i32> {
     let start = Start {
         attributes,
+        mask: super::signals::guest_mask(),
         tid: AtomicI32::new(0),
         started: AtomicU32::new(0),
     };

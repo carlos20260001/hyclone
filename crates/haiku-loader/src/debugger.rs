@@ -15,7 +15,7 @@ use std::{
 use haiku_abi::{B_BAD_ADDRESS, B_NOT_ALLOWED, B_OK, haiku_area_info};
 use hyclone_loader_core::{
     abi::{ThreadCreationAttributes, USER_STACK_GUARD_SIZE, USER_STACK_SIZE},
-    debugger::{self as core, Info, NubMessage, Origin},
+    debugger::{self as core, Info, NubMessage, Origin, Profiles},
 };
 use hyclone_proto::ServercallId;
 
@@ -28,6 +28,8 @@ use crate::{
 
 /// The debugger's state.
 pub static STATE: SignalMutex<Option<Info>> = SignalMutex::new(None);
+/// The profiles the nub keeps (after [`STATE`] in the lock order).
+pub static PROFILES: SignalMutex<Option<Profiles>> = SignalMutex::new(None);
 /// Whether a debugger is installed (read on every syscall, so outside the
 /// lock).
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -329,6 +331,56 @@ impl core::Memory for Memory {
     }
 }
 
+/// Sends a nub reply.
+fn write_reply(port: i32, code: i32, reply: &[u8]) {
+    servercalls::call(
+        ServercallId::WritePortEtc,
+        &[
+            port.into(),
+            code.into(),
+            ptr(reply.as_ptr()),
+            size(reply.len()),
+            0,
+            haiku_abi::B_INFINITE_TIMEOUT,
+        ],
+    );
+}
+
+/// The team's threads and areas, through the server.
+struct TeamThreads;
+
+impl core::Team for TeamThreads {
+    fn has_thread(&mut self, thread: i32) -> bool {
+        let mut info = haiku_abi::haiku_thread_info {
+            thread: -1,
+            team: -1,
+            name: [0; 32],
+            state: 0,
+            priority: 0,
+            sem: 0,
+            user_time: 0,
+            kernel_time: 0,
+            stack_base: std::ptr::null_mut(),
+            stack_end: std::ptr::null_mut(),
+        };
+        let status = servercalls::call(
+            ServercallId::GetThreadInfo,
+            &[thread.into(), ptr_mut(&raw mut info)],
+        );
+        status == 0 && info.team == proc::pid()
+    }
+
+    fn area_status(&mut self, area: i32) -> i32 {
+        core::Memory::area(
+            &mut Memory {
+                set_protection: None,
+            },
+            area,
+        )
+        .map_or_else(|e| e, |_| B_OK)
+    }
+}
+
 /// Reports an unhandled nub message once per message code (at most 64
 /// codes), as the kernel-behaviour runner looks for the line.
 fn unhandled(op: i32) {
@@ -361,8 +413,12 @@ extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
             ],
         );
         if read < 0 {
-            // The port is gone: so is the debugger.
+            // The port is gone: so is the debugger, and its profiles
+            // (`_user_remove_team_debugger`).
             INSTALLED.store(false, Ordering::Relaxed);
+            if let Some(profiles) = PROFILES.lock().as_mut() {
+                profiles.clear();
+            }
             return 0;
         }
         match NubMessage::decode(op, &data) {
@@ -391,11 +447,38 @@ extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
             NubMessage::ContinueThread(thread) => {
                 servercalls::call(ServercallId::ResumeThread, &[thread.into()]);
             }
-            NubMessage::StartProfiler { .. }
-            | NubMessage::StopProfiler { .. }
-            | NubMessage::Other(_) => {
-                unhandled(op);
+            NubMessage::StartProfiler {
+                reply_port,
+                thread,
+                interval,
+                sample_area,
+                stack_depth,
+                variable_stack_depth,
+            } => {
+                let reply = PROFILES.lock().get_or_insert_with(Profiles::default).start(
+                    &mut TeamThreads,
+                    thread,
+                    interval,
+                    sample_area,
+                    stack_depth,
+                    variable_stack_depth,
+                );
+                write_reply(reply_port, op, &reply);
             }
+            NubMessage::StopProfiler { reply_port, thread } => {
+                let origin = Origin {
+                    thread,
+                    team: proc::pid(),
+                    nub_port,
+                };
+                let reply = PROFILES.lock().get_or_insert_with(Profiles::default).stop(
+                    &mut TeamThreads,
+                    origin,
+                    thread,
+                );
+                write_reply(reply_port, op, &reply);
+            }
+            NubMessage::Other(_) => unhandled(op),
         }
     }
 }

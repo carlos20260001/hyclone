@@ -266,6 +266,7 @@ pub extern "C" fn fork() -> c_int {
         let _s = hostcalls::SEMAPHORES.lock();
         let _i = hostcalls::IDMAPS.lock();
         let _g = debugger::STATE.lock();
+        let _p = debugger::PROFILES.lock();
         let _u = hostcalls::SUBSYSTEMS.lock();
         let pid = proc::fork();
         if pid == 0 {

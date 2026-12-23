@@ -220,7 +220,12 @@ pub struct ProfilerUpdate {
     pub stopped: bool,
 }
 
-/// The bytes of a `B_DEBUGGER_MESSAGE_PROFILER_UPDATE` message.
+/// The size of the system's `debug_profiler_update` (with `last_cpu_time`,
+/// which HyClone's header lacks).
+pub const PROFILER_UPDATE_SIZE: usize = 40;
+
+/// The bytes of a `B_DEBUGGER_MESSAGE_PROFILER_UPDATE` message, in the
+/// system's layout (`headers/os/kernel/debugger.h`).
 pub fn profiler_update(origin: Origin, update: &ProfilerUpdate) -> Vec<u8> {
     let mut buf = message(origin);
     put(&mut buf, 12, &update.image_event.to_ne_bytes());
@@ -229,8 +234,127 @@ pub fn profiler_update(origin: Origin, update: &ProfilerUpdate) -> Vec<u8> {
     put(&mut buf, 24, &update.dropped_ticks.to_ne_bytes());
     put(&mut buf, 28, &[u8::from(update.variable_stack_depth)]);
     put(&mut buf, 29, &[u8::from(update.stopped)]);
-    buf.truncate(32);
+    buf.truncate(PROFILER_UPDATE_SIZE);
     buf
+}
+
+/// `B_DEBUG_MIN_PROFILE_INTERVAL` (`headers/private/kernel/user_debugger.h`).
+pub const MIN_PROFILE_INTERVAL: i64 = 10;
+
+/// One thread's profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    /// The sampling interval, microseconds.
+    pub interval: i64,
+    /// The debugger's sample area.
+    pub sample_area: i32,
+    /// Return addresses per sample (one more with a variable depth).
+    pub stack_depth: i32,
+    /// Whether a hit has a variable number of samples.
+    pub variable_stack_depth: bool,
+    /// The image event when it started.
+    pub image_event: i32,
+    /// Samples written so far.
+    pub sample_count: i32,
+}
+
+/// The team's profiles, by thread (`thread_debug_info::profile`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profiles(HashMap<i32, Profile>);
+
+/// What the profiler messages need from the team.
+pub trait Team {
+    /// Whether `thread` is a thread of this team.
+    fn has_thread(&mut self, thread: i32) -> bool;
+    /// Whether `area` exists (`get_area_info`): a status.
+    fn area_status(&mut self, area: i32) -> i32;
+}
+
+impl Profiles {
+    /// `B_DEBUG_MESSAGE_START_PROFILER`, as the nub does it: returns the
+    /// `debug_nub_start_profiler_reply` (error, image event, the interval
+    /// used, at least [`MIN_PROFILE_INTERVAL`]). A thread already profiled
+    /// is `B_BAD_VALUE`; a thread of another team `B_BAD_THREAD_ID`.
+    pub fn start(
+        &mut self,
+        team: &mut impl Team,
+        thread: i32,
+        interval: i64,
+        sample_area: i32,
+        stack_depth: i32,
+        variable_stack_depth: bool,
+    ) -> Vec<u8> {
+        let interval = interval.max(MIN_PROFILE_INTERVAL);
+        let stack_depth = stack_depth
+            .max(1)
+            .saturating_add(i32::from(variable_stack_depth));
+        let image_event = 0;
+        let mut result = team.area_status(sample_area);
+        if result == haiku_abi::B_OK {
+            result = if team.has_thread(thread) {
+                match self.0.entry(thread) {
+                    std::collections::hash_map::Entry::Occupied(_) => haiku_abi::B_BAD_VALUE,
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(Profile {
+                            interval,
+                            sample_area,
+                            stack_depth,
+                            variable_stack_depth,
+                            image_event,
+                            sample_count: 0,
+                        });
+                        haiku_abi::B_OK
+                    }
+                }
+            } else {
+                haiku_abi::B_BAD_THREAD_ID
+            };
+        }
+        let mut reply = vec![0u8; 16];
+        put(&mut reply, 0, &result.to_ne_bytes());
+        put(&mut reply, 4, &image_event.to_ne_bytes());
+        put(&mut reply, 8, &interval.to_ne_bytes());
+        reply
+    }
+
+    /// `B_DEBUG_MESSAGE_STOP_PROFILER`: the `debug_profiler_update` reply,
+    /// `stopped`; for a thread not profiled, the error in `origin.thread`.
+    pub fn stop(&mut self, team: &mut impl Team, origin: Origin, thread: i32) -> Vec<u8> {
+        let found = if team.has_thread(thread) {
+            self.0.remove(&thread).ok_or(haiku_abi::B_BAD_VALUE)
+        } else {
+            Err(haiku_abi::B_BAD_THREAD_ID)
+        };
+        match found {
+            Ok(profile) => profiler_update(
+                Origin { thread, ..origin },
+                &ProfilerUpdate {
+                    image_event: profile.image_event,
+                    stack_depth: profile.stack_depth,
+                    sample_count: profile.sample_count,
+                    dropped_ticks: 0,
+                    variable_stack_depth: profile.variable_stack_depth,
+                    stopped: true,
+                },
+            ),
+            Err(error) => {
+                let mut reply = vec![0u8; PROFILER_UPDATE_SIZE];
+                put(&mut reply, 0, &error.to_ne_bytes());
+                reply
+            }
+        }
+    }
+
+    /// The debugger went (`_user_remove_team_debugger`, the nub's end):
+    /// every profile ends.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Whether `thread` is profiled.
+    pub fn is_profiled(&self, thread: i32) -> bool {
+        self.0.contains_key(&thread)
+    }
 }
 
 fn i32_at(b: &[u8], at: usize) -> i32 {
@@ -463,8 +587,49 @@ mod tests {
                 stopped: true,
             },
         );
-        assert_eq!(u.len(), 32);
+        assert_eq!(u.len(), PROFILER_UPDATE_SIZE);
         assert_eq!(u[29], 1);
+    }
+
+    struct Team;
+    impl super::Team for Team {
+        fn has_thread(&mut self, thread: i32) -> bool {
+            thread < 100
+        }
+        fn area_status(&mut self, area: i32) -> i32 {
+            if area > 0 { 0 } else { haiku_abi::B_BAD_VALUE }
+        }
+    }
+
+    #[test]
+    fn profilers_as_the_nub() {
+        let mut p = Profiles::default();
+        let o = Origin {
+            thread: 1,
+            team: 2,
+            nub_port: 3,
+        };
+        let r = p.start(&mut Team, 5, 1, 7, 0, false);
+        assert_eq!((i32_at(&r, 0), i64_at(&r, 8)), (0, MIN_PROFILE_INTERVAL));
+        assert_eq!(
+            i32_at(&p.start(&mut Team, 5, 20, 7, 1, false), 0),
+            haiku_abi::B_BAD_VALUE
+        );
+        assert_eq!(
+            i32_at(&p.start(&mut Team, 500, 20, 7, 1, false), 0),
+            haiku_abi::B_BAD_THREAD_ID
+        );
+        assert_eq!(
+            i32_at(&p.start(&mut Team, 6, 20, -1, 1, false), 0),
+            haiku_abi::B_BAD_VALUE
+        );
+        let u = p.stop(&mut Team, o, 5);
+        assert_eq!((i32_at(&u, 0), u[29]), (5, 1));
+        assert_eq!(i32_at(&p.stop(&mut Team, o, 5), 0), haiku_abi::B_BAD_VALUE);
+        p.start(&mut Team, 6, 20, 7, 1, true);
+        p.clear();
+        assert!(!p.is_profiled(6));
+        assert_eq!(i32_at(&p.start(&mut Team, 6, 20, 7, 1, false), 0), 0);
     }
 
     struct Fake {

@@ -122,10 +122,12 @@ fn raw_call(id: ServercallId, args: &[i64]) -> Option<i64> {
     if fd < 0 {
         return None;
     }
-    let mut calls = Calls(CALLS.get());
-    let result = protocol::call(&mut Thread { fd }, &mut calls, &protocol::request(id, args));
-    CALLS.set(calls.0);
-    result
+    // The call's number is this thread's before the request goes out: the
+    // kill handler names it (`abandon`) while the call is in progress.
+    let before = CALLS.get();
+    CALLS.set(before.saturating_add(1));
+    let mut calls = Calls(before);
+    protocol::call(&mut Thread { fd }, &mut calls, &protocol::request(id, args))
 }
 
 /// Connects the calling thread (`ServerConnection::Connect`): a new socket
