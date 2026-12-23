@@ -29,7 +29,7 @@ the general rules drawn from the passes below.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 34.**
+Goal: at least 100 passes. **Passes done: 35.**
 
 ## Open findings
 
