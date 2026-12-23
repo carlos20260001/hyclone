@@ -491,8 +491,9 @@ Each is the system's behaviour where the loader emulates the kernel
 
 1. `SIGPIPE` and the fault handlers are left as the process got them (§1).
 2. Hostcalls block the guest's signals except at their waits; a handler's
-   servercall while its thread waits for a reply is refused with
-   `B_WOULD_BLOCK` (the C++ loader interleaved the two on one socket).
+   servercall while its thread waits for a reply goes on a secondary
+   connection, and the waiting call restarts or ends as the kernel's
+   would (§3.1b; the C++ loader interleaved the two on one socket).
 3. Requests are handled on a request thread, not in the signal handler.
 4. Threads end without unwinding; `exit_thread` on the main thread ends the
    team (`thread.cpp:thread_exit`); `at_exit` is `_exit` (the guest's exit
@@ -515,8 +516,15 @@ Each is the system's behaviour where the loader emulates the kernel
     only 64-bit little-endian images are guest images.
 11. Symbolic links in `vchroot_expandlink` are followed at most 16 times
     (`fs/vfs.cpp`'s `MAX_SYMLINKS`); the C++ loader looped on a cycle.
-12. Reservations: no assertion aborts the guest, an unmap affects every
-    mapping it touches, and splitting a reservation terminates.
+12. Reservations are the kernel's (`vm/VMUserAddressSpace.cpp`,
+    `core::reserved`): an area takes its space out of a reservation,
+    grows into and over the reservations that follow it and gives its
+    tail back to the next one, at most to its first base; unreserving
+    removes only whole reservations and never an area; a deleted area's
+    space is free; a randomized reservation goes at a random offset from
+    the bottom of the user space (`_RandomizeAddress`). The C++ loader
+    kept areas as "mappings" of one range per reservation, asserted its
+    preconditions and looped on a split.
 13. runtime_loader is registered as `B_LIBRARY_IMAGE`
     (`elf.cpp:elf_load_user_image`; the C++ field was uninitialised), with
     its data segments counted as data (the C++ code added them to the
@@ -530,9 +538,11 @@ Each is the system's behaviour where the loader emulates the kernel
     does (`debug/user_debugger.cpp`: interval at least
     `B_DEBUG_MIN_PROFILE_INTERVAL`, `B_BAD_VALUE` for a thread profiled
     already, `B_BAD_THREAD_ID` for another team's, the update `stopped`),
-    and the profiles end with the debugger. No samples are taken yet: the
-    sample area is the debugger's, which the kernel clones into itself and
-    the loader cannot map (§6).
+    and the profiles end with the debugger. Samples are taken by a timer
+    on the thread's CPU-time clock and copied into the debugger's area
+    through the server when the profile stops (§7, 2: no update is sent
+    while it runs). `_kern_remove_team_debugger` is served
+    (`_user_remove_team_debugger`).
 16. The process's own descriptors at start-up are registered except the
     loader's (its connection and request pipe).
 17. `get_process_usage` of another team and `get_cpu_info`'s active time
@@ -591,32 +601,101 @@ inside `localhost/hyclone-objects-env`.
   fuzzed 10 minutes (fuzz/README.md). Miri over `hyclone-loader-core`
   alone: 36 tests, no undefined behaviour.
 
+### 6.1 The R3 rest (2026-12-23, branch `r3-rest`)
+
+Built with the default options (Rust loader, server and package reader)
+into `hyclone-deps/install-r3b`, each check on a fresh copy of
+`hyclone-deps/prefix-fresh` inside `localhost/hyclone-objects-env`:
+
+- **Kernel-behaviour suite**: **49 of 52** (46 before). Now PASS:
+  `resize_area_tests`, `unreserve_area_tests` (§5 item 12) and
+  `profiler_detach_test` (`profiler_detach: 24 CPUs, 51 threads profiled`,
+  30 rounds). Left: `pipe_fd_table_full_test`,
+  `signal_suspend_resume_test` (TIMEOUT), `syscall_restart_test`
+  (TIMEOUT), §7 item 7.
+- **Loader checks** (`tests/guest/loader_checks.sh`): `0 failure(s)`,
+  with the new checks: the profiler's samples in the debugger's area
+  (300 samples at a 1 ms interval over 300 ms, none dropped),
+  `remove_team_debugger` (then `B_BAD_VALUE`, then a new debugger), a
+  handler's servercall during a wait with and without `SA_RESTART`, and
+  calls after a handler jumped out of a wait.
+- **Guest bash**: `id` and `yes | head -1`, `PIPESTATUS 141 0`.
+- **G1** (60 s): `0 failure(s)`, no unimplemented syscall seen.
+- **Restart**: `restart: 83707 entries, none changed`.
+- **Security suite**: `ALL SECURITY TESTS PASSED` (both).
+- **Gates**: `cargo fmt --check`, `cargo clippy --workspace --all-targets
+  -D warnings`, `cargo test --workspace` green; `cargo deny`: advisories,
+  bans, licenses, sources ok; loom (`tools/run-checks.sh loom`): 25
+  models ok; Miri over `hyclone-loader-core`, `hyclone-convert` and
+  `haiku-abi`: green (44 tests in the core crate). The full
+  `tools/run-checks.sh miri` stopped at its 40-minute limit inside
+  `hyclone-kernel`'s `log::tests::a_burst_then_a_few_per_window_and_the_dropped_count`
+  (a crate this work does not change); `loader_elf` fuzzed 2 minutes
+  (8 548 806 inputs, no crash). The `servercalls` fuzz target was not run
+  for the new calls (its unit-test seeds were).
+- **aarch64**: §7 item 5 (builds; not run).
+
 ## 7. What remains
 
-1. **The reservation model** (spec, "Kernel differences", first item):
-   `resize_area_tests` and `unreserve_area_tests` still fail. The kernel's
-   model (`vm/VMUserAddressSpace.cpp`: an area takes its space out of a
-   reservation, grows into and over following reservations and gives them
-   back when it shrinks, at most to their first base; `vm/vm.cpp:
-   vm_unreserve_address_range` removes only whole reservations and never
-   unmaps an area) cannot be reached by the loader's table alone: monika
-   (`_moni_unreserve_address_range`, `_moni_resize_area`) unmaps the whole
-   range and grows areas with `mremap` over the `PROT_NONE` reservation.
-   It needs monika's calls changed with it, which the C++ loader shares.
-2. **The profiler's samples**: the replies and life cycle are the kernel's
-   (§5, 15), but no sampling timer writes into the debugger's sample area,
-   and `_kern_remove_team_debugger` (a servercall, the server's part and
-   monika's syscall) does not exist, so `profiler_detach_test` cannot pass
-   yet.
-3. **A handler's servercall during a servercall** (§1.3, rule 4): refused,
-   not served, until the server can give a thread a secondary connection.
+1. **The reservation model**: done (2026-12-23, §5 item 12):
+   `resize_area_tests` and `unreserve_area_tests` pass. The hostcall
+   table is unchanged; monika's `_moni_unreserve_address_range`,
+   `_moni_resize_area`, `_moni_delete_area`, `_moni_unmap_memory` and
+   `_moni_set_memory_protection` follow the new model. The C++ loader
+   keeps its own table (`loader_reservedrange.cpp`), so with today's monika
+   it no longer matches; it is kept building only.
+2. **The profiler's samples**: done except updates while a profile runs.
+   A timer on each profiled thread's CPU-time clock samples it
+   (`profiler.rs`, `sys/profile.rs`; `SIGRTMIN + 4`, a fifth reserved
+   realtime signal) into a slot of 4096 entries; `STOP_PROFILER` copies
+   them into the debugger's sample area with the servercall
+   `write_debugger_area` and reports their count and the dropped ticks.
+   Left: the kernel's `B_DEBUGGER_MESSAGE_PROFILER_UPDATE` when the buffer
+   reaches its flush threshold (it stops the thread until the debugger
+   continues it, `profiling_flush`), image events, and the final update
+   of a profiled thread that exits (`user_debug_thread_exiting`): a hit
+   that finds the slot full is a dropped tick, and samples reach the area
+   only at `STOP_PROFILER`. At most 64 threads are sampled at once; more
+   are profiled without samples. `_kern_remove_team_debugger` is a
+   servercall (the C++ server answers `ENOSYS`); `profiler_detach_test`
+   passes.
+3. **A handler's servercall during a servercall**: done (§3.1b), on
+   secondary connections, three levels deep.
 4. **An independent review** of the SAFETY comments and the lock graph
-   (HARDENING.md R3): done twice (2026-12-23); the findings are fixed in
-   6dd9687 and 80f28f3.
-5. **x86_64 only**: `sys/jump.rs` is assembly for x86_64; aarch64 needs its
-   own two functions.
+   (HARDENING.md R3): done twice (2026-12-23) for the code before this
+   work; the new sites (`sys/profile.rs`, `signals::on_altstack`, the
+   aarch64 assembly) have not had a second reader yet.
+5. **aarch64**: `sys/jump.rs` has both architectures' functions, and the
+   profiler reads either's registers. Checked to build only (`cargo check`
+   of `haiku-loader` and `hyclone-loader-core` for
+   `aarch64-unknown-linux-gnu` with `-Zbuild-std` in the checks image,
+   which has no aarch64 standard library, and the binary's object file
+   emitted; linking needs an aarch64 C toolchain the images lack). Never
+   run on aarch64.
 6. **The R1 → R2 gate**: passed over by the owner's decision (the Rust
    loader is the default since 2026-12-23); CI still has to run green
    on it. It was: ten green CI runs of both settings (the guest job
    builds `HYCLONE_RUST_LOADER` and runs bash, `yes | head` and G1 with it
    since this step; it has not run on CI yet).
+7. **Kernel differences left in the loader or monika** (C3):
+   - *The descriptor table size* (`pipe_fd_table_full_test`): not fixed.
+     The kernel's table has 256 entries (`headers/private/kernel/vfs.h`
+     `DEFAULT_FD_TABLE_SIZE`), grows to `MAX_FD_TABLE_SIZE` (8192) with
+     `setrlimit` and is inherited (`fs/vfs.cpp:vfs_new_io_context`); the
+     guest's is the host's soft `RLIMIT_NOFILE` below the loader's range.
+     Lowering the host limit is not enough: the host gives the lowest free
+     number, so a guest with a full table would get numbers in the
+     loader's range. It needs monika to refuse, with `EMFILE`, every new
+     descriptor at or above the guest's size (open, dup, `F_DUPFD`, pipe,
+     socket, socketpair, accept and the directory, attribute and query
+     opens) and to answer `RLIMIT_NOFILE` from that size.
+   - *Signal restart* (`syscall_restart_test`): not fixed. Calls that
+     wait in the server now restart or end as the kernel's (§3.1b,
+     ARCHITECTURE.md §25), but monika's own waits do not: `snooze` is a
+     host `clock_nanosleep`, which the host never restarts, and pipe
+     reads and writes are the host's. Restarting them needs monika to
+     know whether the handler that interrupted the call had `SA_RESTART`
+     (per-thread state set by its signal trampolines; monika has no
+     thread-local storage today) and to loop with the time left; a host
+     pipe's writer also waits for a page, not for its bytes
+     (`fs/fifo.cpp`).

@@ -1,7 +1,10 @@
 # R3: the loader in Rust
 
-- **Status:** R2 (`HYCLONE_RUST_LOADER`, on by default since 2026-12-23); see
-  docs/rust/LOADER.md §6 for the results and what remains.
+- **Status:** R2 (`HYCLONE_RUST_LOADER`, on by default since 2026-12-23);
+  the R3 rest (reservations, profiler samples and
+  `remove_team_debugger`, a handler's servercalls, aarch64 assembly) on
+  branch `r3-rest`; see docs/rust/LOADER.md §6 for the results and §7 for
+  what remains.
 - **Needs:** R2g.
 
 ## Goal
@@ -32,28 +35,25 @@ S4 and `bash` pass with the Rust loader against both servers.
 ## Kernel differences left in the loader (C3, 2026-12-20)
 
 Found by the kernel-behaviour suite (docs/tests/kernel-behaviour.md) and
-traced to the loader; to fix in the port or before it:
+traced to the loader. State on 2026-12-23 (branch `r3-rest`):
 
 - **Address range reservations** (`resize_area_tests`,
-  `unreserve_area_tests`). `loader_reservedrange.cpp` keeps a reservation
-  as one range with the areas mapped into it, while the kernel keeps
-  reservations as areas of their own that areas carve up
+  `unreserve_area_tests`): **fixed**. The loader's table
+  (`hyclone-loader-core::reserved`) keeps reservations as the kernel does
   (`vm/VMUserAddressSpace.cpp`: `_InsertAreaIntoReservedRegion`,
-  `CanResizeArea`/`ResizeArea`: an area grows into and over reservations
-  and gives them back when it shrinks; `vm/vm.cpp:vm_unreserve_address_range`
-  removes only whole reservations inside the range, never areas). With
-  monika's `_moni_unreserve_address_range` unmapping the whole range, a
-  live area inside it is unmapped (the third case crashes), and
-  `loader_unregister_reserved_range`'s tail loop never advances its
-  iterator. Since C3 an exact reservation over memory in use is refused
-  (`B_BAD_VALUE`) instead of mapped over it, so the
-  `loader_reservedrange.cpp:54` assertion no longer aborts the loader;
-  `resize_area_tests` still fails on the reservation's size after a
-  resize.
-- **The debug nub's profiler** (`profiler_detach_test`): `loader_debugger.cpp`
-  handles only `READ_MEMORY`, `SET_TEAM_FLAGS`, `SET_THREAD_FLAGS` and
-  `CONTINUE_THREAD`. `B_DEBUG_MESSAGE_START_PROFILER` (2000) and
-  `STOP_PROFILER` need per-thread sampling timers, the sample buffer area
-  and `B_DEBUGGER_MESSAGE_PROFILER_UPDATE` messages, and the profilers
-  must end when the debugger goes (`debug/user_debugger.cpp`: the nub's
-  `B_DEBUG_MESSAGE_START_PROFILER` case, `_user_remove_team_debugger`).
+  `CanResizeArea`/`ResizeArea`, `UnreserveAddressRange`), and monika's
+  `_moni_unreserve_address_range` and `_moni_resize_area` follow it
+  (`vm/vm.cpp:vm_resize_area`, `vm_unreserve_address_range`). Both tests
+  pass (docs/rust/LOADER.md §5 item 12, §7 item 1).
+- **The debug nub's profiler** (`profiler_detach_test`): **fixed** for the
+  test, with samples: sampling timers on each profiled thread, the
+  samples copied into the debugger's area at `STOP_PROFILER`
+  (`write_debugger_area`), and `_kern_remove_team_debugger` a servercall
+  served as `_user_remove_team_debugger`. Left: updates while a profile
+  runs (LOADER.md §7 item 2).
+- **A handler's servercall during a servercall**: **fixed**, on secondary
+  connections (LOADER.md §3.1b).
+- **The descriptor table size** (`pipe_fd_table_full_test`) and **signal
+  restart in monika's own waits** (`syscall_restart_test`): not fixed,
+  with the reasons in LOADER.md §7 item 7 (both need monika-wide
+  changes).

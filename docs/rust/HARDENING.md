@@ -855,15 +855,28 @@ lock taken in a signal handler that the interrupted code may hold.
       own handlers are async-signal-safe (`SIGREQUEST` only writes to a
       pipe; `SIGKILLTHR` makes system calls and leaves the guest code).
 - [x] **Fork:** every loader lock taken before `fork`, released in both.
-- [x] **`unsafe` in one module**, inventoried (LOADER.md §4, 104 sites);
-      the core crate forbids it and runs under Miri.
+- [x] **`unsafe` in one module**, inventoried (LOADER.md §4: 104 sites,
+      111 since the R3 rest of 2026-12-23: the profiler's timers and
+      registers, `sigaltstack`, minus the connection steal); the core
+      crate forbids it and runs under Miri.
 - [x] **ELF parser fuzzed** (`fuzz/fuzz_targets/loader_elf.rs`).
 - [x] **Independent audit** of the SAFETY comments and of the lock graph
       (review of 493199c, 2026-12-23): its findings fixed or answered
       (LOADER.md §3.1a).
-- [ ] **A handler's servercall during a servercall** is refused
-      (`B_WOULD_BLOCK`), not served: it needs a secondary connection for a
-      thread in the server (ARCHITECTURE.md §25, "What is left").
+- [x] **A handler's servercall during a servercall** (2026-12-23,
+      LOADER.md §3.1b): served on a secondary connection of the thread
+      (`connect_secondary`, claimed as `connect`), three levels deep; a
+      fourth is refused with `B_WOULD_BLOCK`, reported once. A call after
+      a handler's jump out of a wait is told apart by the stack and
+      abandons that wait. Guest checks in `tests/guest/programs/loader.c`.
+- [x] **The profiler's signal handler** (2026-12-23, LOADER.md §7, 2):
+      touches only static slots through atomics and copies the stack with
+      `process_vm_readv`; the nub claims a slot only between two samples.
+      `write_debugger_area` lets a debugged team write only into an area
+      of its installed debugger, inside the area, at most 1 MiB a call.
+- [ ] **Second reader** of the SAFETY comments added in the R3 rest
+      (`sys/profile.rs`, `signals::on_altstack`, the aarch64 assembly of
+      `sys/jump.rs`).
 
 ## R4: monika
 
