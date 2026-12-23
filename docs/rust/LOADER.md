@@ -423,7 +423,8 @@ inside `localhost/hyclone-objects-env`.
   there is no suite to run yet.
 - **Unit tests, Miri, fuzzing**: `cargo test --workspace` green;
   `hyclone-loader-core` is in `tools/run-checks.sh miri`; `loader_elf`
-  fuzzed 10 minutes (fuzz/README.md).
+  fuzzed 10 minutes (fuzz/README.md). Miri over `hyclone-loader-core`
+  alone: 36 tests, no undefined behaviour.
 
 ## 7. What remains
 
