@@ -60,6 +60,9 @@ Threats from other users are the phase 1 security suite's
       that fails if the attack works.
 - [ ] **`unsafe` audit:** every new `unsafe` block's SAFETY comment
       re-checked by someone (or a subagent) other than its author.
+- [ ] **Rust rules:** the step's code reviewed against
+      [rust-rules.md](rust-rules.md) (one file per rule, each with what
+      not to do and what to do instead).
 
 - [ ] **Bounded logging** (from R2g; ANTIPATTERNS.md pass 33): every log
       call of the step listed with what triggers it. Nothing a guest can
@@ -113,6 +116,9 @@ Threats from other users are the phase 1 security suite's
       races from the code alone, without the author's reasoning.
 - [ ] **Teardown races:** a team dying (or a connection closing) at each
       point of each call: nothing left behind, nobody left waiting.
+- [ ] **Rust rules:** the concurrency rules of
+      [rust-rules.md](rust-rules.md) checked against the step's locks and
+      waits.
 
 ## Tooling to build
 

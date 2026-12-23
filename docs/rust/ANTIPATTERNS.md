@@ -12,6 +12,9 @@ own rules (ARCHITECTURE.md) win where they differ.
 
 ## How a pass is done
 
+Before a pass, read the reference skill and [rust-rules.md](rust-rules.md),
+the general rules drawn from the passes below.
+
 1. Pick categories: the open findings below, plus at least one new one from
    "Next categories".
 2. Scan with `grep` over `crates/` (not `generated.rs`, tests, build
@@ -26,7 +29,7 @@ own rules (ARCHITECTURE.md) win where they differ.
 Statuses: **fixed** (with the commit), **open** (with the plan), **fine**
 (checked, not a problem here, and why).
 
-Goal: at least 100 passes. **Passes done: 34.**
+Goal: at least 100 passes. **Passes done: 35.**
 
 ## Open findings
 
