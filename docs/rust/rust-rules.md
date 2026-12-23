@@ -31,6 +31,7 @@ a fact of the language, its file says so.
 | In a signal handler, use only async-signal-safe calls and atomics | [signal-handler-safety](rules/signal-handler-safety.md) | 34, 35 |
 | **Untrusted input** | | |
 | No panic reachable from untrusted input | [no-panic-on-untrusted-input](rules/no-panic-on-untrusted-input.md) | 3, 4, 5, 6, 7, 26 |
+| Use `unwrap` and `expect` only for documented invariants; handle or propagate expected failure, never both | [unwrap-only-for-invariants](rules/unwrap-only-for-invariants.md) | — (external, fact-checked) |
 | Bound every size, count, depth and per-client total before allocating or recursing | [bound-untrusted-sizes](rules/bound-untrusted-sizes.md) | 2, 23, 29, 30, 35, O6 |
 | Convert integers with `TryFrom` or a named wrap; never a silent `as` | [lossy-casts](rules/lossy-casts.md) | 1, 9, 10, 33 |
 | Check what an inherited or received handle is before adopting it | [check-adopted-handles](rules/check-adopted-handles.md) | 14, 17, 25, 29 |

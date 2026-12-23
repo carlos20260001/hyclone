@@ -28,7 +28,8 @@ With `panic = "abort"` a panic ends the process, so one hostile input stops
 service for everyone. Panics are for bugs, not for input. The restriction
 lints `indexing_slicing`, `arithmetic_side_effects`, `unwrap_used`,
 `expect_used` and `integer_division` work as a scan of the crates that read
-untrusted data. Found here: `thread::spawn` ([pass 3](../ANTIPATTERNS.md#pass-3--2026-12-09)), indexing
+untrusted data. For `unwrap` and `expect` outside input handling, see
+[unwrap-only-for-invariants](unwrap-only-for-invariants.md). Found here: `thread::spawn` ([pass 3](../ANTIPATTERNS.md#pass-3--2026-12-09)), indexing
 ([pass 4](../ANTIPATTERNS.md#pass-4--2026-12-09)), time arithmetic ([pass 5](../ANTIPATTERNS.md#pass-5--2026-12-09)), division
 ([pass 6](../ANTIPATTERNS.md#pass-6--2026-12-09)), `parse` and UTF-8 ([pass 7](../ANTIPATTERNS.md#pass-7--2026-12-09)), the restriction
 scan ([pass 26](../ANTIPATTERNS.md#pass-26--2026-12-12)); the S checklist's "No panic on guest input" in
