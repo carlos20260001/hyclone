@@ -1,0 +1,18 @@
+[package]
+name = "hyclone-loader-core"
+description = "The logic of HyClone's loader, in safe Rust: paths, arguments, ELF checks, reservations, id maps, the request and debugger protocols"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+haiku-abi.workspace = true
+hyclone-proto.workspace = true
+
+[lints]
+workspace = true

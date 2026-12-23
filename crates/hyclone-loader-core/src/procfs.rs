@@ -1,0 +1,142 @@
+//! What the loader reads in `/proc`, `/sys` and `/etc`, parsed
+//! (`loader_sysinfo.cpp`, `loader_debugger.cpp`, `loader_registration.cpp`,
+//! `loader_systemtime.cpp`). Unreadable or odd contents give the C++
+//! loader's fallback values, never a panic.
+
+/// Whether `/proc/self/status` names a tracer (`TracerPid` not 0).
+pub fn has_tracer(status: &str) -> bool {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("TracerPid:"))
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .is_some_and(|pid| pid != 0)
+}
+
+/// The `n`th whitespace-separated number of `text` (`fin >> value`), or -1.
+pub fn nth_number(text: &str, n: usize) -> i64 {
+    text.split_whitespace()
+        .nth(n)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(-1)
+}
+
+/// `Cached:` of `/proc/meminfo`, in bytes, or 0.
+pub fn cached_memory(meminfo: &str) -> i64 {
+    meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("Cached:"))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse::<i64>().ok())
+        .and_then(|kib| kib.checked_mul(1024))
+        .unwrap_or(0)
+}
+
+/// The user and system times of `/proc/<pid>/stat` (fields 14 and 15), in
+/// clock ticks.
+pub fn stat_times(stat: &str) -> Option<(u64, u64)> {
+    let after = stat.get(stat.rfind(')')?.checked_add(1)?..)?;
+    let mut fields = after.split_whitespace().skip(11);
+    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
+/// Clock ticks to microseconds (`bigtime_t`). The C++ loader multiplied by
+/// 1000, giving milliseconds.
+pub fn ticks_to_us(ticks: u64, per_second: u64) -> i64 {
+    if per_second == 0 {
+        return 0;
+    }
+    i64::try_from(
+        u128::from(ticks)
+            .saturating_mul(1_000_000)
+            .checked_div(u128::from(per_second))
+            .unwrap_or(0),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+/// A mapped region of runtime_loader in `/proc/self/maps`: start, end,
+/// writable. Adjacent lines with the same writability are merged.
+pub fn runtime_loader_regions(maps: &str) -> Vec<(usize, usize, bool)> {
+    let mut regions: Vec<(usize, usize, bool)> = Vec::new();
+    for line in maps.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(range), Some(perms)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let Some(path) = fields.nth(3) else {
+            continue;
+        };
+        if !path.contains("runtime_loader") {
+            continue;
+        }
+        let Some((start, end)) = range.split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            usize::from_str_radix(start, 16),
+            usize::from_str_radix(end, 16),
+        ) else {
+            continue;
+        };
+        let writable = perms.contains('w');
+        match regions.last_mut() {
+            Some(last) if last.1 == start && last.2 == writable => last.1 = end,
+            _ => regions.push((start, end, writable)),
+        }
+    }
+    regions
+}
+
+/// The zone name from the target of `/etc/localtime`: its last two
+/// components (`Europe/Madrid`).
+pub fn zone_from_link(link: &[u8]) -> Vec<u8> {
+    let link = link.strip_suffix(b"/").unwrap_or(link);
+    let mut slashes = link
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, b)| **b == b'/')
+        .map(|(i, _)| i);
+    let _last = slashes.next();
+    match slashes.next() {
+        Some(i) => link.get(i.saturating_add(1)..).unwrap_or_default().to_vec(),
+        None => link.to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsers() {
+        assert!(has_tracer("Name:\tx\nTracerPid:\t42\n"));
+        assert!(!has_tracer("TracerPid:\t0\n"));
+        assert_eq!(nth_number("32000 1024000000 500 32000\n", 1), 1_024_000_000);
+        assert_eq!(nth_number("", 0), -1);
+        assert_eq!(
+            cached_memory("MemFree: 1 kB\nCached:          2048 kB\nSwapCached: 9 kB\n"),
+            2048 * 1024
+        );
+        let stat = "12 (a b) c) S 1 2 3 4 5 6 7 8 9 10 77 88 0";
+        assert_eq!(stat_times(stat), Some((77, 88)));
+        assert_eq!(ticks_to_us(150, 100), 1_500_000);
+        assert_eq!(
+            zone_from_link(b"/usr/share/zoneinfo/Europe/Madrid"),
+            b"Europe/Madrid"
+        );
+        assert_eq!(zone_from_link(b"UTC"), b"UTC");
+    }
+
+    #[test]
+    fn regions_merge() {
+        let maps = "1000-2000 r--p 0 0:0 1 /x/runtime_loader\n\
+                    2000-3000 r-xp 0 0:0 1 /x/runtime_loader\n\
+                    3000-4000 rw-p 0 0:0 1 /x/runtime_loader\n\
+                    5000-6000 rw-p 0 0:0 1 /x/other\n";
+        assert_eq!(
+            runtime_loader_regions(maps),
+            vec![(0x1000, 0x3000, false), (0x3000, 0x4000, true)]
+        );
+    }
+}

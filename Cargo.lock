@@ -39,6 +39,16 @@ name = "haiku-abi"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-loader"
+version = "0.1.0"
+dependencies = [
+ "haiku-abi",
+ "hyclone-loader-core",
+ "hyclone-proto",
+ "libc",
+]
+
+[[package]]
 name = "hpkg"
 version = "0.1.0"
 dependencies = [
@@ -77,6 +87,14 @@ version = "0.1.0"
 dependencies = [
  "haiku-abi",
  "loom",
+]
+
+[[package]]
+name = "hyclone-loader-core"
+version = "0.1.0"
+dependencies = [
+ "haiku-abi",
+ "hyclone-proto",
 ]
 
 [[package]]

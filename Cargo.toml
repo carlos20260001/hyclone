@@ -8,11 +8,13 @@
 resolver = "3"
 members = [
   "crates/haiku-abi",
+  "crates/haiku-loader",
   "crates/hpkg",
   "crates/hpkgvfs",
   "crates/hyclone-auth",
   "crates/hyclone-convert",
   "crates/hyclone-kernel",
+  "crates/hyclone-loader-core",
   "crates/hyclone-loader-spikes",
   "crates/hyclone-proto",
   "crates/hyclone-server",
@@ -34,6 +36,7 @@ hpkg = { path = "crates/hpkg" }
 hpkgvfs = { path = "crates/hpkgvfs" }
 hyclone-auth = { path = "crates/hyclone-auth" }
 hyclone-kernel = { path = "crates/hyclone-kernel" }
+hyclone-loader-core = { path = "crates/hyclone-loader-core" }
 hyclone-server-core = { path = "crates/hyclone-server-core" }
 hyclone-convert = { path = "crates/hyclone-convert" }
 hyclone-proto = { path = "crates/hyclone-proto" }

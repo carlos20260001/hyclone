@@ -36,4 +36,9 @@ if(HYCLONE_HOST_LINUX)
     target_link_libraries(haiku_loader PRIVATE dl pthread)
 endif()
 
-install(TARGETS haiku_loader DESTINATION bin)
+# With HYCLONE_RUST_LOADER the Rust loader is installed under the same name.
+if(HYCLONE_RUST_LOADER)
+    install(PROGRAMS ${HYCLONE_RUST_LOADER_BINARY} DESTINATION bin RENAME haiku_loader)
+else()
+    install(TARGETS haiku_loader DESTINATION bin)
+endif()
