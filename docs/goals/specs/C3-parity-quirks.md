@@ -1,6 +1,8 @@
 # C3: the parity quirks
 
-- **Status:** in progress: C3 part A (ports, semaphores, waits) done on branch `c3-ipc-waits`, except the items marked not fixed.
+- **Status:** in progress: parts A (ports, semaphores, waits) and B (locks,
+  process groups, signals, areas) and the kernel gaps are merged on `koan`;
+  the rows not marked fixed remain (the kernel suite passes 46 of 52).
 - **Needs:** R2g (the Rust server is the default).
 
 ## Goal

@@ -558,9 +558,12 @@ inside `localhost/hyclone-objects-env`.
 3. **A handler's servercall during a servercall** (§1.3, rule 4): refused,
    not served, until the server can give a thread a secondary connection.
 4. **An independent review** of the SAFETY comments and the lock graph
-   (HARDENING.md R3).
+   (HARDENING.md R3): done twice (2026-12-23); the findings are fixed in
+   6dd9687 and 80f28f3.
 5. **x86_64 only**: `sys/jump.rs` is assembly for x86_64; aarch64 needs its
    own two functions.
-6. **The R1 → R2 gate**: ten green CI runs of both settings (the guest job
+6. **The R1 → R2 gate**: passed over by the owner's decision (the Rust
+   loader is the default since 2026-12-23); CI still has to run green
+   on it. It was: ten green CI runs of both settings (the guest job
    builds `HYCLONE_RUST_LOADER` and runs bash, `yes | head` and G1 with it
    since this step; it has not run on CI yet).

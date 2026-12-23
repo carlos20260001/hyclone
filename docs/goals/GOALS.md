@@ -36,7 +36,7 @@ Steps in one group can usually run in parallel; a step lists what it needs.
 | 4 | S2 Fix the eight argument mismatches S1 found (code done; behaviour tests wait for S4) | Syscalls | S1 | 2–3 days | [S2](specs/S2-abi-mismatches.md) |
 | 5 | S4 Guest syscall test suite, and a struct layout check | Syscalls | S1 | 1 week | [S4](specs/S4-guest-test-suite.md) |
 | 6 | S3 New syscalls (timers done; `close_range`, `get_loadavg`, `sendmsg`/`recvmsg`, `wait_for_objects`, event queues) | Syscalls | S1, S4 | 1–2 weeks | [S3](specs/S3-new-syscalls.md) |
-| 7 | P1 User names in the guest (`id`, `whoami`) (`id -un` prints a name on both servers, R2g) | Prefix | — | 2–3 days | [P1](specs/P1-user-names.md) |
+| 7 | P1 User names in the guest (`id`, `whoami`) (done, R2g) | Prefix | — | 2–3 days | [P1](specs/P1-user-names.md) |
 | 8 | C2 Rust package reader on by default (done 2026-12-23) | C++ fixes | V1 | 1 day | [C2](specs/C2-rust-reader-default.md) |
 | 9 | C1 Package timestamps | C++ fixes | — | 1 day | [C1](specs/C1-hpkgvfs-timestamps.md) |
 | 10 | G1 System servers start (done; app_server on the remote screen only) | GUI | S1 | 1–2 weeks | [G1](specs/G1-system-servers.md) |

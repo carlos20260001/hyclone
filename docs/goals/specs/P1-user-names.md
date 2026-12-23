@@ -1,6 +1,8 @@
 # P1: user names in the guest
 
-- **Status:** not started.
+- **Status:** done (R2g, ARCHITECTURE.md §24): in a fresh prefix `id`
+  prints `uid=0(<user>) gid=0(<user>) groups=0(<user>)` on both servers
+  (checked again 2026-12-23 on the default build).
 - **Needs:** nothing.
 
 ## Goal
