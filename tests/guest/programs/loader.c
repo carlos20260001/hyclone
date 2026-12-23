@@ -1,0 +1,153 @@
+/* The Rust loader's guest checks (docs/rust/LOADER.md §6): descriptors
+   near the top of the guest's range, fork while another thread holds
+   monika's signal lock, and two threads waiting for one thread. Prints
+   "ok"/"FAIL" per check; exits 0 when all pass. */
+#include <OS.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static int failures;
+#define CHECK(what, cond) do { int _c = (cond); printf("%s %s\n", _c ? "ok  " : "FAIL", what); if (!_c) failures++; } while (0)
+
+static void
+check_descriptors(void)
+{
+	int fds[256];
+	int count = 0, highest = -1;
+	for (; count < 200; count++) {
+		fds[count] = open("/dev/null", O_RDONLY);
+		if (fds[count] < 0)
+			break;
+		if (fds[count] > highest)
+			highest = fds[count];
+	}
+	CHECK("200 descriptors open", count == 200 && highest >= 200);
+	int closed = 0;
+	for (int i = 0; i < count; i++) {
+		if (fds[i] >= 64 && close(fds[i]) == 0)
+			closed++;
+		else if (fds[i] >= 64)
+			printf("     close(%d): %s\n", fds[i], strerror(errno));
+	}
+	int high = 0;
+	for (int i = 0; i < count; i++)
+		high += fds[i] >= 64;
+	CHECK("close of the descriptors at 64 and above", closed == high && high > 0);
+	CHECK("dup2 onto 150", dup2(0, 150) == 150);
+	CHECK("close of 150", close(150) == 0);
+	CHECK("dup2 onto 250", dup2(0, 250) == 250 && close(250) == 0);
+	for (int i = 0; i < count; i++) {
+		if (fds[i] < 64)
+			close(fds[i]);
+	}
+}
+
+static volatile int sStop;
+
+static void
+on_signal(int sig)
+{
+	(void)sig;
+}
+
+static status_t
+sigaction_loop(void* data)
+{
+	(void)data;
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_signal;
+	while (!sStop)
+		sigaction(SIGUSR1, &action, NULL);
+	return 0;
+}
+
+static void
+check_fork_under_signal_lock(void)
+{
+	fflush(stdout);
+	thread_id busy = spawn_thread(sigaction_loop, "sigaction loop", B_NORMAL_PRIORITY, NULL);
+	resume_thread(busy);
+	int ok = 0, rounds = 100;
+	for (int i = 0; i < rounds; i++) {
+		pid_t child = fork();
+		if (child == 0) {
+			struct sigaction action;
+			memset(&action, 0, sizeof(action));
+			action.sa_handler = on_signal;
+			sigaction(SIGUSR2, &action, NULL);
+			_exit(0);
+		}
+		if (child < 0)
+			break;
+		int status = -1;
+		for (int t = 0; t < 500; t++) {
+			if (waitpid(child, &status, WNOHANG) == child)
+				break;
+			snooze(10000);
+		}
+		if (status == 0)
+			ok++;
+		else {
+			kill(child, SIGKILL);
+			waitpid(child, NULL, 0);
+		}
+	}
+	sStop = 1;
+	status_t value;
+	wait_for_thread(busy, &value);
+	CHECK("fork while another thread takes the signal lock (100 children)", ok == rounds);
+}
+
+static thread_id sTarget;
+
+static status_t
+sleeper(void* data)
+{
+	(void)data;
+	snooze(200000);
+	return 7;
+}
+
+static status_t
+waiter(void* data)
+{
+	status_t value = -1;
+	status_t error = wait_for_thread(sTarget, &value);
+	*(status_t*)data = error == B_OK ? value : error;
+	return 0;
+}
+
+static void
+check_two_waiters(void)
+{
+	status_t results[2] = { -1, -1 };
+	sTarget = spawn_thread(sleeper, "sleeper", B_NORMAL_PRIORITY, NULL);
+	thread_id a = spawn_thread(waiter, "waiter a", B_NORMAL_PRIORITY, &results[0]);
+	thread_id b = spawn_thread(waiter, "waiter b", B_NORMAL_PRIORITY, &results[1]);
+	resume_thread(a);
+	resume_thread(b);
+	snooze(50000);
+	resume_thread(sTarget);
+	status_t ignored;
+	wait_for_thread(a, &ignored);
+	wait_for_thread(b, &ignored);
+	CHECK("two threads waiting for one get its value", results[0] == 7 && results[1] == 7);
+}
+
+int
+main(void)
+{
+	check_descriptors();
+	check_fork_under_signal_lock();
+	check_two_waiters();
+	printf("%d failure(s)\n", failures);
+	return failures != 0;
+}

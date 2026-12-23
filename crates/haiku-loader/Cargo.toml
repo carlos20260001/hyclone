@@ -1,0 +1,27 @@
+[package]
+name = "haiku-loader"
+description = "HyClone's loader in Rust: starts guest programs in a host process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "haiku_loader"
+path = "src/main.rs"
+# The binary is #![no_main] (docs/rust/LOADER.md §1): no test harness.
+test = false
+
+[dependencies]
+haiku-abi.workspace = true
+hyclone-loader-core.workspace = true
+hyclone-proto.workspace = true
+libc.workspace = true
+
+[build-dependencies]
+hyclone-proto.workspace = true
+
+[lints]
+workspace = true

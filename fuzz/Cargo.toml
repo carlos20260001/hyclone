@@ -17,6 +17,7 @@ libfuzzer-sys = "0.4"
 hpkg = { path = "../crates/hpkg" }
 hpkgvfs = { path = "../crates/hpkgvfs" }
 hyclone-server-core = { path = "../crates/hyclone-server-core" }
+hyclone-loader-core = { path = "../crates/hyclone-loader-core" }
 
 [[bin]]
 name = "hpkg_package"
@@ -42,6 +43,13 @@ bench = false
 [[bin]]
 name = "servercalls"
 path = "fuzz_targets/servercalls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "loader_elf"
+path = "fuzz_targets/loader_elf.rs"
 test = false
 doc = false
 bench = false

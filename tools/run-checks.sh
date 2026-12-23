@@ -32,7 +32,7 @@ deny() {
 # cannot run (process_vm_readv, pidfds, sockets are the server's).
 miri() {
     run rust-target-miri 'cargo +"$HYCLONE_NIGHTLY" miri test \
-        -p hyclone-kernel -p hyclone-convert -p haiku-abi'
+        -p hyclone-kernel -p hyclone-convert -p haiku-abi -p hyclone-loader-core'
 }
 
 # Data races in the server's socket tests. -Zbuild-std rebuilds the

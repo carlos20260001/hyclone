@@ -91,6 +91,7 @@ version = "0.0.0"
 dependencies = [
  "hpkg",
  "hpkgvfs",
+ "hyclone-loader-core",
  "hyclone-server-core",
  "libfuzzer-sys",
 ]
@@ -100,6 +101,14 @@ name = "hyclone-kernel"
 version = "0.1.0"
 dependencies = [
  "haiku-abi",
+]
+
+[[package]]
+name = "hyclone-loader-core"
+version = "0.1.0"
+dependencies = [
+ "haiku-abi",
+ "hyclone-proto",
 ]
 
 [[package]]

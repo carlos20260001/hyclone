@@ -123,6 +123,34 @@ if(HYCLONE_RUST_SERVER)
         VERBATIM)
 endif()
 
+# The Rust loader (crates/haiku-loader, docs/rust/LOADER.md) installed as
+# bin/haiku_loader in place of the C++ one, as HYCLONE_RUST_SERVER does for
+# the server. The C++ loader is still built either way.
+option(HYCLONE_RUST_LOADER "Install the Rust loader as haiku_loader" OFF)
+if(HYCLONE_RUST_LOADER)
+    find_program(HYCLONE_CARGO cargo REQUIRED)
+    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+        set(_loader_profile dev)
+        set(_loader_dir debug)
+    else()
+        set(_loader_profile release)
+        set(_loader_dir release)
+    endif()
+    set(_loader_target "${CMAKE_CURRENT_BINARY_DIR}/cargo-loader-target")
+    set(HYCLONE_RUST_LOADER_BINARY "${_loader_target}/${_loader_dir}/haiku_loader")
+    add_custom_target(haiku_loader_rust ALL
+        COMMAND ${CMAKE_COMMAND} -E env
+            "CARGO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cargo-home"
+            "CARGO_TARGET_DIR=${_loader_target}"
+            ${HYCLONE_CARGO} build --locked --offline --profile ${_loader_profile}
+                -p haiku-loader --bin haiku_loader
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        BYPRODUCTS "${HYCLONE_RUST_LOADER_BINARY}"
+        COMMENT "Building the Rust loader (haiku-loader)"
+        USES_TERMINAL
+        VERBATIM)
+endif()
+
 if(HYCLONE_BUILD_GUEST)
     add_subdirectory(monika)
     add_subdirectory(libroot)
