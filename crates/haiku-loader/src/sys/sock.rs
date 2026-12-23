@@ -161,54 +161,35 @@ pub fn pipe() -> Option<(Conn, Conn)> {
     (r == 0).then(|| (adopt(fds[0]), adopt(fds[1])))
 }
 
+/// Shuts `fd` down in both directions without closing it: the server sees
+/// the connection end, and a read in progress on it ends (no other
+/// descriptor can take its number, since it stays open until its owner
+/// closes it). Async-signal-safe.
+fn shutdown(fd: RawFd) {
+    // SAFETY: shutdown acts on a socket number the caller's slot owns and
+    // touches no memory.
+    unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+}
+
 /// The calling thread's server connection: the slot owns the descriptor it
-/// holds (-1: none).
-///
-/// A call made while another is waiting for its reply on the same thread
-/// (a guest handler's, or one after a handler jumped out of the wait)
-/// *steals* the connection ([`slot::steal`]): the waiting call's reply is
-/// read now and put in a pipe that takes the connection's number, and the
-/// socket itself moves to a number of its own. A waiting call that comes
-/// back reads its reply from the pipe and puts the socket back
-/// ([`slot::restore`]); one that never comes back leaves the swap in
-/// place, and later calls use the moved socket.
+/// holds (-1: none). A signal handler's calls while the thread's call
+/// waits go on secondary connections ([`secondary`]).
 pub mod slot {
     use super::{Cell, Conn, RawFd};
 
     thread_local! {
         static FD: Cell<RawFd> = const { Cell::new(-1) };
-        /// While stolen: the socket's own number (the slot's number is the
-        /// pipe's then).
-        static MOVED: Cell<RawFd> = const { Cell::new(-1) };
     }
 
-    /// The connection's number, if there is one: the socket's, also while
-    /// stolen.
+    /// The connection's number, if there is one.
     pub fn get() -> Option<RawFd> {
-        let moved = MOVED.get();
-        if moved >= 0 {
-            return Some(moved);
-        }
         let fd = FD.get();
         (fd >= 0).then_some(fd)
     }
 
-    /// Whether the connection is stolen.
-    pub fn stolen() -> bool {
-        MOVED.get() >= 0
-    }
-
-    /// Puts `conn` in the slot; returns what was there (the socket, the
-    /// pipe closed, if it was stolen).
+    /// Puts `conn` in the slot; returns what was there.
     pub fn replace(conn: Option<Conn>) -> Option<Conn> {
-        let moved = MOVED.replace(-1);
         let old = FD.replace(conn.map_or(-1, |c| c.0));
-        if moved >= 0 {
-            if old >= 0 {
-                Conn(old).close();
-            }
-            return Some(Conn(moved));
-        }
         (old >= 0).then_some(Conn(old))
     }
 
@@ -217,69 +198,57 @@ pub mod slot {
         replace(None)
     }
 
-    /// Steals the connection for a call made while another waits on it:
-    /// `rest` (the waiting call's unread reply bytes) goes into a pipe that
-    /// replaces the connection's number, and the socket moves to a number
-    /// of its own. False if it cannot (the connection is left as it was).
-    pub fn steal(rest: &[u8]) -> bool {
-        let fd = FD.get();
-        if fd < 0 || MOVED.get() >= 0 {
-            return MOVED.get() >= 0;
-        }
-        let moved = super::dup_high(fd);
-        if moved < 0 {
-            return false;
-        }
-        let mut pipe = [-1 as RawFd; 2];
-        // SAFETY: pipe2 writes two new descriptors into the local array;
-        // the write end gets the bytes and is closed; dup3 puts the read
-        // end over the connection's number (the socket stays open as
-        // `moved`), then the read end's own number is closed. Only this
-        // thread uses these numbers (its own slot).
-        unsafe {
-            if libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
-                libc::close(moved);
-                return false;
-            }
-            let written = super::send_all(pipe[1], rest);
-            libc::close(pipe[1]);
-            if !written || libc::dup3(pipe[0], fd, libc::O_CLOEXEC) < 0 {
-                libc::close(pipe[0]);
-                libc::close(moved);
-                return false;
-            }
-            libc::close(pipe[0]);
-        }
-        MOVED.set(moved);
-        true
-    }
-
-    /// The waiting call came back and read its reply: the socket takes its
-    /// number again.
-    pub fn restore() {
-        let moved = MOVED.replace(-1);
-        let fd = FD.get();
-        if moved < 0 || fd < 0 {
-            return;
-        }
-        // SAFETY: dup3 puts the socket back over the pipe's number (closing
-        // the pipe), then the socket's temporary number is closed; both are
-        // this thread's slot's own.
-        unsafe {
-            libc::dup3(moved, fd, libc::O_CLOEXEC);
-            libc::close(moved);
-        }
-    }
-
-    /// Shuts the connection down in both directions without closing it:
-    /// the server sees it end, and a read in progress on this thread ends
-    /// (no other descriptor can take its number, since it stays open until
-    /// its owner closes it). Async-signal-safe.
+    /// Shuts the connection down without closing it (the kill handler).
+    /// Async-signal-safe.
     pub fn shutdown() {
         if let Some(fd) = get() {
-            // SAFETY: shutdown acts on the slot's own socket and touches no
-            // memory.
-            unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+            super::shutdown(fd);
         }
+    }
+}
+
+/// The calling thread's secondary connections, by level: the one for a
+/// signal handler's calls while the thread's call at the level below
+/// waits (level 1 above the primary connection's call, and so on). Each
+/// slot owns the descriptor it holds (-1: none); level 0 is [`slot`].
+pub mod secondary {
+    use super::{Cell, Conn, RawFd};
+
+    /// How many levels there are, the primary connection's included.
+    pub const LEVELS: usize = 4;
+
+    thread_local! {
+        static FDS: [Cell<RawFd>; LEVELS] = const { [const { Cell::new(-1) }; LEVELS] };
+    }
+
+    /// Level `level`'s connection, if there is one.
+    pub fn get(level: usize) -> Option<RawFd> {
+        FDS.with(|fds| fds.get(level).map(Cell::get))
+            .filter(|&fd| fd >= 0 && level > 0)
+    }
+
+    /// Puts `conn` at `level` (1 to [`LEVELS`] - 1); returns what was
+    /// there. A level out of range gives `conn` back.
+    pub fn replace(level: usize, conn: Option<Conn>) -> Option<Conn> {
+        if level == 0 {
+            return conn;
+        }
+        FDS.with(|fds| match fds.get(level) {
+            Some(cell) => {
+                let old = cell.replace(conn.map_or(-1, |c| c.0));
+                (old >= 0).then_some(Conn(old))
+            }
+            None => conn,
+        })
+    }
+
+    /// Shuts every secondary connection down without closing it (the kill
+    /// handler). Async-signal-safe.
+    pub fn shutdown_all() {
+        FDS.with(|fds| {
+            for fd in fds.iter().map(Cell::get).filter(|&fd| fd >= 0) {
+                super::shutdown(fd);
+            }
+        });
     }
 }

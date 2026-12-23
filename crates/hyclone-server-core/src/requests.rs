@@ -201,6 +201,7 @@ pub(crate) fn acknowledge(
                 pid,
                 tid,
                 primary: false,
+                level: 0,
                 incarnation,
                 // `connect` was not one of its calls: `request_ack` is the
                 // first.

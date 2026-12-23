@@ -1,11 +1,13 @@
 /* The Rust loader's guest checks (docs/rust/LOADER.md §6): descriptors
    near the top of the guest's range, fork while another thread holds
-   monika's signal lock, two threads waiting for one thread, and the
-   profiler's samples with remove_team_debugger. Prints "ok"/"FAIL" per
+   monika's signal lock, two threads waiting for one thread, the
+   profiler's samples with remove_team_debugger, and a signal handler's
+   servercalls while its thread waits in one. Prints "ok"/"FAIL" per
    check; exits 0 when all pass. */
 #include <OS.h>
 #include <debugger.h>
 #include <errno.h>
+#include <setjmp.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -237,6 +239,117 @@ check_profiler(void)
 	delete_port(debuggerPort);
 }
 
+static port_id sWaitPort;
+static port_id sHandlerPort;
+static volatile int sHandlerCalls;
+static volatile status_t sHandlerResult;
+static sigjmp_buf sJump;
+
+/* A servercall in a handler that interrupted a wait in one. */
+static void
+on_usr1_call(int sig)
+{
+	(void)sig;
+	sHandlerResult = write_port(sHandlerPort, 42, "x", 1);
+	sHandlerCalls++;
+}
+
+static void
+on_usr1_jump(int sig)
+{
+	(void)sig;
+	sHandlerCalls++;
+	siglongjmp(sJump, 1);
+}
+
+/* Signals `target` once it waits, then writes the message it waits for. */
+static status_t
+poker(void* data)
+{
+	thread_id target = *(thread_id*)data;
+	snooze(150000);
+	send_signal(target, SIGUSR1);
+	snooze(150000);
+	write_port(sWaitPort, 7, "y", 1);
+	return 0;
+}
+
+/* docs/rust/LOADER.md §1.3, rule 4: the handler's call is served on a
+   secondary connection; the wait under it restarts with SA_RESTART
+   (signal.cpp:handle_signals) or ends with B_INTERRUPTED. */
+static void
+check_handler_servercall(int flags, const char* what)
+{
+	sWaitPort = create_port(4, "loader_checks wait");
+	sHandlerPort = create_port(4, "loader_checks handler");
+	sHandlerCalls = 0;
+	sHandlerResult = B_ERROR;
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_usr1_call;
+	action.sa_flags = flags;
+	sigaction(SIGUSR1, &action, NULL);
+	thread_id self = find_thread(NULL);
+	thread_id helper = spawn_thread(poker, "poker", B_NORMAL_PRIORITY, &self);
+	resume_thread(helper);
+	int32 code = 0;
+	char buf[4];
+	ssize_t got = read_port_etc(sWaitPort, &code, buf, sizeof(buf), B_RELATIVE_TIMEOUT, 5000000);
+	int32 handlerCode = 0;
+	ssize_t handlerGot = read_port_etc(sHandlerPort, &handlerCode, buf, sizeof(buf),
+		B_RELATIVE_TIMEOUT, 0);
+	status_t ignored;
+	wait_for_thread(helper, &ignored);
+	char line[160];
+	snprintf(line, sizeof(line), "a handler's servercall during a wait in one, %s", what);
+	int waitOk = (flags & SA_RESTART) ? (got == 1 && code == 7) : got == B_INTERRUPTED;
+	if (!waitOk || sHandlerCalls != 1 || sHandlerResult != B_OK || handlerGot != 1)
+		printf("     wait %ld code %d; handler %d calls, %s, read %ld\n", (long)got,
+			(int)code, sHandlerCalls, strerror(sHandlerResult), (long)handlerGot);
+	CHECK(line, waitOk && sHandlerCalls == 1 && sHandlerResult == B_OK
+		&& handlerGot == 1 && handlerCode == 42);
+	action.sa_handler = SIG_DFL;
+	sigaction(SIGUSR1, &action, NULL);
+	delete_port(sWaitPort);
+	delete_port(sHandlerPort);
+}
+
+/* A handler that jumps out of the wait: the thread's later calls work. */
+static void
+check_jump_out_of_wait(void)
+{
+	sWaitPort = create_port(4, "loader_checks wait");
+	sHandlerPort = create_port(4, "loader_checks handler");
+	sHandlerCalls = 0;
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_usr1_jump;
+	sigaction(SIGUSR1, &action, NULL);
+	thread_id self = find_thread(NULL);
+	thread_id helper = spawn_thread(poker, "poker", B_NORMAL_PRIORITY, &self);
+	resume_thread(helper);
+	int32 code = 0;
+	char buf[4];
+	volatile int jumped = 0;
+	if (sigsetjmp(sJump, 1) == 0)
+		read_port_etc(sWaitPort, &code, buf, sizeof(buf), B_RELATIVE_TIMEOUT, 5000000);
+	else
+		jumped = 1;
+	status_t written = write_port(sHandlerPort, 5, "z", 1);
+	ssize_t got = read_port_etc(sHandlerPort, &code, buf, sizeof(buf), B_RELATIVE_TIMEOUT, 1000000);
+	status_t ignored;
+	wait_for_thread(helper, &ignored);
+	/* The message the helper wrote after the jump is still queued. */
+	int32 later = 0;
+	ssize_t queued = read_port_etc(sWaitPort, &later, buf, sizeof(buf), B_RELATIVE_TIMEOUT, 1000000);
+	CHECK("calls after a handler jumped out of a wait",
+		jumped && written == B_OK && got == 1 && code == 5 && queued == 1 && later == 7);
+	action.sa_handler = SIG_DFL;
+	sigaction(SIGUSR1, &action, NULL);
+	delete_port(sWaitPort);
+	delete_port(sHandlerPort);
+}
+
 int
 main(void)
 {
@@ -244,6 +357,9 @@ main(void)
 	check_fork_under_signal_lock();
 	check_two_waiters();
 	check_profiler();
+	check_handler_servercall(SA_RESTART, "SA_RESTART");
+	check_handler_servercall(0, "no SA_RESTART");
+	check_jump_out_of_wait();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }

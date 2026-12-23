@@ -109,11 +109,11 @@ interrupted thread may hold.
 3. **Hot hostcalls that touch nothing shared** (`tls_*`,
    `system_time*`, `get_sigrt*`, `is_protected_fd`) skip the mask: they
    are async-signal-safe as written (no lock, no allocation).
-4. **A handler's servercall while its thread waits for a reply** finds
-   the connection busy (a per-thread flag) and fails with
-   `B_WOULD_BLOCK`, reported once per process, instead of corrupting
-   both calls. Doing it properly needs a server-side secondary connection
-   for a thread (ARCHITECTURE.md §25, "What is left").
+4. **A handler's servercall while its thread waits for a reply** goes on
+   a secondary connection of the thread, one level above the waiting
+   call, which goes on waiting on its own connection (§3.1b). Up to three
+   handlers' calls can wait on top of each other; a fourth is refused
+   with `B_WOULD_BLOCK`, reported once per process.
 5. **The loader's own handlers are async-signal-safe.** `SIGREQUEST`
    writes the target thread's id into a pipe and returns; a request
    thread created at start-up (and again after `fork`) reads it and
@@ -192,13 +192,8 @@ outside `sys` (§4).
   by a guest handler, are handled alike, without telling them apart (which
   would need the handler's own help): the kernel ends an interrupted call
   before the handler runs, so a call on top of a wait ends the wait.
-  A servercall made while another waits for its reply interrupts that
-  call, reads its reply and puts it in a pipe that takes the connection's
-  number, while the socket moves to a number of its own
-  (`sys::sock::slot::steal`); a waiting call that comes back reads its
-  reply there and puts the socket back, one that never comes back costs
-  nothing more. A third call on top of two is refused (`B_WOULD_BLOCK`,
-  reported once). A user mutex wait is recorded in a thread slot that owns
+  (Servercalls: replaced by the secondary connections of §3.1b, which
+  tell the two cases apart by the stack.) A user mutex wait is recorded in a thread slot that owns
   a reference to the waiter (`sys::futex::wait_slot`); the thread's next
   mutex call takes it out of the queue and wakes it (a wait still asleep
   ends with `B_INTERRUPTED`, which libroot retries); one handed the mutex
@@ -246,6 +241,56 @@ outside `sys` (§4).
   top, or frees the stack before the thread ends, corrupts the loader's
   data for that thread, as it would corrupt its own libroot's on the
   system.
+
+### 3.1b A handler's servercalls during a servercall
+
+The kernel ends an interruptible wait before a handler runs and, when the
+handler has `SA_RESTART`, restarts the call after it
+(`signal.cpp:handle_signals`); the handler's own calls are ordinary
+calls. Here the call's wait is a read of its reply on the thread's
+connection, during which the guest's signals are open (§1.3, rule 2), so
+a handler runs on top of the read. Its calls cannot go on that
+connection (the two would read each other's replies), so:
+
+- **Levels.** Each thread has its primary connection (level 0) and up to
+  three secondary ones (`sys::sock::secondary`), each opened the first
+  time a handler's call needs it with the servercall `connect_secondary
+  (pid, tid, level)`, which the server checks as it checks `connect` (the
+  claimed thread must be the peer's) and files as a connection that is
+  not primary: its calls run as the thread's, its end ends nothing. A call
+  runs one level above the innermost call in progress.
+- **The waiting call goes on.** Nothing is done to it: when the handler
+  returns, the host restarts the read (`SA_RESTART`), so the call goes on
+  waiting as the kernel's restarted call would; without `SA_RESTART` the
+  read fails with `EINTR` and the call is interrupted as before
+  (`interrupt_call`, ARCHITECTURE.md §25). `interrupt_call`'s fourth word
+  names the connection: bit 0 a kill, bits 8 to 15 the level.
+- **A handler's call, or a call after a jump.** A call while a call is in
+  progress is either a handler's on top of it, or one made after a
+  handler jumped out of the wait (`siglongjmp`). The stack tells them
+  apart: each call in progress records its frame's address; a handler's
+  call runs below that frame (the signal frame is pushed under it) or on
+  the alternate signal stack (`sigaltstack` says `SS_ONSTACK`); a call
+  after a jump runs at or above it, since the frames below were left. A
+  call left that way is abandoned: it is interrupted, and its connection,
+  which still has that call's reply to come, is replaced (a secondary one
+  closed; the primary one reconnected with `connect` before the old one
+  is closed, which the server takes as the thread's new connection, as
+  after `exec`, so the old one's end does not end the thread).
+- **A kill** interrupts every call in progress, at every level, as killed
+  and shuts every connection of the thread down; the thread closes them.
+  At a thread's end and in a forked child the secondary connections are
+  closed.
+- The C++ server answers `connect_secondary` with `ENOSYS`; with it, a
+  handler's call during a call fails with `HAIKU_POSIX_ENOSYS` (the
+  connection is not made) and the waiting call is untouched.
+
+`tests/guest/programs/loader.c` checks it: a thread waits in `read_port`,
+a handler interrupts the wait and writes a port; with `SA_RESTART` the
+wait goes on and gets the message written after the handler, without it
+the wait ends with `B_INTERRUPTED`, and in both the handler's call
+succeeded; a handler that jumps out of the wait leaves the thread's later
+calls working, and the message written after the jump queued.
 
 ### 3.2 Threads end without unwinding
 
@@ -297,7 +342,7 @@ started and the shared areas mapped again from their files.
 
 ## 4. The `unsafe` inventory
 
-**Total: 112 sites** (2026-12-23, after the profiler's sampling timers; 104 before), all in `crates/haiku-loader/src/sys/`;
+**Total: 111 sites** (2026-12-23, after the profiler's sampling timers and the secondary connections; 104 before this work), all in `crates/haiku-loader/src/sys/`;
 `hyclone-loader-core` has none (`forbid(unsafe_code)`), and the rest of
 `haiku-loader` denies `unsafe_code`. A site is an `unsafe` block, an
 `unsafe impl`, an `#[unsafe(...)]` attribute, an `unsafe extern "C" fn`
@@ -313,10 +358,10 @@ Why each kind cannot be safe:
 | `sys/proc.rs` | 25 | C library calls: ids, `fork`, `execve`, `posix_spawn`, `waitid`, pidfd `poll`, clocks, `localtime_r`, `getrusage`, `sysconf`, `uname`, `sem_open`, the pty calls, `_exit`, `prctl`; the variadic `printf` hostcall over `vdprintf` | foreign functions; `fork` duplicates the process with other threads' state |
 | `sys/dl.rs` | 12 | `dlopen`/`dlsym`/`dladdr` of runtime_loader, entering it, the `test_executable` hook and the original it keeps, calls of monika's `_moni_clone_area` and `_moni_set_area_protection` looked up by name inside the call | foreign code and transmuted symbol addresses; writing another image's data |
 | `sys/dir.rs` | 9 | a loader-owned duplicate of a guest descriptor (in the loader's range), `fdopendir`, `readdir`, `telldir`/`seekdir`/`rewinddir`, `closedir`, closing a guest descriptor on monika's request; `Send` for `DIR*` | foreign calls on a C stream pointer and descriptor numbers |
-| `sys/sock.rs` | 12 | `socket`/`connect`, `read`, `write`, owned `Conn` close, `F_DUPFD_CLOEXEC` into the loader's range, `pipe2`, the connection steal and restore (`dup3` of a pipe over the connection's number), `shutdown` of the thread's connection | foreign calls; async-signal-safe paths cannot use `std::net` |
+| `sys/sock.rs` | 10 | `socket`/`connect`, `read`, `write`, owned `Conn` close, `F_DUPFD_CLOEXEC` into the loader's range, `pipe2`, `shutdown` of the thread's connections (the primary one and the secondary ones of §3.1b) | foreign calls; async-signal-safe paths cannot use `std::net` |
 | `sys/guest.rs` | 9 | copies in and out of guest memory with `process_vm_readv`/`writev` on the process itself, the `Plain` marker for what may be copied in, the guest's mutex word as an `AtomicI32` | guest pointers (only the kernel can check them; it does here) |
 | `sys/thread.rs` | 8 | `pthread_create` on the guest's stack, a single `pthread_join` (the handle is consumed), names, the thread's own stack, the start hand-off on the creator's stack | foreign calls; a pointer to the creator's frame shared until the new thread signals |
-| `sys/signals.rs` | 9 | `pthread_sigmask`, `sigaction`, `tgkill`, the empty `sigset_t` constant, the kill-only mask, taking glibc's internal signals out of a raw mask | foreign calls; a zeroed C struct |
+| `sys/signals.rs` | 10 | `pthread_sigmask`, `sigaction`, `tgkill`, `sigaltstack` (whether a handler runs on the alternate stack), the empty `sigset_t` constant, the kill-only mask, taking glibc's internal signals out of a raw mask | foreign calls; a zeroed C struct |
 | `sys/mem.rs` | 6 | the loader's own `Mapping` (`mmap`, `mprotect`, writes, `munmap`, each checked against the mapping), `MAP_FIXED` of a shared area's file over pages `/proc/self/maps` shows mapped | raw memory |
 | `sys/tls.rs` | 4 | the guest's TLS slots and `user_thread` in the loader's TLS | raw pointers into thread-local storage handed to guest code |
 | `sys/futex.rs` | 6 | `FUTEX_WAIT`, `FUTEX_WAKE` (on a word, and on an address only), the thread's mutex wait slot (a reference to the waiter it owns, taken back once, and marked gone by the kill handler) | raw system calls; a reference kept by a thread-local slot |
@@ -412,8 +457,9 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/signals.rs:82` | `block` | both pointers are to live locals or the caller's set for the |
 | `crates/haiku-loader/src/sys/signals.rs:89` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
 | `crates/haiku-loader/src/sys/signals.rs:159` | `guest_mask` | a null set only reads the mask into the local `old`. |
-| `crates/haiku-loader/src/sys/signals.rs:172` | `install` | the action is fully initialised (zeroed, then the handler, a |
-| `crates/haiku-loader/src/sys/signals.rs:187` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
+| `crates/haiku-loader/src/sys/signals.rs:168` | `on_altstack` | a zeroed stack_t is a valid value; sigaltstack with no new |
+| `crates/haiku-loader/src/sys/signals.rs:184` | `install` | the action is fully initialised (zeroed, then the handler, a |
+| `crates/haiku-loader/src/sys/signals.rs:199` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
 | `crates/haiku-loader/src/sys/sock.rs:28` | `new` | sockaddr_un is plain integers; all zero is a valid value. |
 | `crates/haiku-loader/src/sys/sock.rs:55` | `close` | the loader's own descriptor, owned by `self`, which is |
 | `crates/haiku-loader/src/sys/sock.rs:75` | `floor` | sysconf has no preconditions. |
@@ -423,9 +469,7 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/sock.rs:134` | `send_all` | `rest` is a live buffer for the call. |
 | `crates/haiku-loader/src/sys/sock.rs:147` | `receive` | `buf` is a live, writable buffer for the call. |
 | `crates/haiku-loader/src/sys/sock.rs:160` | `pipe` | pipe2 writes two new descriptors, owned from here, into the |
-| `crates/haiku-loader/src/sys/sock.rs:239` | `steal` | pipe2 writes two new descriptors into the local array; |
-| `crates/haiku-loader/src/sys/sock.rs:268` | `restore` | dup3 puts the socket back over the pipe's number (closing |
-| `crates/haiku-loader/src/sys/sock.rs:282` | `shutdown` | shutdown acts on the slot's own socket and touches no |
+| `crates/haiku-loader/src/sys/sock.rs:171` | `shutdown` | shutdown acts on a socket number the caller's slot owns and |
 | `crates/haiku-loader/src/sys/thread.rs:30` | `spawn` | the attributes are initialised, used for the one create and |
 | `crates/haiku-loader/src/sys/thread.rs:58` | `spawn_loader_thread` | default attributes; `start` is a loader function and `arg` |
 | `crates/haiku-loader/src/sys/thread.rs:63` | `spawn_loader_thread` | a thread just created, never joined. |

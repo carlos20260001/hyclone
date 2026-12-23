@@ -169,6 +169,58 @@ fn an_interruption_ends_a_blocked_acquire() {
     assert_eq!(count, 0);
 }
 
+/// A signal handler's calls while its thread's call waits go on a
+/// secondary connection (docs/rust/LOADER.md §3.1b): they run as the
+/// thread's while the primary call goes on waiting, and an interruption
+/// naming the secondary's level ends only the secondary's call.
+#[test]
+fn a_secondary_connection_serves_a_handlers_calls() {
+    let harness = Harness::new();
+    let mut main = harness.client();
+    let sem = main.call(Call::CreateSem, &[0, 0, 0]);
+    let other = main.call(Call::CreateSem, &[0, 0, 0]);
+    assert!(sem > 0 && other > 0);
+    let me = tid();
+    // The primary connection's call 4 waits.
+    let primary = thread::spawn(move || main.call(Call::AcquireSem, &[sem]));
+    let connect = |level: i64| {
+        let mut secondary = Client(UnixStream::connect(&harness.path).unwrap());
+        let status = secondary.call(Call::ConnectSecondary, &[pid(), me, level]);
+        (secondary, status)
+    };
+    assert_eq!(connect(0).1, err(B_BAD_VALUE));
+    assert_eq!(connect(16).1, err(B_BAD_VALUE));
+    let (mut secondary, status) = connect(1);
+    assert_eq!(status, err(B_OK));
+    // The secondary connection's calls, counted: `connect_secondary` is 1.
+    let mut calls = 1i64;
+    wait_for("the primary call to queue", || {
+        let mut count = 0i32;
+        calls += 1;
+        secondary.call(Call::GetSemCount, &[sem, address_mut(&mut count)]);
+        count == -1
+    });
+    // The next one waits; the interruption of its number at level 1 ends
+    // it and leaves the primary call (of another number) waiting.
+    let acquire = calls + 1;
+    let blocked = thread::spawn(move || {
+        let result = secondary.call(Call::AcquireSem, &[other]);
+        (secondary, result)
+    });
+    thread::sleep(Duration::from_millis(100));
+    let mut interrupter = Client(UnixStream::connect(&harness.path).unwrap());
+    assert_eq!(
+        interrupter.call(Call::InterruptCall, &[pid(), me, acquire, 1 << 8]),
+        err(B_OK)
+    );
+    let (mut secondary, result) = blocked.join().unwrap();
+    assert_eq!(result, err(B_INTERRUPTED));
+    thread::sleep(Duration::from_millis(50));
+    assert!(!primary.is_finished(), "the primary call waits on");
+    assert_eq!(secondary.call(Call::ReleaseSem, &[sem]), 0);
+    assert_eq!(primary.join().unwrap(), 0);
+}
+
 /// An interruption sent before its call ends the call's wait at once; a
 /// late one (its call is over) leaves the next call alone.
 #[test]

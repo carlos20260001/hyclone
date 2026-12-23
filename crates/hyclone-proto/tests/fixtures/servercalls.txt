@@ -124,3 +124,4 @@
 123 wait_for_objects 4 void*;int;unsigned int;long long
 124 remove_team_debugger 1 int
 125 write_debugger_area 4 int;size_t;const void*;size_t
+126 connect_secondary 3 int;int;int

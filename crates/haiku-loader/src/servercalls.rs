@@ -6,8 +6,18 @@
 //! ptracer, and keeps its connection until it ends. A call blocks the
 //! guest's signals except while it waits for the reply; a handler that
 //! interrupts that wait without `SA_RESTART` makes the call tell the server
-//! (`interrupt_call`, ARCHITECTURE.md §25). A handler's own servercall
-//! while the thread waits is refused (docs/rust/LOADER.md §1.3, rule 4).
+//! (`interrupt_call`, ARCHITECTURE.md §25).
+//!
+//! A guest handler that runs during that wait and makes calls of its own
+//! makes them on a secondary connection of the thread
+//! (`connect_secondary`), one level above the waiting call, while that
+//! call goes on waiting on its own connection (docs/rust/LOADER.md §1.3,
+//! rule 4): when the handler returns, the wait restarts (`SA_RESTART`) or
+//! ends as interrupted, as the kernel restarts or ends an interrupted call
+//! (`signal.cpp:handle_signals`). A call is a handler's when it runs below
+//! the waiting call's frame on the stack, or on the alternate signal
+//! stack; one above it comes after a handler jumped out of the wait, which
+//! is abandoned (interrupted, and its connection replaced).
 
 use std::{
     cell::Cell,
@@ -23,13 +33,52 @@ use hyclone_proto::ServercallId;
 
 use crate::sys::{proc, signals, sock};
 
+/// The levels of calls that may wait on top of each other on a thread:
+/// the primary connection's (0), and a signal handler's on each secondary
+/// connection above it.
+const LEVELS: usize = sock::secondary::LEVELS;
+
 thread_local! {
-    static CALLS: Cell<u64> = const { Cell::new(0) };
-    static BUSY: Cell<bool> = const { Cell::new(false) };
-    /// While `BUSY`: the number the waiting call reads its reply from, and
-    /// how much of the reply came in.
-    static WAIT_FD: Cell<RawFd> = const { Cell::new(-1) };
-    static REPLY_GOT: Cell<usize> = const { Cell::new(0) };
+    /// Each level's call count, which an interruption names.
+    static CALLS: [Cell<u64>; LEVELS] = const { [const { Cell::new(0) }; LEVELS] };
+    /// Each level's call in progress: the stack address of its frame, 0
+    /// for none.
+    static WAITING: [Cell<usize>; LEVELS] = const { [const { Cell::new(0) }; LEVELS] };
+    /// The level of the innermost call in progress.
+    static LEVEL: Cell<usize> = const { Cell::new(0) };
+}
+
+fn cell_get(cells: &'static std::thread::LocalKey<[Cell<u64>; LEVELS]>, level: usize) -> u64 {
+    cells.with(|c| c.get(level).map_or(0, Cell::get))
+}
+
+fn cell_set(cells: &'static std::thread::LocalKey<[Cell<u64>; LEVELS]>, level: usize, v: u64) {
+    cells.with(|c| {
+        if let Some(cell) = c.get(level) {
+            cell.set(v);
+        }
+    });
+}
+
+fn waiting(level: usize) -> usize {
+    WAITING.with(|w| w.get(level).map_or(0, Cell::get))
+}
+
+fn set_waiting(level: usize, frame: usize) {
+    WAITING.with(|w| {
+        if let Some(cell) = w.get(level) {
+            cell.set(frame);
+        }
+    });
+}
+
+/// The connection of `level`.
+fn level_fd(level: usize) -> Option<RawFd> {
+    if level == 0 {
+        sock::slot::get()
+    } else {
+        sock::secondary::get(level)
+    }
 }
 
 static ADDR: OnceLock<sock::Addr> = OnceLock::new();
@@ -63,40 +112,38 @@ fn addr() -> Option<&'static sock::Addr> {
     Some(ADDR.get_or_init(|| addr))
 }
 
-/// The thread's connection, as the protocol's transport.
+/// One of the thread's connections, as the protocol's transport.
 struct Thread {
     fd: RawFd,
+    level: usize,
 }
 
 impl Transport for Thread {
     fn send(&mut self, bytes: &[u8]) -> bool {
-        REPLY_GOT.set(0);
         sock::send_all(self.fd, bytes)
     }
 
     fn receive(&mut self, buf: &mut [u8]) -> Received {
         let fd = self.fd;
-        let received = signals::wait(|| sock::receive(fd, buf));
-        if let Received::Bytes(n) = received {
-            REPLY_GOT.set(REPLY_GOT.get().saturating_add(n));
-        }
-        received
+        signals::wait(|| sock::receive(fd, buf))
     }
 
     fn interrupt(&mut self, call: u64, kill: bool) {
-        interrupt(call, kill);
+        interrupt(self.level, call, kill);
     }
 }
 
-/// Sends `interrupt_call` for this thread's call `call` on a connection of
-/// its own and waits for the answer. Async-signal-safe: system calls and
-/// the address built before any thread ran.
-fn interrupt(call: u64, kill: bool) {
+/// Sends `interrupt_call` for call `call` of this thread's connection at
+/// `level` on a connection of its own and waits for the answer.
+/// Async-signal-safe: system calls and the address built before any thread
+/// ran.
+fn interrupt(level: usize, call: u64, kill: bool) {
     let Some(conn) = ADDR.get().and_then(sock::connect) else {
         return;
     };
     let fd = conn.raw();
-    let request = protocol::interrupt_request(proc::pid(), proc::tid(), call, kill);
+    let level = u8::try_from(level).unwrap_or(u8::MAX);
+    let request = protocol::interrupt_request(proc::pid(), proc::tid(), call, kill, level);
     if sock::send_all(fd, &request.encode()) {
         let mut reply = [0u8; hyclone_proto::REPLY_SIZE];
         let mut got = 0usize;
@@ -111,49 +158,123 @@ fn interrupt(call: u64, kill: bool) {
     conn.close();
 }
 
-/// One call on the thread's connection, which must exist.
-fn raw_call(id: ServercallId, args: &[i64]) -> Option<i64> {
-    let fd = sock::slot::get()?;
-    WAIT_FD.set(fd);
+/// One call on the thread's connection at `level`, which must exist.
+fn raw_call(level: usize, id: ServercallId, args: &[i64]) -> Option<i64> {
+    let fd = level_fd(level)?;
     // The call's number is this thread's before the request goes out: the
     // kill handler names it (`abandon`) while the call is in progress.
-    let before = CALLS.get();
-    CALLS.set(before.saturating_add(1));
+    let before = cell_get(&CALLS, level);
+    cell_set(&CALLS, level, before.saturating_add(1));
     let mut calls = Calls(before);
-    protocol::call(&mut Thread { fd }, &mut calls, &protocol::request(id, args))
+    protocol::call(
+        &mut Thread { fd, level },
+        &mut calls,
+        &protocol::request(id, args),
+    )
 }
 
-/// A call while another call of this thread waits for its reply: a
-/// guest handler's, or the next one after a handler jumped out of the wait
-/// (the two cannot be told apart without the handler's own help, and need
-/// not be). The waiting call is interrupted, as the kernel ends an
-/// interrupted call before the handler runs (it ends at its next
-/// interruptible wait; one that cannot be interrupted is waited for), its
-/// reply is read now, and the connection is stolen (`sock::slot::steal`):
-/// a waiting call that comes back reads that reply from a pipe; one that
-/// never comes back costs nothing more. False if the reply cannot be read
-/// or a third call would be needed on top of the two (refused).
-fn steal_waiting_call() -> bool {
-    let Some(socket) = sock::slot::get() else {
-        return false;
-    };
-    if sock::slot::stolen() {
-        // Stolen already: the waiting call reads the pipe, unless the call
-        // that waits is itself on the moved socket (a third level).
-        return WAIT_FD.get() != socket;
+/// Which level a call made at stack address `frame` runs at: the primary
+/// connection's when no call is in progress; one above the innermost call
+/// in progress when this call is a signal handler's on top of it (below
+/// its frame on the stack, or on the alternate signal stack). A call in
+/// progress whose frame is at or below `frame` was left by a handler's
+/// jump out of its wait: it is abandoned, and the next one down is looked
+/// at. `None` when every level is taken.
+fn level_for(frame: usize) -> Option<usize> {
+    loop {
+        let Some(top) = (0..LEVELS).rev().find(|&l| waiting(l) != 0) else {
+            return Some(0);
+        };
+        if frame < waiting(top) || signals::on_altstack() {
+            let next = top.saturating_add(1);
+            return (next < LEVELS).then_some(next);
+        }
+        abandon_level(top);
     }
-    interrupt(CALLS.get(), false);
-    let mut reply = [0u8; hyclone_proto::REPLY_SIZE];
-    let mut got = REPLY_GOT.get().min(reply.len());
-    let start = got;
-    while let Some(rest) = reply.get_mut(got..).filter(|r| !r.is_empty()) {
-        match sock::receive(socket, rest) {
-            Received::Bytes(n) if n > 0 => got = got.saturating_add(n),
-            Received::Interrupted => {}
-            _ => return false,
+}
+
+/// The call at `level` was left by a handler's jump out of its wait: it is
+/// interrupted (its wait ends, as the kernel's did before the handler
+/// ran), and its connection, which still has its reply to come, is
+/// replaced: a secondary one is closed (the next handler opens another),
+/// the primary one reconnected.
+fn abandon_level(level: usize) {
+    set_waiting(level, 0);
+    interrupt(level, cell_get(&CALLS, level), false);
+    if level == 0 {
+        reconnect();
+    } else if let Some(old) = sock::secondary::replace(level, None) {
+        forget(old);
+    }
+}
+
+/// A new primary connection for this thread, made before the old one is
+/// closed: the server makes the new one the thread's (as after `exec`), so
+/// the old one's end does not end the thread.
+fn reconnect() {
+    let Some(conn) = addr().and_then(sock::connect) else {
+        return;
+    };
+    let old = sock::slot::replace(Some(conn));
+    let saved = cell_get(&CALLS, 0);
+    cell_set(&CALLS, 0, 0);
+    let (uid, gid, euid, egid) = proc::ids();
+    let ok = raw_call(
+        0,
+        ServercallId::Connect,
+        &[
+            proc::pid().into(),
+            proc::tid().into(),
+            uid.into(),
+            gid.into(),
+            euid.into(),
+            egid.into(),
+        ],
+    ) == Some(0);
+    if ok {
+        if let Some(old) = old {
+            forget(old);
+        }
+    } else {
+        // The old connection still speaks for the thread, but its next
+        // reply is the abandoned call's: it cannot be used either. The
+        // next call connects anew.
+        cell_set(&CALLS, 0, saved);
+        if let Some(new) = sock::slot::replace(None) {
+            forget(new);
+        }
+        if let Some(old) = old {
+            forget(old);
         }
     }
-    sock::slot::steal(reply.get(start..).unwrap_or_default())
+}
+
+/// A secondary connection for `level` (`connect_secondary`), if there is
+/// none.
+fn connect_secondary(level: usize) -> bool {
+    if sock::secondary::get(level).is_some() {
+        return true;
+    }
+    let Some(conn) = addr().and_then(sock::connect) else {
+        return false;
+    };
+    if let Some(old) = sock::secondary::replace(level, Some(conn)) {
+        forget(old);
+    }
+    cell_set(&CALLS, level, 0);
+    let ok = raw_call(
+        level,
+        ServercallId::ConnectSecondary,
+        &[
+            proc::pid().into(),
+            proc::tid().into(),
+            i64::try_from(level).unwrap_or(i64::MAX),
+        ],
+    ) == Some(0);
+    if !ok && let Some(conn) = sock::secondary::replace(level, None) {
+        forget(conn);
+    }
+    ok
 }
 
 fn forget(conn: sock::Conn) {
@@ -170,9 +291,10 @@ fn connect() -> bool {
     if let Some(old) = sock::slot::replace(Some(conn)) {
         forget(old);
     }
-    CALLS.set(0);
+    cell_set(&CALLS, 0, 0);
     let (uid, gid, euid, egid) = proc::ids();
     let ok = raw_call(
+        0,
         ServercallId::Connect,
         &[
             proc::pid().into(),
@@ -192,10 +314,22 @@ fn connect() -> bool {
     // The server has no CAP_SYS_PTRACE: with Yama's ptrace_scope 1 it reaches
     // this process's memory only as its named ptracer. Only the server's pid,
     // never "any".
-    if let Some(server) = raw_call(ServercallId::GetServerPid, &[]).filter(|&p| p > 0) {
+    if let Some(server) = raw_call(0, ServercallId::GetServerPid, &[]).filter(|&p| p > 0) {
         proc::set_ptracer(server);
     }
     true
+}
+
+/// Forgets every call in progress and closes the secondary connections
+/// (at a thread's end, after a kill, in a forked child).
+fn close_secondaries() {
+    for level in 0..LEVELS {
+        set_waiting(level, 0);
+        if let Some(conn) = sock::secondary::replace(level, None) {
+            forget(conn);
+        }
+    }
+    LEVEL.set(0);
 }
 
 /// Closes the thread's connection after a `disconnect` call.
@@ -203,19 +337,19 @@ pub fn disconnect() {
     let _blocked = signals::Blocked::new();
     // At a thread's end: a call still marked as waiting was left by a
     // handler's jump; nothing waits for it any more.
-    BUSY.set(false);
+    close_secondaries();
     if sock::slot::get().is_none() {
         return;
     }
-    let _ = raw_call(ServercallId::Disconnect, &[]);
+    let _ = raw_call(0, ServercallId::Disconnect, &[]);
     if let Some(conn) = sock::slot::take() {
         forget(conn);
     }
 }
 
-/// Closes a killed thread's connection, which `abandon` shut down.
+/// Closes a killed thread's connections, which `abandon` shut down.
 pub fn close_after_kill() {
-    BUSY.set(false);
+    close_secondaries();
     if let Some(conn) = sock::slot::take() {
         forget(conn);
     }
@@ -226,35 +360,37 @@ static REFUSED_REPORTED: AtomicBool = AtomicBool::new(false);
 /// A servercall from the loader or the guest.
 pub fn call(id: ServercallId, args: &[i64]) -> i64 {
     let _blocked = signals::Blocked::new();
-    let outer = BUSY.get().then(|| (WAIT_FD.get(), REPLY_GOT.get()));
-    if outer.is_some() && !steal_waiting_call() {
+    let marker = 0u8;
+    let frame = (&raw const marker).addr();
+    let Some(level) = level_for(frame) else {
         if !REFUSED_REPORTED.swap(true, Ordering::Relaxed) {
             eprintln!(
-                "haiku_loader: a servercall on top of two waiting ones was refused with B_WOULD_BLOCK (reported once)"
+                "haiku_loader: a servercall on top of {} waiting ones was refused with B_WOULD_BLOCK (reported once)",
+                LEVELS
             );
         }
         return i64::from(haiku_abi::B_WOULD_BLOCK);
-    }
-    if sock::slot::get().is_none() && !connect() {
+    };
+    let connected = if level == 0 {
+        sock::slot::get().is_some() || connect()
+    } else {
+        connect_secondary(level)
+    };
+    if !connected {
         return NO_SERVER;
     }
-    BUSY.set(true);
-    let result = raw_call(id, args);
-    match outer {
-        // The waiting call's state comes back for it.
-        Some((fd, got)) => {
-            WAIT_FD.set(fd);
-            REPLY_GOT.set(got);
-        }
-        None => {
-            BUSY.set(false);
-            // This call waited, and a call on top of it stole the
-            // connection: the socket takes its number again.
-            sock::slot::restore();
-        }
-    }
+    let outer = LEVEL.replace(level);
+    set_waiting(level, frame);
+    let result = raw_call(level, id, args);
+    set_waiting(level, 0);
+    LEVEL.set(outer);
     result.unwrap_or_else(|| {
-        if let Some(conn) = sock::slot::take() {
+        let conn = if level == 0 {
+            sock::slot::take()
+        } else {
+            sock::secondary::replace(level, None)
+        };
+        if let Some(conn) = conn {
             forget(conn);
         }
         NO_SERVER
@@ -311,17 +447,21 @@ pub fn status(value: i64) -> i32 {
 /// can be given its number while a read here may still use it.
 /// Async-signal-safe.
 pub fn abandon() {
-    if sock::slot::get().is_none() {
-        return;
+    let current = LEVEL.get();
+    for level in 0..LEVELS {
+        if level_fd(level).is_some() && (level == current || waiting(level) != 0) {
+            interrupt(level, cell_get(&CALLS, level), true);
+        }
     }
-    interrupt(CALLS.get(), true);
     sock::slot::shutdown();
+    sock::secondary::shutdown_all();
 }
 
 /// The kill handler in a section that defers kills: the call in progress
 /// ends as killed, the connection stays. Async-signal-safe.
 pub fn interrupt_for_kill() {
-    interrupt(CALLS.get(), true);
+    let level = LEVEL.get();
+    interrupt(level, cell_get(&CALLS, level), true);
 }
 
 /// A call whose wait only a kill may end, from inside a loader section
@@ -339,13 +479,15 @@ pub fn call_kill_open(id: ServercallId, args: &[i64]) -> i64 {
 /// it handles the request (`loader_hserver_use_socket`): the server counts
 /// `request_ack` and `request_read` as its first two calls.
 pub fn use_socket(conn: sock::Conn) -> (Option<sock::Conn>, u64) {
-    (sock::slot::replace(Some(conn)), CALLS.replace(2))
+    let calls = cell_get(&CALLS, 0);
+    cell_set(&CALLS, 0, 2);
+    (sock::slot::replace(Some(conn)), calls)
 }
 
 /// Puts back what [`use_socket`] replaced; returns the request's
 /// connection.
 pub fn restore_socket((conn, calls): (Option<sock::Conn>, u64)) -> Option<sock::Conn> {
-    CALLS.set(calls);
+    cell_set(&CALLS, 0, calls);
     sock::slot::replace(conn)
 }
 
@@ -355,7 +497,7 @@ pub fn child_after_fork() -> bool {
     if let Some(old) = sock::slot::take() {
         forget(old);
     }
-    BUSY.set(false);
+    close_secondaries();
     connect() && call(ServercallId::WaitForForkUnlock, &[]) == 0
 }
 
