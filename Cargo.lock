@@ -80,6 +80,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyclone-loader-spikes"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "hyclone-proto"
 version = "0.1.0"
 dependencies = [

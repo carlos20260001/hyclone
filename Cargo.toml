@@ -13,6 +13,7 @@ members = [
   "crates/hyclone-auth",
   "crates/hyclone-convert",
   "crates/hyclone-kernel",
+  "crates/hyclone-loader-spikes",
   "crates/hyclone-proto",
   "crates/hyclone-server",
   "crates/hyclone-server-core",

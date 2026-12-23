@@ -1,0 +1,27 @@
+[package]
+name = "hyclone-loader-spikes"
+description = "The three first tests of the Rust loader (R3): SIGPIPE, std's fault handlers, and what a std binary leaves in the process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "std-main"
+path = "src/bin/std_main.rs"
+test = false
+
+[[bin]]
+name = "no-main"
+path = "src/bin/no_main.rs"
+test = false
+
+[dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true
