@@ -50,6 +50,25 @@ pub fn kill_only() -> libc::sigset_t {
     set
 }
 
+/// The set loader sections block (for `jump::enter`'s epilogue).
+pub fn blocked_set() -> libc::sigset_t {
+    blockable()
+}
+
+/// glibc's internal signals (`SIGCANCEL` 32, `SIGSETXID` 33): never left
+/// blocked by a raw mask, or `setuid` across threads and cancellation
+/// would hang. glibc's own `pthread_sigmask` drops them from any set it is
+/// given; the raw `rt_sigprocmask` of `jump::enter` does not, so its mask
+/// is cleaned first.
+pub fn without_internal(mut set: libc::sigset_t) -> libc::sigset_t {
+    // SAFETY: `set` is a local sigset_t; sigdelset only writes into it.
+    unsafe {
+        libc::sigdelset(&raw mut set, 32);
+        libc::sigdelset(&raw mut set, 33);
+    }
+    set
+}
+
 /// How many loader sections the calling thread is in.
 pub fn depth() -> u32 {
     DEPTH.get()

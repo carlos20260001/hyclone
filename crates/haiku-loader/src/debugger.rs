@@ -78,17 +78,17 @@ fn report(code: i32, build: impl FnOnce(Origin) -> Vec<u8>) {
         team: proc::pid(),
         nub_port,
     });
-    {
-        // The write lock is taken and given back with every signal blocked:
-        // a kill cannot come between, so it is always released.
-        let _section = crate::sys::signals::Blocked::new();
-        if servercalls::call(ServercallId::AcquireSem, &[lock.into()]) != 0 {
+    // As `debug/user_debugger.cpp:debugger_write`: the lock and the write
+    // are waits a kill ends (`B_KILL_CAN_INTERRUPT`); a kill there is acted
+    // on once the lock is given back, so it is always released.
+    let acquired = threads::with_kill_deferred(|| {
+        if servercalls::call_kill_open(ServercallId::AcquireSem, &[lock.into()]) != 0 {
             // The debugger is probably gone.
-            return;
+            return false;
         }
         // Marks the thread suspended; the wait below suspends it.
         servercalls::call(ServercallId::SuspendThread, &[tid.into()]);
-        servercalls::call(
+        servercalls::call_kill_open(
             ServercallId::WritePortEtc,
             &[
                 port.into(),
@@ -100,6 +100,10 @@ fn report(code: i32, build: impl FnOnce(Origin) -> Vec<u8>) {
             ],
         );
         servercalls::call(ServercallId::ReleaseSem, &[lock.into()]);
+        true
+    });
+    if !acquired {
+        return;
     }
     // Stopped until the debugger resumes it; a kill still ends the wait
     // when the caller holds no loader section (the syscall reports).

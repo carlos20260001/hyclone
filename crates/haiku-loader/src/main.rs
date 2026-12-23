@@ -361,7 +361,13 @@ pub fn run(argc: c_int, argv: *const *const c_char, envp: *const *const c_char) 
     let Some(vchroot) = hostcalls::prefix() else {
         return 1;
     };
-    servercalls::init_protected(proc::sysconf(libc::_SC_OPEN_MAX));
+    if !guest::copies_work() {
+        eprintln!(
+            "haiku_loader: process_vm_readv on this process is refused (a seccomp profile?); the loader needs it to read guest memory"
+        );
+        return 1;
+    }
+    servercalls::init_protected(i64::from(sys::sock::floor()));
     threads::init();
 
     let Some(commpage) = make_commpage() else {

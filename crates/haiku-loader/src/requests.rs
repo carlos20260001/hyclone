@@ -186,7 +186,6 @@ fn start() -> bool {
     let Some((read, write)) = sock::pipe() else {
         return false;
     };
-    servercalls::note_protected(read.raw().min(write.raw()));
     READ_END.store(read.raw(), Ordering::Relaxed);
     WRITE_END.store(write.raw(), Ordering::Relaxed);
     let old = PIPE

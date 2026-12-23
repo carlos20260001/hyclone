@@ -7,9 +7,8 @@
 //! the reserved-range lock, then the reservations, the directory table, the
 //! user mutex table, the thread table, the semaphore table, the id maps, the
 //! debugger's state, its profiles, the unhandled-message set, the subsystem
-//! table. The subsystem locks themselves are the guest's and are not taken
-//! (one held by another thread stays held in the child, as a user mutex
-//! would). No `SignalMutex` is held across a wait or a servercall; the
+//! table. `fork` takes monika's subsystem locks before all of these, in id
+//! order (they are its kernel-style locks: signals, timers). No `SignalMutex` is held across a wait or a servercall; the
 //! reserved-range lock is monika's and spans its calls.
 
 use std::sync::{

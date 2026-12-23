@@ -39,6 +39,35 @@ pub static THREADS: SignalMutex<Option<Table<Record>>> = SignalMutex::new(None);
 thread_local! {
     /// Set by the kill handler: the thread's connection is shut down.
     static KILLED: Cell<bool> = const { Cell::new(false) };
+    /// While the thread is in a section a kill must not cut short (the
+    /// debugger's write lock is held): a kill only ends the call in
+    /// progress and is acted on when the section ends.
+    static DEFER_KILL: Cell<bool> = const { Cell::new(false) };
+    static KILL_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f` with a kill deferred to its end (see `DEFER_KILL`); the kill
+/// then ends the thread. `f`'s calls must be kill-interruptible waits
+/// (`servercalls::call_kill_open`) or short.
+pub fn with_kill_deferred<R>(f: impl FnOnce() -> R) -> R {
+    DEFER_KILL.set(true);
+    let result = f();
+    DEFER_KILL.set(false);
+    if KILL_PENDING.replace(false) {
+        die_now();
+    }
+    result
+}
+
+/// Ends the calling thread as the kill handler would, from loader code.
+fn die_now() {
+    if proc::tid() == proc::pid() {
+        signals::die_by(libc::SIGRTMIN());
+    }
+    crate::hostcalls::leave_wait();
+    servercalls::abandon();
+    KILLED.set(true);
+    jump::leave(0);
 }
 
 fn empty_area() -> haiku_area_info {
@@ -152,13 +181,16 @@ fn guest_main(
     // Every system thread starts suspended; only a kill ends that wait.
     servercalls::call_kill_only(ServercallId::WaitForResume, &[]);
     let value = match attributes.entry {
-        Some(entry) if !KILLED.get() => {
-            jump::enter(entry, attributes.args1, attributes.args2, &mask)
-        }
+        Some(entry) if !KILLED.get() => jump::enter(
+            entry,
+            attributes.args1,
+            attributes.args2,
+            &signals::without_internal(mask),
+        ),
         _ => 0,
     };
     signals::reset_after_leave();
-    crate::hostcalls::forget_abandoned_wait();
+    crate::hostcalls::forget_abandoned_wait(KILLED.get());
     if KILLED.get() {
         servercalls::close_after_kill();
     } else {
@@ -354,6 +386,13 @@ pub extern "C" fn wait_for_thread(
 extern "C" fn kill_handler(signal: c_int, _info: *mut libc::siginfo_t, _context: *mut c_void) {
     if proc::tid() == proc::pid() {
         signals::die_by(signal);
+    }
+    if DEFER_KILL.get() {
+        // The call in progress ends as killed; the thread ends when the
+        // section does (`with_kill_deferred`).
+        servercalls::interrupt_for_kill();
+        KILL_PENDING.set(true);
+        return;
     }
     crate::hostcalls::leave_wait();
     servercalls::abandon();

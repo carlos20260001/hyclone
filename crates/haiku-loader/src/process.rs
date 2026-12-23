@@ -12,7 +12,7 @@ use hyclone_loader_core::{abi::REGION_PRIVATE_MAP, elf, exec};
 use hyclone_proto::ServercallId;
 
 use crate::{
-    debugger, dirs, hostcalls, requests,
+    debugger, dirs, hostcalls, locks, requests,
     servercalls::{self, ptr, ptr_mut, size},
     sys::{dl, guest, mem, proc, signals, tls},
     threads,
@@ -250,11 +250,39 @@ fn remap_shared_areas() {
     }
 }
 
+/// Takes every subsystem lock this thread does not hold, in id order; a
+/// lock created meanwhile starts the round again. Returns those taken.
+fn take_subsystem_locks() -> Vec<&'static locks::RawLock> {
+    loop {
+        let snapshot: Vec<&'static locks::RawLock> = hostcalls::SUBSYSTEMS.lock().clone();
+        let mut taken = Vec::with_capacity(snapshot.len());
+        for lock in &snapshot {
+            if !lock.held_here() {
+                lock.lock();
+                taken.push(*lock);
+            }
+        }
+        if hostcalls::SUBSYSTEMS.lock().len() == snapshot.len() {
+            return taken;
+        }
+        for lock in taken {
+            lock.unlock();
+        }
+    }
+}
+
 /// Hostcall `fork`: every loader lock is taken first (in the documented
 /// order) and released in both processes, so the child never inherits one
 /// another thread held (docs/rust/LOADER.md §1.3, rule 6).
 pub extern "C" fn fork() -> c_int {
     let _b = signals::Blocked::new();
+    // monika's subsystem locks (its stand-ins for the kernel's: signals,
+    // timers, debug output) first, in id order, then the reserved range
+    // lock: the child gets each one's data in a consistent state, as the
+    // kernel copies a team's state under its locks (`team.cpp:fork_team`),
+    // and its one thread finds them free. Those the forking thread holds
+    // stay its own.
+    let subsystems = take_subsystem_locks();
     let reserved = !hostcalls::RESERVED_LOCK.held_here();
     if reserved {
         hostcalls::RESERVED_LOCK.lock();
@@ -289,6 +317,9 @@ pub extern "C" fn fork() -> c_int {
     };
     if reserved {
         hostcalls::RESERVED_LOCK.unlock();
+    }
+    for lock in subsystems {
+        lock.unlock();
     }
     if pid < 0 {
         return pid;

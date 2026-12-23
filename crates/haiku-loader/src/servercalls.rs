@@ -26,16 +26,17 @@ use crate::sys::{proc, signals, sock};
 thread_local! {
     static CALLS: Cell<u64> = const { Cell::new(0) };
     static BUSY: Cell<bool> = const { Cell::new(false) };
-    /// While `BUSY`: an address in the frame of the call that waits, and
-    /// how much of its reply came in.
-    static WAIT_FRAME: Cell<usize> = const { Cell::new(0) };
+    /// While `BUSY`: the number the waiting call reads its reply from, and
+    /// how much of the reply came in.
+    static WAIT_FD: Cell<RawFd> = const { Cell::new(-1) };
     static REPLY_GOT: Cell<usize> = const { Cell::new(0) };
 }
 
 static ADDR: OnceLock<sock::Addr> = OnceLock::new();
 
 /// The lowest descriptor number the loader keeps for itself
-/// (`loader_is_protected_fd`): its connections sit at the top of the table.
+/// (`loader_is_protected_fd`): the floor of its range at the top of the
+/// table (`sys::sock::floor`), fixed at start-up.
 static MIN_PROTECTED: AtomicI32 = AtomicI32::new(i32::MAX);
 
 /// The runtime directory (`hyclone_paths.h`): `HYCLONE_RUNTIME_DIR` when
@@ -50,11 +51,6 @@ pub fn runtime_dir() -> Vec<u8> {
 /// The server's address (built on first use).
 pub fn server_addr() -> Option<&'static sock::Addr> {
     addr()
-}
-
-/// Marks descriptors from `fd` up as the loader's own.
-pub fn note_protected(fd: RawFd) {
-    MIN_PROTECTED.fetch_min(fd, Ordering::Relaxed);
 }
 
 fn addr() -> Option<&'static sock::Addr> {
@@ -115,16 +111,10 @@ fn interrupt(call: u64, kill: bool) {
     conn.close();
 }
 
-/// An address in the caller's frame: deeper frames have lower addresses.
-#[inline(never)]
-pub fn frame_address() -> usize {
-    let marker = 0u8;
-    std::hint::black_box(&raw const marker).addr()
-}
-
 /// One call on the thread's connection, which must exist.
 fn raw_call(id: ServercallId, args: &[i64]) -> Option<i64> {
     let fd = sock::slot::get()?;
+    WAIT_FD.set(fd);
     // The call's number is this thread's before the request goes out: the
     // kill handler names it (`abandon`) while the call is in progress.
     let before = CALLS.get();
@@ -133,42 +123,40 @@ fn raw_call(id: ServercallId, args: &[i64]) -> Option<i64> {
     protocol::call(&mut Thread { fd }, &mut calls, &protocol::request(id, args))
 }
 
-/// The call this thread was waiting in was left by a handler that jumped
-/// out of its wait (`siglongjmp`), so its reply was never read: the call is
-/// interrupted (it ends at its next interruptible wait, as the kernel ends
-/// an interrupted call) and the rest of its reply read and dropped, so the
-/// connection is in step again. Signals stay blocked meanwhile.
-fn recover_abandoned_call() {
-    BUSY.set(false);
-    let Some(fd) = sock::slot::get() else {
-        return;
+/// A call while another call of this thread waits for its reply: a
+/// guest handler's, or the next one after a handler jumped out of the wait
+/// (the two cannot be told apart without the handler's own help, and need
+/// not be). The waiting call is interrupted, as the kernel ends an
+/// interrupted call before the handler runs (it ends at its next
+/// interruptible wait; one that cannot be interrupted is waited for), its
+/// reply is read now, and the connection is stolen (`sock::slot::steal`):
+/// a waiting call that comes back reads that reply from a pipe; one that
+/// never comes back costs nothing more. False if the reply cannot be read
+/// or a third call would be needed on top of the two (refused).
+fn steal_waiting_call() -> bool {
+    let Some(socket) = sock::slot::get() else {
+        return false;
     };
+    if sock::slot::stolen() {
+        // Stolen already: the waiting call reads the pipe, unless the call
+        // that waits is itself on the moved socket (a third level).
+        return WAIT_FD.get() != socket;
+    }
     interrupt(CALLS.get(), false);
     let mut reply = [0u8; hyclone_proto::REPLY_SIZE];
     let mut got = REPLY_GOT.get().min(reply.len());
+    let start = got;
     while let Some(rest) = reply.get_mut(got..).filter(|r| !r.is_empty()) {
-        match sock::receive(fd, rest) {
+        match sock::receive(socket, rest) {
             Received::Bytes(n) if n > 0 => got = got.saturating_add(n),
             Received::Interrupted => {}
-            _ => {
-                // The connection failed: a new one on the next call.
-                if let Some(conn) = sock::slot::take() {
-                    forget(conn);
-                }
-                return;
-            }
+            _ => return false,
         }
     }
+    sock::slot::steal(reply.get(start..).unwrap_or_default())
 }
 
 fn forget(conn: sock::Conn) {
-    let fd = conn.raw();
-    let _ = MIN_PROTECTED.compare_exchange(
-        fd,
-        fd.saturating_add(1),
-        Ordering::Relaxed,
-        Ordering::Relaxed,
-    );
     conn.close();
 }
 
@@ -179,7 +167,6 @@ fn connect() -> bool {
     let Some(conn) = addr().and_then(sock::connect) else {
         return false;
     };
-    MIN_PROTECTED.fetch_min(conn.raw(), Ordering::Relaxed);
     if let Some(old) = sock::slot::replace(Some(conn)) {
         forget(old);
     }
@@ -214,7 +201,10 @@ fn connect() -> bool {
 /// Closes the thread's connection after a `disconnect` call.
 pub fn disconnect() {
     let _blocked = signals::Blocked::new();
-    if BUSY.get() || sock::slot::get().is_none() {
+    // At a thread's end: a call still marked as waiting was left by a
+    // handler's jump; nothing waits for it any more.
+    BUSY.set(false);
+    if sock::slot::get().is_none() {
         return;
     }
     let _ = raw_call(ServercallId::Disconnect, &[]);
@@ -231,32 +221,38 @@ pub fn close_after_kill() {
     }
 }
 
-static NESTED_REPORTED: AtomicBool = AtomicBool::new(false);
+static REFUSED_REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// A servercall from the loader or the guest.
 pub fn call(id: ServercallId, args: &[i64]) -> i64 {
     let _blocked = signals::Blocked::new();
-    if BUSY.get() {
-        if frame_address() > WAIT_FRAME.get() {
-            // Shallower than the waiting call's frame: that frame is gone.
-            recover_abandoned_call();
-        } else {
-            // A handler's servercall while this thread waits for a reply.
-            if !NESTED_REPORTED.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "haiku_loader: a signal handler made a servercall while its thread waited for one; refused with B_WOULD_BLOCK (reported once)"
-                );
-            }
-            return i64::from(haiku_abi::B_WOULD_BLOCK);
+    let outer = BUSY.get().then(|| (WAIT_FD.get(), REPLY_GOT.get()));
+    if outer.is_some() && !steal_waiting_call() {
+        if !REFUSED_REPORTED.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "haiku_loader: a servercall on top of two waiting ones was refused with B_WOULD_BLOCK (reported once)"
+            );
         }
+        return i64::from(haiku_abi::B_WOULD_BLOCK);
     }
     if sock::slot::get().is_none() && !connect() {
         return NO_SERVER;
     }
     BUSY.set(true);
-    WAIT_FRAME.set(frame_address());
     let result = raw_call(id, args);
-    BUSY.set(false);
+    match outer {
+        // The waiting call's state comes back for it.
+        Some((fd, got)) => {
+            WAIT_FD.set(fd);
+            REPLY_GOT.set(got);
+        }
+        None => {
+            BUSY.set(false);
+            // This call waited, and a call on top of it stole the
+            // connection: the socket takes its number again.
+            sock::slot::restore();
+        }
+    }
     result.unwrap_or_else(|| {
         if let Some(conn) = sock::slot::take() {
             forget(conn);
@@ -320,6 +316,23 @@ pub fn abandon() {
     }
     interrupt(CALLS.get(), true);
     sock::slot::shutdown();
+}
+
+/// The kill handler in a section that defers kills: the call in progress
+/// ends as killed, the connection stays. Async-signal-safe.
+pub fn interrupt_for_kill() {
+    interrupt(CALLS.get(), true);
+}
+
+/// A call whose wait only a kill may end, from inside a loader section
+/// (the debugger's port write under its write lock): `SIGKILLTHR` is open
+/// for the call, the rest stays blocked.
+pub fn call_kill_open(id: ServercallId, args: &[i64]) -> i64 {
+    let _section = signals::Blocked::new();
+    signals::set_mask(&signals::kill_only());
+    let result = call(id, args);
+    signals::reblock();
+    result
 }
 
 /// A request handler's connection, used by this thread's servercalls while

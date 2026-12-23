@@ -30,11 +30,7 @@ pub struct Entry {
 /// the guest's descriptors), close-on-exec; `None` if `fd` is not open.
 /// Duplicating any number is harmless: the copy is the loader's own.
 pub fn duplicate(fd: i32) -> Option<OwnedFd> {
-    // SAFETY: sysconf has no preconditions.
-    let max = i32::try_from(unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }).unwrap_or(1024);
-    let floor = max.saturating_sub(1024).max(64);
-    // SAFETY: F_DUPFD_CLOEXEC creates a new descriptor, owned from here.
-    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, floor) };
+    let copy = super::sock::dup_high(fd);
     // SAFETY: `copy` is a new descriptor nothing else owns.
     (copy >= 0).then(|| unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(copy) })
 }

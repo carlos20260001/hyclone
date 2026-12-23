@@ -52,6 +52,9 @@ pub const WAITING_STATE: u32 = 0;
 pub const GRANTED: u32 = 1;
 /// The waiter is gone (killed); an unblock passes over it.
 pub const GONE: u32 = 2;
+/// The mutex was handed to the waiter, then taken back because the waiter
+/// had left its wait before it could know (`Table::forget`).
+pub const REVOKED: u32 = 3;
 
 impl Waiter {
     /// Whether the mutex was handed to this waiter.
@@ -64,6 +67,12 @@ impl Waiter {
         self.state
             .compare_exchange(WAITING_STATE, GRANTED, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+
+    /// Whether the waiter was taken out of its wait (gone or revoked): its
+    /// wait ends with `B_INTERRUPTED`.
+    pub fn left(&self) -> bool {
+        matches!(self.state.load(Ordering::Acquire), GONE | REVOKED)
     }
 
     /// Marks the waiter gone unless the mutex was handed to it first.
@@ -138,41 +147,45 @@ impl Table {
         false
     }
 
-    /// A waiter whose thread left its wait without running [`Table::finish`]
-    /// (a handler jumped out of it, or the thread was killed): out of the
-    /// queue, as `finish` would, so no unblock hands it the mutex. If the
-    /// mutex was handed to it already, it is handed on.
+    /// A waiter whose wait was left without [`Table::finish`]: a guest
+    /// handler's call came on top of it (the kernel ends the interrupted
+    /// call before a handler runs), or the handler jumped out of it. Out
+    /// of the queue, as `finish` would, so no unblock hands it the mutex;
+    /// one handed the mutex already, which its thread cannot have seen, is
+    /// revoked and the mutex handed on. Returns the waiters to wake, the
+    /// forgotten one included (a wait still asleep must see it left).
     pub fn forget(
         &mut self,
         address: usize,
         word: &impl Word,
-        waiter: &Waiter,
+        waiter: &Arc<Waiter>,
     ) -> Vec<Arc<Waiter>> {
-        let had_it = !waiter.leave() && waiter.granted();
+        let revoked = waiter
+            .state
+            .compare_exchange(GRANTED, REVOKED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        if !revoked {
+            waiter.leave();
+        }
         self.dequeue(address, word, waiter);
-        if had_it {
+        let mut woken = if revoked {
             self.unblock(address, word, 0)
         } else {
             Vec::new()
-        }
+        };
+        woken.push(Arc::clone(waiter));
+        woken
     }
 
-    /// [`Table::forget`] for the waiter whose `Arc` is at `waiter` (an
-    /// address the waiting thread recorded): nothing if no such waiter is
-    /// queued for `address`.
-    pub fn forget_by_address(
-        &mut self,
-        address: usize,
-        word: &impl Word,
-        waiter: usize,
-    ) -> Vec<Arc<Waiter>> {
-        let found = self
-            .queues
-            .get(&address)
-            .and_then(|q| q.iter().find(|w| Arc::as_ptr(w).addr() == waiter).cloned());
-        match found {
-            Some(w) => self.forget(address, word, &w),
-            None => Vec::new(),
+    /// The waiter of a thread killed in its wait: out of the queue unless
+    /// it was handed the mutex. One handed the mutex keeps it, as the
+    /// kernel's killed thread keeps a user mutex its wait had got
+    /// (`locks/user_mutex.cpp`: the wait had ended with `B_OK`; user
+    /// mutexes are not released when a thread dies).
+    pub fn forget_killed(&mut self, address: usize, word: &impl Word, waiter: &Waiter) {
+        if !waiter.granted() {
+            waiter.leave();
+            self.dequeue(address, word, waiter);
         }
     }
 
@@ -180,7 +193,7 @@ impl Table {
     /// are gone. Returns the waiters to wake (already marked granted).
     pub fn unblock(&mut self, address: usize, word: &impl Word, flags: u32) -> Vec<Arc<Waiter>> {
         if let Some(queue) = self.queues.get_mut(&address) {
-            queue.retain(|w| w.state.load(Ordering::Acquire) != GONE);
+            queue.retain(|w| !w.left());
         }
         let Some(queue) = self.queues.get_mut(&address).filter(|q| !q.is_empty()) else {
             // No one is waiting: the mutex is free.
@@ -303,7 +316,15 @@ mod tests {
         };
         assert_eq!(t.unblock(1, &w, 0).len(), 1);
         let handed = t.forget(1, &w, &c);
-        assert!(handed.len() == 1 && handed.first().is_some_and(|x| Arc::ptr_eq(x, &d)));
+        assert!(handed.len() == 2 && handed.first().is_some_and(|x| Arc::ptr_eq(x, &d)));
+        assert!(c.left() && !c.granted());
+        // A killed waiter handed the mutex keeps it; one not handed it goes.
+        let Lock::Wait(k) = t.lock(1, &w) else {
+            panic!("waits")
+        };
+        assert!(k.leave());
+        t.forget_killed(1, &w, &k);
+        assert!(t.unblock(1, &w, 0).len() <= 1);
         // Every waiter gone: the unblock frees the mutex.
         let w = W(AtomicI32::new(LOCKED));
         let Lock::Wait(e) = t.lock(3, &w) else {

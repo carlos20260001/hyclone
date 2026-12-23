@@ -541,42 +541,33 @@ extern "C" fn idmap_remove(map: *mut c_void, id: c_int) {
 /// The user mutexes' waiters.
 pub static MUTEXES: SignalMutex<Option<usermutex::Table>> = SignalMutex::new(None);
 
-thread_local! {
-    /// While this thread waits for a user mutex: the mutex's address and
-    /// the waiter's (0 otherwise). A handler that jumps out of the wait, or
-    /// a kill, leaves them set; `forget_abandoned_wait` and `leave_wait`
-    /// take the waiter out of the queue.
-    static WAITING: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
-}
-
 /// The kill handler: the thread's user mutex wait, if it is in one, is
-/// marked gone, so no unblock hands it the mutex. Async-signal-safe (one
-/// atomic operation).
+/// marked gone, so no unblock hands it the mutex. Async-signal-safe.
 pub fn leave_wait() {
-    let (_, waiter, _) = WAITING.get();
-    if waiter != 0 {
-        futex::leave_waiter(waiter);
-    }
+    futex::wait_slot::leave();
 }
 
-/// After a wait that never came back to `wait_for_mutex` (a handler jumped
-/// out of it, or the thread was killed): the waiter leaves the queue, and a
-/// mutex handed to it meanwhile goes on to the next waiter.
-///
-/// A handler's own mutex call while the wait goes on runs deeper on the
-/// stack than the waiting frame, and leaves that wait alone.
-pub fn forget_abandoned_wait() {
-    let (address, waiter, frame) = WAITING.get();
-    if waiter == 0 || servercalls::frame_address() < frame {
+/// A wait that did not come back to `wait_for_mutex`: a guest handler's
+/// call on top of it, or one after the handler jumped out (the two need no
+/// telling apart: the kernel ends an interrupted wait before the handler
+/// runs). The waiter leaves the queue and is woken; a wait still asleep
+/// ends with `B_INTERRUPTED`, which libroot retries. `killed`: the thread
+/// is ending after a kill in the wait, and keeps a mutex already handed to
+/// it, as the kernel's would.
+pub fn forget_abandoned_wait(killed: bool) {
+    let Some((address, waiter)) = futex::wait_slot::take() else {
         return;
-    }
-    WAITING.set((0, 0, 0));
+    };
     let Some(word) = guest::Word::new(std::ptr::with_exposed_provenance_mut(address)) else {
         return;
     };
     let mut table = MUTEXES.lock();
     let table = table.get_or_insert_with(usermutex::Table::default);
-    for next in table.forget_by_address(address, &word, waiter) {
+    if killed {
+        table.forget_killed(address, &word, &waiter);
+        return;
+    }
+    for next in table.forget(address, &word, &waiter) {
         futex::wake(&next.state, 1);
     }
 }
@@ -590,14 +581,16 @@ fn wait_for_mutex(
     deadline: Deadline,
 ) -> c_int {
     let mut status = B_OK;
-    WAITING.set((
-        address,
-        std::sync::Arc::as_ptr(waiter).expose_provenance(),
-        servercalls::frame_address(),
-    ));
+    let recorded = futex::wait_slot::enter(address, waiter);
     loop {
         if waiter.granted() {
             break;
+        }
+        if waiter.left() {
+            // A call on top of this wait took it out (see
+            // `forget_abandoned_wait`).
+            drop(recorded);
+            return haiku_abi::B_INTERRUPTED;
         }
         let remaining = deadline.remaining(proc::monotonic_us());
         if remaining == Some(0) {
@@ -612,7 +605,7 @@ fn wait_for_mutex(
             futex::Wake::TimedOut | futex::Wake::Woken => {}
         }
     }
-    WAITING.set((0, 0, 0));
+    drop(recorded);
     let mut table = MUTEXES.lock();
     let granted = table
         .get_or_insert_with(usermutex::Table::default)
@@ -626,7 +619,7 @@ fn mutex_lock_inner(
     timeout: i64,
     unblock_first: Option<(guest::Word, usize, u32)>,
 ) -> c_int {
-    forget_abandoned_wait();
+    forget_abandoned_wait(false);
     let Some(word) = guest::Word::new(mutex) else {
         return B_BAD_ADDRESS;
     };

@@ -56,12 +56,36 @@ impl Conn {
     }
 }
 
-/// The lowest number the loader's descriptors take (`F_DUPFD_CLOEXEC`
-/// from here), so they stay above the guest's.
-fn floor() -> RawFd {
+/// The share of the descriptor table kept for the loader, at its top: one
+/// eighth (128 of the usual 1024). The guest has the rest; monika refuses
+/// `close` and `dup2` on numbers from the floor up (`is_protected_fd`).
+const LOADER_SHARE: RawFd = 8;
+
+static FLOOR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// The lowest number of the loader's range (`F_DUPFD_CLOEXEC` from here):
+/// the top eighth of the table as the soft limit was at the first call
+/// (start-up), so it does not move if the guest changes the limit.
+pub fn floor() -> RawFd {
+    let known = FLOOR.load(std::sync::atomic::Ordering::Relaxed);
+    if known >= 0 {
+        return known;
+    }
     // SAFETY: sysconf has no preconditions.
     let max = RawFd::try_from(unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }).unwrap_or(1024);
-    max.saturating_sub(1024).max(64)
+    let floor = max.saturating_sub(max / LOADER_SHARE).max(3);
+    FLOOR.store(floor, std::sync::atomic::Ordering::Relaxed);
+    floor
+}
+
+/// A new descriptor for the open file of `fd` in the loader's range,
+/// close-on-exec, or -1 when the range is full or `fd` is not open. One
+/// `fcntl`: no other thread can take the number between a probe and the
+/// move.
+pub(super) fn dup_high(fd: RawFd) -> RawFd {
+    // SAFETY: F_DUPFD_CLOEXEC creates a new descriptor (owned by the
+    // caller) or fails; it touches no memory.
+    unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, floor()) }
 }
 
 /// Moves a descriptor this function owns to the loader's range
@@ -69,16 +93,13 @@ fn floor() -> RawFd {
 /// free there. One `fcntl`, so no other thread can take the number between
 /// a probe and the move.
 fn adopt(fd: RawFd) -> Conn {
-    // SAFETY: `fd` is a descriptor the caller just created and hands over;
-    // F_DUPFD_CLOEXEC makes a new one, after which the original is closed.
-    unsafe {
-        let high = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, floor());
-        if high < 0 {
-            return Conn(fd);
-        }
-        libc::close(fd);
-        Conn(high)
+    let high = dup_high(fd);
+    if high < 0 {
+        return Conn(fd);
     }
+    // SAFETY: `fd` is the caller's, handed over and replaced by `high`.
+    unsafe { libc::close(fd) };
+    Conn(high)
 }
 
 /// A new connected stream socket to `addr`, in the loader's range, or
@@ -142,28 +163,112 @@ pub fn pipe() -> Option<(Conn, Conn)> {
 
 /// The calling thread's server connection: the slot owns the descriptor it
 /// holds (-1: none).
+///
+/// A call made while another is waiting for its reply on the same thread
+/// (a guest handler's, or one after a handler jumped out of the wait)
+/// *steals* the connection ([`slot::steal`]): the waiting call's reply is
+/// read now and put in a pipe that takes the connection's number, and the
+/// socket itself moves to a number of its own. A waiting call that comes
+/// back reads its reply from the pipe and puts the socket back
+/// ([`slot::restore`]); one that never comes back leaves the swap in
+/// place, and later calls use the moved socket.
 pub mod slot {
     use super::{Cell, Conn, RawFd};
 
     thread_local! {
         static FD: Cell<RawFd> = const { Cell::new(-1) };
+        /// While stolen: the socket's own number (the slot's number is the
+        /// pipe's then).
+        static MOVED: Cell<RawFd> = const { Cell::new(-1) };
     }
 
-    /// The connection's number, if there is one.
+    /// The connection's number, if there is one: the socket's, also while
+    /// stolen.
     pub fn get() -> Option<RawFd> {
+        let moved = MOVED.get();
+        if moved >= 0 {
+            return Some(moved);
+        }
         let fd = FD.get();
         (fd >= 0).then_some(fd)
     }
 
-    /// Puts `conn` in the slot; returns what was there.
+    /// Whether the connection is stolen.
+    pub fn stolen() -> bool {
+        MOVED.get() >= 0
+    }
+
+    /// Puts `conn` in the slot; returns what was there (the socket, the
+    /// pipe closed, if it was stolen).
     pub fn replace(conn: Option<Conn>) -> Option<Conn> {
+        let moved = MOVED.replace(-1);
         let old = FD.replace(conn.map_or(-1, |c| c.0));
+        if moved >= 0 {
+            if old >= 0 {
+                Conn(old).close();
+            }
+            return Some(Conn(moved));
+        }
         (old >= 0).then_some(Conn(old))
     }
 
     /// Takes the connection out.
     pub fn take() -> Option<Conn> {
         replace(None)
+    }
+
+    /// Steals the connection for a call made while another waits on it:
+    /// `rest` (the waiting call's unread reply bytes) goes into a pipe that
+    /// replaces the connection's number, and the socket moves to a number
+    /// of its own. False if it cannot (the connection is left as it was).
+    pub fn steal(rest: &[u8]) -> bool {
+        let fd = FD.get();
+        if fd < 0 || MOVED.get() >= 0 {
+            return MOVED.get() >= 0;
+        }
+        let moved = super::dup_high(fd);
+        if moved < 0 {
+            return false;
+        }
+        let mut pipe = [-1 as RawFd; 2];
+        // SAFETY: pipe2 writes two new descriptors into the local array;
+        // the write end gets the bytes and is closed; dup3 puts the read
+        // end over the connection's number (the socket stays open as
+        // `moved`), then the read end's own number is closed. Only this
+        // thread uses these numbers (its own slot).
+        unsafe {
+            if libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+                libc::close(moved);
+                return false;
+            }
+            let written = super::send_all(pipe[1], rest);
+            libc::close(pipe[1]);
+            if !written || libc::dup3(pipe[0], fd, libc::O_CLOEXEC) < 0 {
+                libc::close(pipe[0]);
+                libc::close(moved);
+                return false;
+            }
+            libc::close(pipe[0]);
+        }
+        MOVED.set(moved);
+        true
+    }
+
+    /// The waiting call came back and read its reply: the socket takes its
+    /// number again.
+    pub fn restore() {
+        let moved = MOVED.replace(-1);
+        let fd = FD.get();
+        if moved < 0 || fd < 0 {
+            return;
+        }
+        // SAFETY: dup3 puts the socket back over the pipe's number (closing
+        // the pipe), then the socket's temporary number is closed; both are
+        // this thread's slot's own.
+        unsafe {
+            libc::dup3(moved, fd, libc::O_CLOEXEC);
+            libc::close(moved);
+        }
     }
 
     /// Shuts the connection down in both directions without closing it:

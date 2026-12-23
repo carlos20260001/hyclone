@@ -17,7 +17,8 @@ std::arch::global_asm!(
     ".globl hyclone_loader_enter",
     ".type hyclone_loader_enter,@function",
     "hyclone_loader_enter:",
-    // rdi = entry, rsi = arg1, rdx = arg2, rcx = &context, r8 = &mask.
+    // rdi = entry, rsi = arg1, rdx = arg2, rcx = &context, r8 = &mask,
+    // r9 = &the loader's blocked mask.
     "push rbp",
     "push rbx",
     "push r12",
@@ -33,6 +34,8 @@ std::arch::global_asm!(
     "mov r12, rdi",
     "mov r13, rsi",
     "mov r14, rdx",
+    "mov r15, rcx",
+    "mov rbx, r9",
     // rt_sigprocmask(SIG_SETMASK, mask, NULL, 8): the guest's mask, only
     // now that the context is saved, so a kill always finds it.
     "mov eax, 14",
@@ -44,7 +47,17 @@ std::arch::global_asm!(
     "mov rdi, r13",
     "mov rsi, r14",
     "call r12",
-    "movsxd rax, eax",
+    // Back from the guest: signals blocked again, then the context
+    // cleared, so a kill can no longer find a frame that is returning.
+    "mov r12d, eax",
+    "mov eax, 14",
+    "mov edi, 2",
+    "mov rsi, rbx",
+    "xor edx, edx",
+    "mov r10d, 8",
+    "syscall",
+    "mov qword ptr [r15], 0",
+    "movsxd rax, r12d",
     "add rsp, 8",
     "pop r15",
     "pop r14",
@@ -87,6 +100,7 @@ unsafe extern "C" {
         a2: *mut c_void,
         ctx: *mut usize,
         mask: *const libc::sigset_t,
+        blocked: *const libc::sigset_t,
     ) -> i64;
     fn hyclone_loader_leave(stack: usize, value: i64) -> !;
 }
@@ -104,12 +118,14 @@ thread_local! {
 /// enters guest code once.
 pub fn enter(entry: Entry, a1: *mut c_void, a2: *mut c_void, mask: &libc::sigset_t) -> i32 {
     let ctx = CONTEXT.with(Cell::as_ptr);
+    let blocked = super::signals::blocked_set();
     // SAFETY: `ctx` is this thread's context cell, alive for the thread.
     // The assembly saves the callee-saved registers and the stack pointer
     // there, calls the guest entry with the C ABI, and restores them; a
     // `leave` returns here with those registers restored. Nothing of this
-    // frame is touched in between. `mask` is read by the kernel once.
-    let result = unsafe { hyclone_loader_enter(entry, a1, a2, ctx, mask) };
+    // frame is touched in between. `mask` and `blocked` are read by the
+    // kernel, each once (`blocked` is a local that outlives the call).
+    let result = unsafe { hyclone_loader_enter(entry, a1, a2, ctx, mask, &raw const blocked) };
     CONTEXT.set(0);
     i32::try_from(result).unwrap_or(-1)
 }

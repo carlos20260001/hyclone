@@ -849,7 +849,7 @@ lock taken in a signal handler that the interrupted code may hold.
       own handlers are async-signal-safe (`SIGREQUEST` only writes to a
       pipe; `SIGKILLTHR` makes system calls and leaves the guest code).
 - [x] **Fork:** every loader lock taken before `fork`, released in both.
-- [x] **`unsafe` in one module**, inventoried (LOADER.md §4, 100 sites);
+- [x] **`unsafe` in one module**, inventoried (LOADER.md §4, 104 sites);
       the core crate forbids it and runs under Miri.
 - [x] **ELF parser fuzzed** (`fuzz/fuzz_targets/loader_elf.rs`).
 - [x] **Independent audit** of the SAFETY comments and of the lock graph

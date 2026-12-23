@@ -59,6 +59,16 @@ fn write_from(address: usize, data: *const u8, len: usize) -> usize {
     usize::try_from(n).unwrap_or(0)
 }
 
+/// Whether copies of the process's own memory work here: a seccomp
+/// profile that refuses `process_vm_readv` (some container defaults may)
+/// would make every guest pointer look bad. Checked once at start-up.
+pub fn copies_work() -> bool {
+    let probe: u64 = 0x5a5a_5a5a_5a5a_5a5a;
+    let mut out = [0u8; 8];
+    read_into((&raw const probe).addr(), out.as_mut_ptr(), out.len()) == out.len()
+        && u64::from_ne_bytes(out) == probe
+}
+
 /// Types valid for any bit pattern, which may be copied in from the guest.
 ///
 /// # Safety
