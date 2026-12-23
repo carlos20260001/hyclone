@@ -4,8 +4,11 @@
 - **Crates:** `hyclone-loader-core` (safe logic, tested on the host),
   `haiku-loader` (the binary; every `unsafe` block in its `sys` module),
   `hyclone-loader-spikes` (the three first tests).
-- **Build option:** `HYCLONE_RUST_LOADER` (CMake, off): installs the Rust
-  loader as `bin/haiku_loader` in place of the C++ one.
+- **Build option:** `HYCLONE_RUST_LOADER` (CMake, **on by default** since
+  2026-12-23): installs the Rust loader as `bin/haiku_loader` in place of
+  the C++ one; `-DHYCLONE_RUST_LOADER=OFF` switches back. The default was
+  flipped by the project owner's decision once the security suite and the
+  checks of §6 passed, without waiting for REMOVAL.md's ten CI runs.
 
 ## 1. The three first tests
 

@@ -1,6 +1,7 @@
 # R2g: guest `bash` on the Rust server
 
-- **Status:** opt-in done (2026-12-19, ARCHITECTURE.md §24):
+- **Status:** default flipped (2026-12-23) by the owner's decision, before
+  REMOVAL.md's ten CI runs. Opt-in done (2026-12-19, ARCHITECTURE.md §24):
   `HYCLONE_RUST_SERVER` builds and installs the Rust server; guest
   `bash`, G1, the security suite, the prefix comparison and a soak pass
   with it. The default is not flipped yet: REMOVAL.md's R1→R2 gate (CI

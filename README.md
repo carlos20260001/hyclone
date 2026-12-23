@@ -57,11 +57,17 @@ ninja -C build
 CMake checks every object against the export's `MANIFEST` and refuses a changed,
 missing or extra file, or an export built from another commit.
 
-To install the Rust server (`crates/hyclone-server`) as `hyclone_server`
-instead of the C++ one, add `-DHYCLONE_RUST_SERVER=ON` (off by default). It
-needs the Rust toolchain of `rust-toolchain.toml`; cargo builds it offline
-from `vendor/` inside the build directory. The C++ server is still built,
-and ctest tests both (`security`, `security_cxx`).
+The Rust implementations are installed by default, so every build needs
+the Rust toolchain of `rust-toolchain.toml`; cargo builds them offline from
+`vendor/` inside the build directory:
+
+- `hyclone_server` is the Rust server (`crates/hyclone-server`);
+  `-DHYCLONE_RUST_SERVER=OFF` installs the C++ one. The C++ server is still
+  built, and ctest tests both (`security`, `security_cxx`).
+- The C++ server, where it is used, reads packages with the Rust reader
+  (`crates/hpkg`); `-DHYCLONE_RUST_HPKG=OFF` keeps libhpkg's parser.
+- `haiku_loader` is the Rust loader (`crates/haiku-loader`,
+  docs/rust/LOADER.md); `-DHYCLONE_RUST_LOADER=OFF` installs the C++ one.
 
 To build only the host side (`hyclone_server`, `libhpkg` and the tests), which
 needs no guest objects, configure with `-DHYCLONE_BUILD_GUEST=OFF`, then run the

@@ -29,6 +29,8 @@ jobs:
 
       - name: Build the host side
         run: |
+          # The default build uses the Rust server and package reader.
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           cmake -S . -B build-host -G Ninja -DHYCLONE_BUILD_GUEST=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
           ninja -C build-host
 
@@ -153,9 +155,12 @@ jobs:
 
       - name: Build HyClone
         run: |
+          # The default build installs the Rust loader (HYCLONE_RUST_LOADER).
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
           cmake -S . -B build -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
             -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DCMAKE_INSTALL_PREFIX=$PWD/install
           make -C build -j$(nproc) install
+          grep -a -q hyclone_loader_enter install/bin/haiku_loader
 
       - name: Tests
         run: |

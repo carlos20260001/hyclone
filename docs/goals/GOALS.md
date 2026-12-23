@@ -37,7 +37,7 @@ Steps in one group can usually run in parallel; a step lists what it needs.
 | 5 | S4 Guest syscall test suite, and a struct layout check | Syscalls | S1 | 1 week | [S4](specs/S4-guest-test-suite.md) |
 | 6 | S3 New syscalls (timers done; `close_range`, `get_loadavg`, `sendmsg`/`recvmsg`, `wait_for_objects`, event queues) | Syscalls | S1, S4 | 1–2 weeks | [S3](specs/S3-new-syscalls.md) |
 | 7 | P1 User names in the guest (`id`, `whoami`) (`id -un` prints a name on both servers, R2g) | Prefix | — | 2–3 days | [P1](specs/P1-user-names.md) |
-| 8 | C2 Rust package reader on by default | C++ fixes | V1 | 1 day | [C2](specs/C2-rust-reader-default.md) |
+| 8 | C2 Rust package reader on by default (done 2026-12-23) | C++ fixes | V1 | 1 day | [C2](specs/C2-rust-reader-default.md) |
 | 9 | C1 Package timestamps | C++ fixes | — | 1 day | [C1](specs/C1-hpkgvfs-timestamps.md) |
 | 10 | G1 System servers start (done; app_server on the remote screen only) | GUI | S1 | 1–2 weeks | [G1](specs/G1-system-servers.md) |
 | 11 | G2 Nested desktop with private networking | GUI | G1, D8 | 2–3 weeks | [G2](specs/G2-nested-desktop.md) |
@@ -52,7 +52,7 @@ Steps in one group can usually run in parallel; a step lists what it needs.
 | 20 | R2d Server-to-client requests and signals | Rust | R2c | 1 week | [R2d](specs/R2d-requests.md) |
 | 21 | R2e VFS, `hpkgvfs`, `packagefs` | Rust | R2c | 3–4 weeks | [R2e](specs/R2e-vfs.md) |
 | 22 | R2f Messaging, notifications, node monitoring, debugger | Rust | R2e | 2 weeks | [R2f](specs/R2f-messaging.md) |
-| 23 | R2g Guest `bash` on the Rust server; `HYCLONE_RUST_SERVER` (opt-in done; default not flipped) | Rust | R2a–R2f | 1–2 weeks | [R2g](specs/R2g-rust-server-switch.md) |
+| 23 | R2g Guest `bash` on the Rust server; `HYCLONE_RUST_SERVER` (on by default since 2026-12-23) | Rust | R2a–R2f | 1–2 weeks | [R2g](specs/R2g-rust-server-switch.md) |
 | 24 | C3 The parity quirks, fixed in the Rust server | C++ fixes | R2g | 3–5 days | [C3](specs/C3-parity-quirks.md) |
 | 25 | R3 The loader in Rust | Rust | R2g | 4–6 weeks | [R3](specs/R3-loader.md) |
 | 26 | R4 monika in Rust | Rust | R3, S1–S3 | 6–10 weeks | [R4](specs/R4-monika.md) |

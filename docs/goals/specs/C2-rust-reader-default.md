@@ -1,6 +1,7 @@
 # C2: Rust package reader on by default
 
-- **Status:** not started.
+- **Status:** done (2026-12-23): `HYCLONE_RUST_HPKG` is on by default,
+  by the owner's decision, before V1's CI tree comparison ran on GitHub.
 - **Needs:** V1 (the CI tree comparison passes on GitHub).
 
 ## Goal
@@ -11,7 +12,7 @@ read on a crafted package) and TOC names joined to host paths unchecked.
 
 ## Current state (verified)
 
-`HYCLONE_RUST_HPKG` defaults to `OFF`. Locally, both readers extract the
+`HYCLONE_RUST_HPKG` defaulted to `OFF` until 2026-12-23. Locally, both readers extract the
 same 11 257-entry tree from the base prefix (ARCHITECTURE.md §13).
 
 ## Design

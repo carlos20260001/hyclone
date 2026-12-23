@@ -64,7 +64,8 @@ endif()
 # crates/hyclone-server-ffi instead of libhpkg's parser (docs/rust/
 # ARCHITECTURE.md §9, phase R1). Cargo builds the static library offline from
 # the vendored crates; this only drives it, as Koan's smithay-koan does.
-option(HYCLONE_RUST_HPKG "Read packages with the Rust reader" OFF)
+# On by default since 2026-12-23; OFF keeps libhpkg's parser.
+option(HYCLONE_RUST_HPKG "Read packages with the Rust reader" ON)
 if(HYCLONE_RUST_HPKG)
     find_program(HYCLONE_CARGO cargo REQUIRED)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -98,7 +99,8 @@ endif()
 # The Rust server (crates/hyclone-server, docs/rust/ARCHITECTURE.md §24)
 # installed as bin/hyclone_server in place of the C++ one. The C++ server is
 # still built either way (and tested as security_cxx); OFF installs it.
-option(HYCLONE_RUST_SERVER "Install the Rust server as hyclone_server" OFF)
+# On by default since 2026-12-23.
+option(HYCLONE_RUST_SERVER "Install the Rust server as hyclone_server" ON)
 if(HYCLONE_RUST_SERVER)
     find_program(HYCLONE_CARGO cargo REQUIRED)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -125,9 +127,10 @@ endif()
 
 # The Rust loader (crates/haiku-loader, docs/rust/LOADER.md) installed as
 # bin/haiku_loader in place of the C++ one, as HYCLONE_RUST_SERVER does for
-# the server. The C++ loader is still built either way.
-option(HYCLONE_RUST_LOADER "Install the Rust loader as haiku_loader" OFF)
-if(HYCLONE_RUST_LOADER)
+# the server. On by default; -DHYCLONE_RUST_LOADER=OFF installs the C++
+# loader instead, which is still built either way. Guest builds only.
+option(HYCLONE_RUST_LOADER "Install the Rust loader as haiku_loader" ON)
+if(HYCLONE_RUST_LOADER AND HYCLONE_BUILD_GUEST)
     find_program(HYCLONE_CARGO cargo REQUIRED)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
         set(_loader_profile dev)

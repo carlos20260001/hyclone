@@ -1,6 +1,6 @@
 # R3: the loader in Rust
 
-- **Status:** R1 (`HYCLONE_RUST_LOADER`, off by default); see
+- **Status:** R2 (`HYCLONE_RUST_LOADER`, on by default since 2026-12-23); see
   docs/rust/LOADER.md §6 for the results and what remains.
 - **Needs:** R2g.
 
