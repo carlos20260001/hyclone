@@ -2,11 +2,16 @@
 //! guest's stack, registered with the server, started suspended as every
 //! system thread is, and ended without unwinding (`sys::jump`).
 
-use std::{cell::Cell, collections::HashMap, ffi::c_int, ffi::c_void};
+use std::{
+    cell::Cell,
+    ffi::{c_int, c_void},
+    sync::Arc,
+};
 
 use haiku_abi::{B_INTERRUPTED, B_OK, haiku_area_info, haiku_thread_info};
 use hyclone_loader_core::{
     abi::{B_THREAD_RUNNING, B_THREAD_SUSPENDED, REGION_PRIVATE_MAP, ThreadCreationAttributes},
+    threads::{Exit, Table},
     timeout::{B_ABSOLUTE_TIMEOUT, B_RELATIVE_TIMEOUT},
 };
 use hyclone_proto::ServercallId;
@@ -16,22 +21,23 @@ use crate::{
     hostcalls::set_name,
     locks::SignalMutex,
     servercalls::{self, ptr, ptr_mut},
-    sys::{guest, jump, mem, proc, signals, thread, tls},
+    sys::{futex, guest, jump, mem, proc, signals, thread, tls},
 };
 
-/// What the loader keeps of a thread it created, until it is joined.
-#[derive(Debug, Clone, Copy)]
+/// What reclaiming a thread takes: joining its host thread, then
+/// unmapping the stack the loader allocated for it.
+#[derive(Debug)]
 pub struct Record {
     thread: thread::Pthread,
-    /// The stack and guard the loader allocated (start, length).
-    allocated: Option<(usize, usize)>,
+    stack: Option<mem::Mapping>,
 }
 
-/// The threads created and not joined yet, by thread id.
-pub static THREADS: SignalMutex<Option<HashMap<i32, Record>>> = SignalMutex::new(None);
+/// The threads created and not reclaimed yet, by thread id, with their
+/// ends (`hyclone_loader_core::threads`).
+pub static THREADS: SignalMutex<Option<Table<Record>>> = SignalMutex::new(None);
 
 thread_local! {
-    /// Set by the kill handler: the thread's connection is gone.
+    /// Set by the kill handler: the thread's connection is shut down.
     static KILLED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -105,7 +111,14 @@ const STACK_PROTECTION: u32 =
 
 /// A guest thread's life (`loader_pthread_entry_trampoline`), run by
 /// `sys::thread`'s start function on the new thread.
-fn guest_main(attributes: ThreadCreationAttributes, started: thread::Started) -> isize {
+fn guest_main(
+    attributes: ThreadCreationAttributes,
+    mask: libc::sigset_t,
+    exit: Arc<Exit>,
+    started: thread::Started,
+) -> isize {
+    // Until `jump::enter`, every signal stays blocked (the creator's mask,
+    // inherited); the guest's comes with the guest code.
     let tid = proc::tid();
     init_tls(attributes.flags, attributes.pthread);
     let name = guest::cstr(attributes.name, 256)
@@ -136,20 +149,29 @@ fn guest_main(attributes: ThreadCreationAttributes, started: thread::Started) ->
         )
     });
     started.notify(tid);
-    // Every system thread starts suspended.
-    servercalls::call(ServercallId::WaitForResume, &[]);
+    // Every system thread starts suspended; only a kill ends that wait.
+    servercalls::call_kill_only(ServercallId::WaitForResume, &[]);
     let value = match attributes.entry {
-        Some(entry) => jump::enter(entry, attributes.args1, attributes.args2),
-        None => 0,
+        Some(entry) if !KILLED.get() => {
+            jump::enter(entry, attributes.args1, attributes.args2, &mask)
+        }
+        _ => 0,
     };
     signals::reset_after_leave();
-    if !KILLED.get() {
+    crate::hostcalls::forget_abandoned_wait();
+    if KILLED.get() {
+        servercalls::close_after_kill();
+    } else {
         servercalls::call(ServercallId::UnregisterArea, &[stack_area.into()]);
         if let Some(guard) = guard_area {
             servercalls::call(ServercallId::UnregisterArea, &[guard.into()]);
         }
         servercalls::disconnect();
     }
+    // The waiters learn the end before the host thread is gone; the one
+    // that reclaims it joins it, which waits for the rest of this function.
+    exit.finish(value);
+    futex::wake(&exit.done, i32::MAX);
     isize::try_from(value).unwrap_or(0)
 }
 
@@ -163,10 +185,11 @@ pub fn init() {
 pub extern "C" fn spawn_thread(attributes: *mut c_void) -> c_int {
     let _b = signals::Blocked::new();
     let pointer = attributes.cast::<ThreadCreationAttributes>();
-    let Some(mut attributes) = guest::read(pointer) else {
-        return haiku_abi::B_BAD_ADDRESS;
+    // Errors are host errnos, negated: monika converts them (`LinuxToB`).
+    let Some(mut attributes) = guest::read(pointer.cast_const()) else {
+        return -libc::EFAULT;
     };
-    let mut allocated = None;
+    let mut stack = None;
     if attributes.stack_address.is_null() {
         let total = attributes.stack_size.saturating_add(attributes.guard_size);
         let prot = if attributes.guard_size == 0 {
@@ -174,38 +197,44 @@ pub extern "C" fn spawn_thread(attributes: *mut c_void) -> c_int {
         } else {
             libc::PROT_NONE
         };
-        let Some(base) = mem::map_anonymous(total, prot, true) else {
+        let Some(mapping) = mem::Mapping::anonymous(total, prot, true) else {
             return -libc::EAGAIN;
         };
-        let stack = base.wrapping_byte_add(attributes.guard_size);
         if attributes.guard_size != 0 {
-            mem::protect(
-                stack,
+            mapping.protect(
+                attributes.guard_size,
                 attributes.stack_size,
                 libc::PROT_READ | libc::PROT_WRITE,
             );
         }
-        attributes.stack_address = stack;
+        attributes.stack_address = mapping.ptr().wrapping_byte_add(attributes.guard_size);
         // The guest's attributes say where the stack went (the C++ loader
         // wrote it back too).
         guest::write(pointer, attributes);
-        allocated = Some((base.addr(), total));
+        stack = Some(mapping);
     }
-    let (pthread, tid) =
-        match thread::spawn_guest(attributes, attributes.stack_address, attributes.stack_size) {
-            Ok(spawned) => spawned,
-            Err(errno) => {
-                if let Some((base, len)) = allocated {
-                    mem::unmap(std::ptr::with_exposed_provenance_mut(base), len);
-                }
-                return -errno;
+    let exit = Arc::new(Exit::default());
+    let spawned = thread::spawn_guest(
+        attributes,
+        attributes.stack_address,
+        attributes.stack_size,
+        Arc::clone(&exit),
+    );
+    let (pthread, tid) = match spawned {
+        Ok(spawned) => spawned,
+        Err(errno) => {
+            if let Some(mapping) = stack {
+                mapping.unmap();
             }
-        };
-    THREADS.lock().get_or_insert_with(HashMap::new).insert(
+            return -errno;
+        }
+    };
+    THREADS.lock().get_or_insert_with(Table::default).insert(
         tid,
+        exit,
         Record {
             thread: pthread,
-            allocated,
+            stack,
         },
     );
     debugger::thread_created(tid);
@@ -265,7 +294,11 @@ fn wait_for_child_team(team: i32, flags: u32, timeout: i64, status: *mut c_int) 
     }
 }
 
-/// Hostcall `wait_for_thread`.
+/// Hostcall `wait_for_thread` (`thread.cpp:wait_for_thread_etc`): any
+/// number of threads may wait for one; each gets its exit value. The wait
+/// is interruptible (`B_INTERRUPTED`, as the kernel's `B_CAN_INTERRUPT`
+/// wait). Whoever finds the thread ended first takes its record and joins
+/// it, once; the others only read the value.
 pub extern "C" fn wait_for_thread(
     tid: c_int,
     flags: u32,
@@ -273,33 +306,43 @@ pub extern "C" fn wait_for_thread(
     status: *mut c_int,
 ) -> c_int {
     let _b = signals::Blocked::new();
-    let record = THREADS.lock().as_ref().and_then(|t| t.get(&tid).copied());
-    let Some(record) = record else {
+    let exit = THREADS.lock().as_ref().and_then(|t| t.exit_of(tid));
+    let Some(exit) = exit else {
         if tid > 0 && tid != proc::pid() {
             return wait_for_child_team(tid, flags, timeout, status);
         }
         return -libc::ESRCH;
     };
-    let deadline = if timeout == haiku_abi::B_INFINITE_TIMEOUT
-        || flags & (B_ABSOLUTE_TIMEOUT | B_RELATIVE_TIMEOUT) == 0
-    {
-        None
-    } else {
-        let relative = if flags & B_ABSOLUTE_TIMEOUT != 0 {
-            timeout.saturating_sub(proc::monotonic_us())
-        } else {
-            timeout
-        };
-        Some(proc::realtime_us().saturating_add(relative))
+    let deadline =
+        hyclone_loader_core::timeout::Deadline::new(flags, timeout, proc::monotonic_us());
+    let value = loop {
+        if let Some(value) = exit.value() {
+            break value;
+        }
+        let remaining = deadline.remaining(proc::monotonic_us());
+        if remaining == Some(0) {
+            // Host errnos, negated: monika converts them (`LinuxToB`).
+            return if timeout <= 0 {
+                -libc::EWOULDBLOCK
+            } else {
+                -libc::ETIMEDOUT
+            };
+        }
+        if signals::wait(|| futex::wait(&exit.done, 0, remaining)) == futex::Wake::Interrupted {
+            return -libc::EINTR;
+        }
     };
-    let value = match signals::wait(|| thread::join(record.thread, deadline)) {
-        Ok(value) => value,
-        Err(errno) => return -errno,
-    };
-    guest::write(status, c_int::try_from(value).unwrap_or(0));
-    THREADS.lock().as_mut().and_then(|t| t.remove(&tid));
-    if let Some((base, len)) = record.allocated {
-        mem::unmap(std::ptr::with_exposed_provenance_mut(base), len);
+    if !guest::write(status, value) && !status.is_null() {
+        return -libc::EFAULT;
+    }
+    let record = THREADS.lock().as_mut().and_then(|t| t.take_ended(tid));
+    if let Some(record) = record {
+        // The thread signalled its end just before returning: the join
+        // waits only for that.
+        let _ = thread::join(record.thread);
+        if let Some(stack) = record.stack {
+            stack.unmap();
+        }
     }
     B_OK
 }
@@ -312,11 +355,12 @@ extern "C" fn kill_handler(signal: c_int, _info: *mut libc::siginfo_t, _context:
     if proc::tid() == proc::pid() {
         signals::die_by(signal);
     }
+    crate::hostcalls::leave_wait();
     servercalls::abandon();
     KILLED.set(true);
+    // Back to `guest_main` from guest code; outside it (a thread waiting
+    // to start), the wait it is in fails and `guest_main` sees `KILLED`.
     jump::leave(0);
-    // Not in guest code (a loader thread): nothing to return to.
-    thread::exit_now();
 }
 
 /// Installs the `SIGKILLTHR` handler (`SIGRTMIN + 0`).

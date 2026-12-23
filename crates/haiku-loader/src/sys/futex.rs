@@ -71,3 +71,17 @@ pub fn wake(word: &AtomicU32, count: i32) {
         );
     }
 }
+
+/// Marks the user mutex waiter whose `Arc` is at `waiter` gone, unless the
+/// mutex was handed to it first (`usermutex::Waiter::leave`). For the kill
+/// handler, on the waiting thread only: that thread's waiting frame owns an
+/// `Arc` of the waiter and is abandoned, never dropped, by the kill, so the
+/// waiter stays allocated. Async-signal-safe.
+pub fn leave_waiter(waiter: usize) {
+    // SAFETY: `waiter` is the address of an `Arc<Waiter>`'s value, kept alive
+    // as documented above; `leave` is one atomic operation on it.
+    let waiter = unsafe {
+        &*std::ptr::with_exposed_provenance::<hyclone_loader_core::usermutex::Waiter>(waiter)
+    };
+    waiter.leave();
+}

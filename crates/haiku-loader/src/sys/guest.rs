@@ -1,40 +1,106 @@
 //! Guest memory: what hostcalls read and write through the pointers monika
 //! and runtime_loader pass.
 //!
-//! None of these functions can check that a non-null pointer is valid:
-//! the guest's syscall layer passes them, as a program passes pointers to
-//! a kernel, and a bad one faults in the guest's thread as it would on the
-//! system. They check for null and length overflow, copy once, and keep
-//! nothing.
+//! Every access is a copy by the host kernel (`process_vm_readv` and
+//! `process_vm_writev` on this process), as the system's kernel copies user
+//! memory with `user_memcpy`: a bad pointer is an error (`None`, `false`;
+//! the hostcalls answer `B_BAD_ADDRESS`), never a fault in the loader, and
+//! no Rust reference is ever made to memory guest threads may be writing.
+//! Only the mutex word ([`Word`]) is used in place, atomically, as the
+//! system's user mutexes are.
 
 use std::{
     ffi::{c_char, c_void},
+    mem::MaybeUninit,
     sync::atomic::{AtomicI32, Ordering},
 };
 
-/// Reads a `T` at `ptr`; `None` for null. Cannot check that `ptr` points
-/// to a live, aligned `T`.
-pub fn read<T: Copy>(ptr: *const T) -> Option<T> {
+/// Copies `len` bytes at `address` into `buf`: how many came.
+fn read_into(address: usize, buf: *mut u8, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let local = libc::iovec {
+        iov_base: buf.cast(),
+        iov_len: len,
+    };
+    let remote = libc::iovec {
+        iov_base: std::ptr::with_exposed_provenance_mut(address),
+        iov_len: len,
+    };
+    // SAFETY: the local iovec covers `len` writable bytes at `buf` (the
+    // callers' buffers); the kernel reads the remote range through the page
+    // tables and stops where it is not readable.
+    let n = unsafe {
+        libc::process_vm_readv(libc::getpid(), &raw const local, 1, &raw const remote, 1, 0)
+    };
+    usize::try_from(n).unwrap_or(0)
+}
+
+/// Copies `len` bytes from `data` to `address`: how many went.
+fn write_from(address: usize, data: *const u8, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let local = libc::iovec {
+        iov_base: data.cast_mut().cast(),
+        iov_len: len,
+    };
+    let remote = libc::iovec {
+        iov_base: std::ptr::with_exposed_provenance_mut(address),
+        iov_len: len,
+    };
+    // SAFETY: the local iovec covers `len` readable bytes at `data` (the
+    // kernel reads them, so padding bytes are fine); the kernel writes the
+    // remote range and stops where it is not writable.
+    let n = unsafe {
+        libc::process_vm_writev(libc::getpid(), &raw const local, 1, &raw const remote, 1, 0)
+    };
+    usize::try_from(n).unwrap_or(0)
+}
+
+/// Types valid for any bit pattern, which may be copied in from the guest.
+///
+/// # Safety
+///
+/// Every bit pattern of `size_of::<Self>()` bytes is a valid `Self`.
+pub unsafe trait Plain: Copy {}
+
+// SAFETY: integers and raw pointers accept every bit pattern.
+unsafe impl Plain for i32 {}
+// SAFETY: as above.
+unsafe impl Plain for u32 {}
+// SAFETY: as above.
+unsafe impl Plain for i64 {}
+// SAFETY: as above.
+unsafe impl Plain for *const c_char {}
+// SAFETY: plain integers and raw pointers, and an `Option` of a function
+// pointer, whose every bit pattern is valid (null is `None`; function
+// pointers have no other validity requirement).
+unsafe impl Plain for hyclone_loader_core::abi::ThreadCreationAttributes {}
+
+/// Reads a `T` at `ptr`; `None` for null or memory that is not readable.
+pub fn read<T: Plain>(ptr: *const T) -> Option<T> {
     if ptr.is_null() {
         return None;
     }
-    // SAFETY: not null; that it is a valid, aligned T is the guest's
-    // promise (see the module documentation). The value is copied out.
-    Some(unsafe { ptr.read_unaligned() })
+    let mut value = MaybeUninit::<T>::uninit();
+    let size = size_of::<T>();
+    (read_into(ptr.addr(), value.as_mut_ptr().cast(), size) == size).then(|| {
+        // SAFETY: all size_of::<T>() bytes were written by the read, and
+        // `T: Plain` accepts any bit pattern.
+        unsafe { value.assume_init() }
+    })
 }
 
-/// Writes `value` at `ptr`; false for null. Cannot check that `ptr` points
-/// to writable memory for a `T`.
+/// Writes `value` at `ptr`; false for null or memory that is not writable.
 pub fn write<T: Copy>(ptr: *mut T, value: T) -> bool {
-    if ptr.is_null() {
-        return false;
-    }
-    // SAFETY: not null; the guest promises room for a T there.
-    unsafe { ptr.write_unaligned(value) };
-    true
+    !ptr.is_null()
+        && write_from(ptr.addr(), (&raw const value).cast(), size_of::<T>()) == size_of::<T>()
 }
 
-/// Copies `len` bytes at `ptr`; `None` for null with a non-zero length.
+/// Copies `len` bytes at `ptr`; `None` for null with a non-zero length or
+/// memory that is not readable.
 pub fn bytes(ptr: *const c_void, len: usize) -> Option<Vec<u8>> {
     if len == 0 {
         return Some(Vec::new());
@@ -42,56 +108,51 @@ pub fn bytes(ptr: *const c_void, len: usize) -> Option<Vec<u8>> {
     if ptr.is_null() || isize::try_from(len).is_err() {
         return None;
     }
-    // SAFETY: not null and len fits an isize; that len bytes are readable
-    // there is the guest's promise. The slice lives only for the copy.
-    Some(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }.to_vec())
+    let mut out = vec![0u8; len];
+    (read_into(ptr.addr(), out.as_mut_ptr(), len) == len).then_some(out)
 }
 
-/// Writes `data` at `ptr`; false for null with data to write.
+/// Writes `data` at `ptr`; false for null with data to write or memory that
+/// is not writable.
 pub fn write_bytes(ptr: *mut c_void, data: &[u8]) -> bool {
-    if data.is_empty() {
-        return true;
-    }
-    if ptr.is_null() {
-        return false;
-    }
-    // SAFETY: not null; the guest promises data.len() writable bytes, which
-    // cannot overlap `data` (a loader buffer).
-    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len()) };
-    true
+    data.is_empty()
+        || (!ptr.is_null() && write_from(ptr.addr(), data.as_ptr(), data.len()) == data.len())
 }
 
 /// The NUL-terminated string at `ptr`, at most `max` bytes (cut there);
-/// `None` for null.
+/// `None` for null, or memory that ends before the terminator.
 pub fn cstr(ptr: *const c_char, max: usize) -> Option<Vec<u8>> {
     if ptr.is_null() {
         return None;
     }
     let mut out = Vec::new();
-    let mut at = ptr.cast::<u8>();
+    let mut at = ptr.addr();
+    let mut chunk = [0u8; 256];
     while out.len() < max {
-        // SAFETY: not null; the guest promises a terminated string, read one
-        // byte at a time up to the terminator or `max`.
-        let byte = unsafe { at.read() };
-        if byte == 0 {
-            break;
+        // Up to the next page boundary, so a string that ends just before
+        // an unmapped page is read whole.
+        let to_page = 4096usize.saturating_sub(at % 4096);
+        let want = chunk.len().min(to_page).min(max.saturating_sub(out.len()));
+        let got = read_into(at, chunk.as_mut_ptr(), want);
+        if got == 0 {
+            return None;
         }
-        out.push(byte);
-        // SAFETY: the next byte of the same string (not past its
-        // terminator, which ends the loop).
-        at = unsafe { at.add(1) };
+        let part = chunk.get(..got)?;
+        if let Some(end) = part.iter().position(|&b| b == 0) {
+            out.extend_from_slice(part.get(..end)?);
+            return Some(out);
+        }
+        out.extend_from_slice(part);
+        at = at.checked_add(got)?;
     }
     Some(out)
 }
 
-/// `count` strings from the pointer array at `ptr`; `None` for null or a
-/// null entry.
+/// `count` strings from the pointer array at `ptr`; `None` if the array or
+/// an entry cannot be read.
 pub fn strings(ptr: *const *const c_char, count: usize, max: usize) -> Option<Vec<Vec<u8>>> {
     (0..count)
-        .map(|i| {
-            let entry = read(ptr.wrapping_add(i))?;
-            cstr(entry, max)
-        })
+        .map(|i| cstr(read(ptr.wrapping_add(i))?, max))
         .collect()
 }
 
@@ -111,23 +172,27 @@ pub fn string_list(ptr: *const *const c_char, limit: usize, max: usize) -> Vec<V
     out
 }
 
-/// The guest's `int32` mutex word at an address, used atomically
+/// The guest's `int32` mutex word at an address, used atomically in place
 /// (`hyclone_loader_core::usermutex::Word`).
 #[derive(Debug, Clone, Copy)]
 pub struct Word(*mut i32);
 
 impl Word {
-    /// The word at `ptr`; `None` unless non-null and 4-aligned. Cannot check
-    /// that the guest keeps the memory mapped while it waits on it, which
-    /// the system's user mutexes also leave to the program.
+    /// The word at `ptr`: `None` unless non-null, 4-aligned and readable
+    /// now. What this cannot check is that the guest keeps the page mapped
+    /// and writable while the loader uses the word (between this check and
+    /// the operations under the mutex table's lock): the guest's own atomic
+    /// operation on the word came just before the call, and a guest that
+    /// unmaps it meanwhile faults as it would on the system.
     pub fn new(ptr: *mut i32) -> Option<Self> {
-        (!ptr.is_null() && ptr.addr().is_multiple_of(4)).then_some(Self(ptr))
+        let aligned = !ptr.is_null() && ptr.addr().is_multiple_of(4);
+        (aligned && read(ptr.cast_const()).is_some()).then_some(Self(ptr))
     }
 
     fn atomic(&self) -> &AtomicI32 {
-        // SAFETY: non-null and aligned (checked by `new`); the guest's
-        // mutex word is only ever accessed atomically by the guest and the
-        // loader, as the C++ loader's std::atomic cast assumed.
+        // SAFETY: non-null, aligned and mapped (checked by `new`, see there
+        // for what it cannot check); the guest's mutex word is only ever
+        // accessed atomically by the guest and the loader.
         unsafe { AtomicI32::from_ptr(self.0) }
     }
 }

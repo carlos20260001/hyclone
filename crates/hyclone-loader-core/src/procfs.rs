@@ -87,6 +87,38 @@ pub fn runtime_loader_regions(maps: &str) -> Vec<(usize, usize, bool)> {
     regions
 }
 
+/// Whether `[start, start + len)` is covered by mappings listed in
+/// `/proc/self/maps` (adjacent ones joined).
+pub fn covered(maps: &str, start: usize, len: usize) -> bool {
+    let Some(end) = start.checked_add(len).filter(|_| len > 0) else {
+        return false;
+    };
+    let mut ranges: Vec<(usize, usize)> = maps
+        .lines()
+        .filter_map(|l| l.split_whitespace().next()?.split_once('-'))
+        .filter_map(|(a, b)| {
+            Some((
+                usize::from_str_radix(a, 16).ok()?,
+                usize::from_str_radix(b, 16).ok()?,
+            ))
+        })
+        .collect();
+    ranges.sort_unstable();
+    let mut at = start;
+    for (a, b) in ranges {
+        if a > at {
+            break;
+        }
+        if b > at {
+            at = b;
+        }
+        if at >= end {
+            return true;
+        }
+    }
+    len > 0 && at >= end
+}
+
 /// The zone name from the target of `/etc/localtime`: its last two
 /// components (`Europe/Madrid`).
 pub fn zone_from_link(link: &[u8]) -> Vec<u8> {
@@ -126,6 +158,16 @@ mod tests {
             b"Europe/Madrid"
         );
         assert_eq!(zone_from_link(b"UTC"), b"UTC");
+    }
+
+    #[test]
+    fn coverage() {
+        let maps = "1000-2000 r--p 0 0:0 1 x\n2000-3000 rw-p 0 0:0 1\n5000-6000 r--p 0 0:0 1\n";
+        assert!(covered(maps, 0x1000, 0x2000));
+        assert!(covered(maps, 0x1800, 0x100));
+        assert!(!covered(maps, 0x2800, 0x1000));
+        assert!(!covered(maps, 0x5000, 0));
+        assert!(!covered(maps, usize::MAX, 2));
     }
 
     #[test]

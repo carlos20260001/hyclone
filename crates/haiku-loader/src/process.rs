@@ -7,7 +7,7 @@ use std::{
     sync::OnceLock,
 };
 
-use haiku_abi::{B_BAD_ADDRESS, haiku_area_info};
+use haiku_abi::haiku_area_info;
 use hyclone_loader_core::{abi::REGION_PRIVATE_MAP, elf, exec};
 use hyclone_proto::ServercallId;
 
@@ -108,10 +108,10 @@ pub extern "C" fn exec(
 ) -> c_int {
     let _b = signals::Blocked::new();
     let Some(path) = guest::cstr(path, hostcalls::MAX_PATH) else {
-        return B_BAD_ADDRESS;
+        return -libc::EFAULT;
     };
     let Some(flat) = flat(flat_args, argc, envc) else {
-        return B_BAD_ADDRESS;
+        return -libc::EFAULT;
     };
     let host_path = expand(&path);
     let mask = signals::guest_mask();
@@ -164,7 +164,7 @@ pub extern "C" fn spawn(
 ) -> c_int {
     let _b = signals::Blocked::new();
     let Some(flat) = flat(flat_args, argc, envc) else {
-        return B_BAD_ADDRESS;
+        return -libc::EFAULT;
     };
     let (prefix, cwd, root) = handoff_parts();
     let loader = loader_path();
@@ -193,6 +193,7 @@ pub extern "C" fn spawn(
 fn remap_shared_areas() {
     let mut shm = servercalls::runtime_dir();
     shm.extend_from_slice(b"/shm/");
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
     let mut cookie: isize = 0;
     loop {
         let mut info = haiku_area_info {
@@ -245,7 +246,7 @@ fn remap_shared_areas() {
         if info.protection & haiku_abi::B_EXECUTE_AREA.cast_unsigned() != 0 {
             prot |= libc::PROT_EXEC;
         }
-        mem::map_file_over(info.address, info.size, prot, &file);
+        mem::map_file_over(info.address.addr(), info.size, prot, &file, &maps);
     }
 }
 
@@ -267,12 +268,22 @@ pub extern "C" fn fork() -> c_int {
         let _i = hostcalls::IDMAPS.lock();
         let _g = debugger::STATE.lock();
         let _p = debugger::PROFILES.lock();
-        let _u = hostcalls::SUBSYSTEMS.lock();
+        let _seen = debugger::SEEN.lock();
+        let subsystems = hostcalls::SUBSYSTEMS.lock();
+        let parent = proc::tid();
         let pid = proc::fork();
         if pid == 0 {
             // The other threads are gone: their records and waits with them.
             *threads = None;
             *mutexes = None;
+            // This thread has a new id: the locks it holds say so. A guest
+            // lock another thread held stays held, as a user mutex held by
+            // another thread does in the system's forked child.
+            let child = proc::tid();
+            hostcalls::RESERVED_LOCK.rebind(parent, child);
+            for lock in subsystems.iter() {
+                lock.rebind(parent, child);
+            }
         }
         pid
     };
@@ -295,13 +306,6 @@ pub extern "C" fn fork() -> c_int {
     pid
 }
 
-static HAIKU_TEST_EXECUTABLE: OnceLock<dl::TestExecutable> = OnceLock::new();
-
-/// Keeps runtime_loader's `test_executable` for the hook.
-pub fn set_test_executable(original: dl::TestExecutable) {
-    let _ = HAIKU_TEST_EXECUTABLE.set(original);
-}
-
 /// `B_NOT_AN_EXECUTABLE`.
 const B_NOT_AN_EXECUTABLE: i32 = haiku_abi::B_NOT_AN_EXECUTABLE;
 
@@ -310,10 +314,7 @@ const B_NOT_AN_EXECUTABLE: i32 = haiku_abi::B_NOT_AN_EXECUTABLE;
 /// else it rejects (host ELF, PE files) the host runs.
 pub extern "C" fn test_executable(name: *const c_char, invoker: *mut c_char) -> i32 {
     guest::write(invoker, 0);
-    let status = match HAIKU_TEST_EXECUTABLE.get() {
-        Some(original) => dl::call_test_executable(*original, name, invoker),
-        None => haiku_abi::B_OK,
-    };
+    let status = dl::original_test_executable(name, invoker).unwrap_or(haiku_abi::B_OK);
     if status == B_NOT_AN_EXECUTABLE {
         status
     } else {

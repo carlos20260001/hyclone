@@ -17,20 +17,33 @@ std::arch::global_asm!(
     ".globl hyclone_loader_enter",
     ".type hyclone_loader_enter,@function",
     "hyclone_loader_enter:",
-    // rdi = entry, rsi = arg1, rdx = arg2, rcx = &context.
+    // rdi = entry, rsi = arg1, rdx = arg2, rcx = &context, r8 = &mask.
     "push rbp",
     "push rbx",
     "push r12",
     "push r13",
     "push r14",
     "push r15",
-    "mov [rcx], rsp",
-    // Six pushes and the return address: realign to 16 for the call.
+    // Room for the floating-point control state, which also realigns the
+    // stack to 16 for the call (six pushes and the return address).
     "sub rsp, 8",
-    "mov rax, rdi",
-    "mov rdi, rsi",
-    "mov rsi, rdx",
-    "call rax",
+    "stmxcsr [rsp]",
+    "fnstcw [rsp + 4]",
+    "mov [rcx], rsp",
+    "mov r12, rdi",
+    "mov r13, rsi",
+    "mov r14, rdx",
+    // rt_sigprocmask(SIG_SETMASK, mask, NULL, 8): the guest's mask, only
+    // now that the context is saved, so a kill always finds it.
+    "mov eax, 14",
+    "mov edi, 2",
+    "mov rsi, r8",
+    "xor edx, edx",
+    "mov r10d, 8",
+    "syscall",
+    "mov rdi, r13",
+    "mov rsi, r14",
+    "call r12",
     "movsxd rax, eax",
     "add rsp, 8",
     "pop r15",
@@ -44,9 +57,14 @@ std::arch::global_asm!(
     ".globl hyclone_loader_leave",
     ".type hyclone_loader_leave,@function",
     "hyclone_loader_leave:",
-    // rdi = the saved stack pointer, rsi = the value enter returns.
+    // rdi = the saved stack pointer, rsi = the value enter returns. The
+    // guest may have changed MXCSR and the x87 control word: both are
+    // callee-saved in the C ABI, so they come back as enter found them.
     "mov rax, rsi",
     "mov rsp, rdi",
+    "ldmxcsr [rsp]",
+    "fldcw [rsp + 4]",
+    "add rsp, 8",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -63,8 +81,13 @@ pub type Entry = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
 // SAFETY: both functions are defined by the global_asm! above, with these
 // signatures and the C calling convention.
 unsafe extern "C" {
-    fn hyclone_loader_enter(entry: Entry, a1: *mut c_void, a2: *mut c_void, ctx: *mut usize)
-    -> i64;
+    fn hyclone_loader_enter(
+        entry: Entry,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        ctx: *mut usize,
+        mask: *const libc::sigset_t,
+    ) -> i64;
     fn hyclone_loader_leave(stack: usize, value: i64) -> !;
 }
 
@@ -73,18 +96,20 @@ thread_local! {
     static CONTEXT: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Runs the guest entry `entry(a1, a2)` on this thread and returns its
-/// result, or the value [`leave`] was called with. Cannot check `entry`:
-/// it is the guest's code, called as the system calls a thread's entry.
-/// Not reentrant: a thread enters guest code once.
-pub fn enter(entry: Entry, a1: *mut c_void, a2: *mut c_void) -> i32 {
+/// Runs the guest entry `entry(a1, a2)` on this thread with the guest's
+/// signal mask `mask` (set once the context is saved; until then the
+/// loader's blocked mask stays) and returns its result, or the value
+/// [`leave`] was called with. Cannot check `entry`: it is the guest's code,
+/// called as the system calls a thread's entry. Not reentrant: a thread
+/// enters guest code once.
+pub fn enter(entry: Entry, a1: *mut c_void, a2: *mut c_void, mask: &libc::sigset_t) -> i32 {
     let ctx = CONTEXT.with(Cell::as_ptr);
     // SAFETY: `ctx` is this thread's context cell, alive for the thread.
     // The assembly saves the callee-saved registers and the stack pointer
     // there, calls the guest entry with the C ABI, and restores them; a
     // `leave` returns here with those registers restored. Nothing of this
-    // frame is touched in between.
-    let result = unsafe { hyclone_loader_enter(entry, a1, a2, ctx) };
+    // frame is touched in between. `mask` is read by the kernel once.
+    let result = unsafe { hyclone_loader_enter(entry, a1, a2, ctx, mask) };
     CONTEXT.set(0);
     i32::try_from(result).unwrap_or(-1)
 }

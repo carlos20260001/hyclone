@@ -27,6 +27,7 @@ pub mod procfs;
 pub mod protocol;
 pub mod reserved;
 pub mod sysinfo;
+pub mod threads;
 pub mod timeout;
 pub mod usermutex;
 pub mod vchroot;

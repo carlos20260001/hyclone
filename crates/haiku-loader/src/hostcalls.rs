@@ -541,6 +541,46 @@ extern "C" fn idmap_remove(map: *mut c_void, id: c_int) {
 /// The user mutexes' waiters.
 pub static MUTEXES: SignalMutex<Option<usermutex::Table>> = SignalMutex::new(None);
 
+thread_local! {
+    /// While this thread waits for a user mutex: the mutex's address and
+    /// the waiter's (0 otherwise). A handler that jumps out of the wait, or
+    /// a kill, leaves them set; `forget_abandoned_wait` and `leave_wait`
+    /// take the waiter out of the queue.
+    static WAITING: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((0, 0, 0)) };
+}
+
+/// The kill handler: the thread's user mutex wait, if it is in one, is
+/// marked gone, so no unblock hands it the mutex. Async-signal-safe (one
+/// atomic operation).
+pub fn leave_wait() {
+    let (_, waiter, _) = WAITING.get();
+    if waiter != 0 {
+        futex::leave_waiter(waiter);
+    }
+}
+
+/// After a wait that never came back to `wait_for_mutex` (a handler jumped
+/// out of it, or the thread was killed): the waiter leaves the queue, and a
+/// mutex handed to it meanwhile goes on to the next waiter.
+///
+/// A handler's own mutex call while the wait goes on runs deeper on the
+/// stack than the waiting frame, and leaves that wait alone.
+pub fn forget_abandoned_wait() {
+    let (address, waiter, frame) = WAITING.get();
+    if waiter == 0 || servercalls::frame_address() < frame {
+        return;
+    }
+    WAITING.set((0, 0, 0));
+    let Some(word) = guest::Word::new(std::ptr::with_exposed_provenance_mut(address)) else {
+        return;
+    };
+    let mut table = MUTEXES.lock();
+    let table = table.get_or_insert_with(usermutex::Table::default);
+    for next in table.forget_by_address(address, &word, waiter) {
+        futex::wake(&next.state, 1);
+    }
+}
+
 /// Waits for a queued user mutex lock: unblocked (rule 2), interruptible
 /// as the kernel's (`B_CAN_INTERRUPT`: libroot retries `B_INTERRUPTED`).
 fn wait_for_mutex(
@@ -550,6 +590,11 @@ fn wait_for_mutex(
     deadline: Deadline,
 ) -> c_int {
     let mut status = B_OK;
+    WAITING.set((
+        address,
+        std::sync::Arc::as_ptr(waiter).expose_provenance(),
+        servercalls::frame_address(),
+    ));
     loop {
         if waiter.granted() {
             break;
@@ -567,6 +612,7 @@ fn wait_for_mutex(
             futex::Wake::TimedOut | futex::Wake::Woken => {}
         }
     }
+    WAITING.set((0, 0, 0));
     let mut table = MUTEXES.lock();
     let granted = table
         .get_or_insert_with(usermutex::Table::default)
@@ -580,6 +626,7 @@ fn mutex_lock_inner(
     timeout: i64,
     unblock_first: Option<(guest::Word, usize, u32)>,
 ) -> c_int {
+    forget_abandoned_wait();
     let Some(word) = guest::Word::new(mutex) else {
         return B_BAD_ADDRESS;
     };
@@ -657,8 +704,9 @@ extern "C" fn realtime_sem_open(
     used: *mut *mut haiku_sem_t,
 ) -> c_int {
     let _b = signals::Blocked::new();
+    // Errors are host errnos, negated: monika converts them (`LinuxToB`).
     let Some(name) = guest::cstr(name, MAX_PATH) else {
-        return B_BAD_ADDRESS;
+        return -libc::EFAULT;
     };
     let host = match proc::sem_open(&name, flags, mode, count) {
         Ok(host) => host,
@@ -669,8 +717,12 @@ extern "C" fn realtime_sem_open(
         .get_or_insert_with(HashMap::new)
         .entry(host)
         .or_insert_with(|| sem.expose_provenance());
-    guest::write(used, std::ptr::with_exposed_provenance_mut(first));
-    0
+    drop(table);
+    if guest::write(used, std::ptr::with_exposed_provenance_mut(first)) {
+        0
+    } else {
+        -libc::EFAULT
+    }
 }
 
 extern "C" fn get_sigrtmin() -> c_int {

@@ -849,12 +849,12 @@ lock taken in a signal handler that the interrupted code may hold.
       own handlers are async-signal-safe (`SIGREQUEST` only writes to a
       pipe; `SIGKILLTHR` makes system calls and leaves the guest code).
 - [x] **Fork:** every loader lock taken before `fork`, released in both.
-- [x] **`unsafe` in one module**, inventoried (LOADER.md §4, 93 sites);
+- [x] **`unsafe` in one module**, inventoried (LOADER.md §4, 100 sites);
       the core crate forbids it and runs under Miri.
 - [x] **ELF parser fuzzed** (`fuzz/fuzz_targets/loader_elf.rs`).
-- [ ] **Independent audit** of the SAFETY comments and of the lock graph
-      by a second reader (the author checked them against the
-      cpp-to-rust FFI checklist and ANTIPATTERNS.md only).
+- [x] **Independent audit** of the SAFETY comments and of the lock graph
+      (review of 493199c, 2026-12-23): its findings fixed or answered
+      (LOADER.md §3.1a).
 - [ ] **A handler's servercall during a servercall** is refused
       (`B_WOULD_BLOCK`), not served: it needs a secondary connection for a
       thread in the server (ARCHITECTURE.md §25, "What is left").

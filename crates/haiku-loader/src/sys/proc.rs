@@ -365,6 +365,8 @@ pub unsafe extern "C" fn printf(format: *const c_char, args: ...) -> libc::c_int
     if format.is_null() {
         return -1;
     }
+    // vdprintf may allocate: no guest handler runs on top of it.
+    let _section = super::signals::Blocked::new();
     // SAFETY: the caller's printf contract (above); vdprintf only formats
     // into the descriptor.
     unsafe { vdprintf(2, format, args) }

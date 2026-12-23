@@ -262,12 +262,14 @@ pub struct Profile {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profiles(HashMap<i32, Profile>);
 
-/// What the profiler messages need from the team.
-pub trait Team {
-    /// Whether `thread` is a thread of this team.
-    fn has_thread(&mut self, thread: i32) -> bool;
-    /// Whether `area` exists (`get_area_info`): a status.
-    fn area_status(&mut self, area: i32) -> i32;
+/// What the profiler messages found out about the team before the table
+/// is locked (the servercalls are made with no lock held).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lookup {
+    /// Whether the thread is one of this team's.
+    pub in_team: bool,
+    /// `get_area_info` of the sample area: a status (only for a start).
+    pub area: i32,
 }
 
 impl Profiles {
@@ -277,7 +279,7 @@ impl Profiles {
     /// is `B_BAD_VALUE`; a thread of another team `B_BAD_THREAD_ID`.
     pub fn start(
         &mut self,
-        team: &mut impl Team,
+        lookup: Lookup,
         thread: i32,
         interval: i64,
         sample_area: i32,
@@ -289,9 +291,9 @@ impl Profiles {
             .max(1)
             .saturating_add(i32::from(variable_stack_depth));
         let image_event = 0;
-        let mut result = team.area_status(sample_area);
+        let mut result = lookup.area;
         if result == haiku_abi::B_OK {
-            result = if team.has_thread(thread) {
+            result = if lookup.in_team {
                 match self.0.entry(thread) {
                     std::collections::hash_map::Entry::Occupied(_) => haiku_abi::B_BAD_VALUE,
                     std::collections::hash_map::Entry::Vacant(slot) => {
@@ -319,8 +321,8 @@ impl Profiles {
 
     /// `B_DEBUG_MESSAGE_STOP_PROFILER`: the `debug_profiler_update` reply,
     /// `stopped`; for a thread not profiled, the error in `origin.thread`.
-    pub fn stop(&mut self, team: &mut impl Team, origin: Origin, thread: i32) -> Vec<u8> {
-        let found = if team.has_thread(thread) {
+    pub fn stop(&mut self, lookup: Lookup, origin: Origin, thread: i32) -> Vec<u8> {
+        let found = if lookup.in_team {
             self.0.remove(&thread).ok_or(haiku_abi::B_BAD_VALUE)
         } else {
             Err(haiku_abi::B_BAD_THREAD_ID)
@@ -591,13 +593,10 @@ mod tests {
         assert_eq!(u[29], 1);
     }
 
-    struct Team;
-    impl super::Team for Team {
-        fn has_thread(&mut self, thread: i32) -> bool {
-            thread < 100
-        }
-        fn area_status(&mut self, area: i32) -> i32 {
-            if area > 0 { 0 } else { haiku_abi::B_BAD_VALUE }
+    fn look(thread: i32, area: i32) -> Lookup {
+        Lookup {
+            in_team: thread < 100,
+            area: if area > 0 { 0 } else { haiku_abi::B_BAD_VALUE },
         }
     }
 
@@ -609,27 +608,27 @@ mod tests {
             team: 2,
             nub_port: 3,
         };
-        let r = p.start(&mut Team, 5, 1, 7, 0, false);
+        let r = p.start(look(5, 7), 5, 1, 7, 0, false);
         assert_eq!((i32_at(&r, 0), i64_at(&r, 8)), (0, MIN_PROFILE_INTERVAL));
         assert_eq!(
-            i32_at(&p.start(&mut Team, 5, 20, 7, 1, false), 0),
+            i32_at(&p.start(look(5, 7), 5, 20, 7, 1, false), 0),
             haiku_abi::B_BAD_VALUE
         );
         assert_eq!(
-            i32_at(&p.start(&mut Team, 500, 20, 7, 1, false), 0),
+            i32_at(&p.start(look(500, 7), 500, 20, 7, 1, false), 0),
             haiku_abi::B_BAD_THREAD_ID
         );
         assert_eq!(
-            i32_at(&p.start(&mut Team, 6, 20, -1, 1, false), 0),
+            i32_at(&p.start(look(6, -1), 6, 20, -1, 1, false), 0),
             haiku_abi::B_BAD_VALUE
         );
-        let u = p.stop(&mut Team, o, 5);
+        let u = p.stop(look(5, 1), o, 5);
         assert_eq!((i32_at(&u, 0), u[29]), (5, 1));
-        assert_eq!(i32_at(&p.stop(&mut Team, o, 5), 0), haiku_abi::B_BAD_VALUE);
-        p.start(&mut Team, 6, 20, 7, 1, true);
+        assert_eq!(i32_at(&p.stop(look(5, 1), o, 5), 0), haiku_abi::B_BAD_VALUE);
+        p.start(look(6, 7), 6, 20, 7, 1, true);
         p.clear();
         assert!(!p.is_profiled(6));
-        assert_eq!(i32_at(&p.start(&mut Team, 6, 20, 7, 1, false), 0), 0);
+        assert_eq!(i32_at(&p.start(look(6, 7), 6, 20, 7, 1, false), 0), 0);
     }
 
     struct Fake {

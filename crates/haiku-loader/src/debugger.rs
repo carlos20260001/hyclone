@@ -6,10 +6,7 @@ use std::{
     cell::Cell,
     collections::BTreeSet,
     ffi::{CString, c_int, c_void},
-    sync::{
-        Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicI32, Ordering},
-    },
+    sync::atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
 use haiku_abi::{B_BAD_ADDRESS, B_NOT_ALLOWED, B_OK, haiku_area_info};
@@ -22,7 +19,7 @@ use hyclone_proto::ServercallId;
 use crate::{
     locks::SignalMutex,
     servercalls::{self, ptr, ptr_mut, size},
-    sys::{dl, mem, proc},
+    sys::proc,
     threads,
 };
 
@@ -81,25 +78,32 @@ fn report(code: i32, build: impl FnOnce(Origin) -> Vec<u8>) {
         team: proc::pid(),
         nub_port,
     });
-    if servercalls::call(ServercallId::AcquireSem, &[lock.into()]) != 0 {
-        // The debugger is probably gone.
-        return;
+    {
+        // The write lock is taken and given back with every signal blocked:
+        // a kill cannot come between, so it is always released.
+        let _section = crate::sys::signals::Blocked::new();
+        if servercalls::call(ServercallId::AcquireSem, &[lock.into()]) != 0 {
+            // The debugger is probably gone.
+            return;
+        }
+        // Marks the thread suspended; the wait below suspends it.
+        servercalls::call(ServercallId::SuspendThread, &[tid.into()]);
+        servercalls::call(
+            ServercallId::WritePortEtc,
+            &[
+                port.into(),
+                code.into(),
+                ptr(message.as_ptr()),
+                size(message.len()),
+                0,
+                haiku_abi::B_INFINITE_TIMEOUT,
+            ],
+        );
+        servercalls::call(ServercallId::ReleaseSem, &[lock.into()]);
     }
-    // Marks the thread suspended; the wait below suspends it.
-    servercalls::call(ServercallId::SuspendThread, &[tid.into()]);
-    servercalls::call(
-        ServercallId::WritePortEtc,
-        &[
-            port.into(),
-            code.into(),
-            ptr(message.as_ptr()),
-            size(message.len()),
-            0,
-            haiku_abi::B_INFINITE_TIMEOUT,
-        ],
-    );
-    servercalls::call(ServercallId::ReleaseSem, &[lock.into()]);
-    servercalls::call(ServercallId::WaitForResume, &[]);
+    // Stopped until the debugger resumes it; a kill still ends the wait
+    // when the caller holds no loader section (the syscall reports).
+    servercalls::call_kill_only(ServercallId::WaitForResume, &[]);
 }
 
 /// The syscall's argument block, for the syscall messages.
@@ -112,9 +116,12 @@ pub extern "C" fn pre_syscall(index: u32, args: *mut c_void) {
     if !INSTALLED.load(Ordering::Relaxed) {
         return;
     }
-    let (pre, post) = with(|i| i.syscall_flags(proc::tid()));
+    let (pre, post, args) = {
+        let _section = crate::sys::signals::Blocked::new();
+        let (pre, post) = with(|i| i.syscall_flags(proc::tid()));
+        (pre, post, if pre { syscall_args(args) } else { Vec::new() })
+    };
     if pre {
-        let args = syscall_args(args);
         report(core::MSG_PRE_SYSCALL, |o| {
             core::pre_syscall(o, index, &args)
         });
@@ -129,11 +136,22 @@ pub extern "C" fn post_syscall(index: u32, args: *mut c_void, result: u64) {
     if !INSTALLED.load(Ordering::Relaxed) {
         return;
     }
-    let (_, post) = with(|i| i.syscall_flags(proc::tid()));
     let start = SYSCALL_START.get();
-    if post && start != -1 {
+    let (post, args) = {
+        let _section = crate::sys::signals::Blocked::new();
+        let (_, post) = with(|i| i.syscall_flags(proc::tid()));
+        let report = post && start != -1;
+        (
+            report,
+            if report {
+                syscall_args(args)
+            } else {
+                Vec::new()
+            },
+        )
+    };
+    if post {
         SYSCALL_START.set(-1);
-        let args = syscall_args(args);
         let end = proc::monotonic_us();
         report(core::MSG_POST_SYSCALL, |o| {
             core::post_syscall(o, index, &args, result, start, end)
@@ -158,30 +176,22 @@ pub fn team_created(pid: i32) {
     }
 }
 
-/// The nub thread's stack, allocated once and kept (as the C++ loader's).
-static NUB_STACK: Mutex<usize> = Mutex::new(0);
-
-/// Starts the nub thread and resumes it.
+/// Starts the nub thread and resumes it. Its stack is the loader's, freed
+/// when the thread is joined (the C++ loader reused one stack, which a nub
+/// still leaving it could share with the next).
 fn start_nub() -> i32 {
-    let total = USER_STACK_SIZE.saturating_add(USER_STACK_GUARD_SIZE);
-    let mut stack = NUB_STACK.lock().unwrap_or_else(PoisonError::into_inner);
-    if *stack == 0 {
-        match mem::map_anonymous(total, libc::PROT_READ | libc::PROT_WRITE, true) {
-            Some(base) => *stack = base.addr(),
-            None => return haiku_abi::B_NO_MEMORY,
-        }
+    // The previous nub (its debugger went) is joined first.
+    let old = NUB_THREAD.swap(-1, Ordering::Relaxed);
+    if old >= 0 {
+        threads::wait_for_thread(old, 0, 0, std::ptr::null_mut());
     }
-    let base = *stack;
-    drop(stack);
     let name = CString::new(format!("team {} debug task", proc::pid())).unwrap_or_default();
     let mut attributes = ThreadCreationAttributes {
         entry: Some(nub_entry),
         name: name.as_ptr(),
         args1: std::ptr::null_mut(),
         args2: std::ptr::null_mut(),
-        stack_address: std::ptr::with_exposed_provenance_mut(
-            base.saturating_add(USER_STACK_GUARD_SIZE),
-        ),
+        stack_address: std::ptr::null_mut(),
         stack_size: USER_STACK_SIZE,
         guard_size: USER_STACK_GUARD_SIZE,
         pthread: std::ptr::null_mut(),
@@ -282,9 +292,7 @@ pub fn restore(text: &[u8]) {
 }
 
 /// Reads this process's memory for the debugger.
-struct Memory {
-    set_protection: Option<*mut c_void>,
-}
+struct Memory;
 
 impl core::Memory for Memory {
     fn area_for(&mut self, address: usize) -> i32 {
@@ -320,14 +328,13 @@ impl core::Memory for Memory {
     }
 
     fn set_protection(&mut self, id: i32, protection: u32) -> i32 {
-        match self.set_protection {
-            Some(f) => dl::call_set_area_protection(f, id, protection),
-            None => B_BAD_ADDRESS,
-        }
+        crate::runtime()
+            .and_then(|r| r.set_area_protection(id, protection))
+            .unwrap_or(B_BAD_ADDRESS)
     }
 
     fn copy(&mut self, address: usize, len: usize) -> Option<Vec<u8>> {
-        mem::copy_own(address, len)
+        crate::sys::guest::bytes(std::ptr::with_exposed_provenance(address), len)
     }
 }
 
@@ -346,46 +353,41 @@ fn write_reply(port: i32, code: i32, reply: &[u8]) {
     );
 }
 
-/// The team's threads and areas, through the server.
-struct TeamThreads;
-
-impl core::Team for TeamThreads {
-    fn has_thread(&mut self, thread: i32) -> bool {
-        let mut info = haiku_abi::haiku_thread_info {
-            thread: -1,
-            team: -1,
-            name: [0; 32],
-            state: 0,
-            priority: 0,
-            sem: 0,
-            user_time: 0,
-            kernel_time: 0,
-            stack_base: std::ptr::null_mut(),
-            stack_end: std::ptr::null_mut(),
-        };
-        let status = servercalls::call(
-            ServercallId::GetThreadInfo,
-            &[thread.into(), ptr_mut(&raw mut info)],
-        );
-        status == 0 && info.team == proc::pid()
-    }
-
-    fn area_status(&mut self, area: i32) -> i32 {
-        core::Memory::area(
-            &mut Memory {
-                set_protection: None,
-            },
-            area,
-        )
-        .map_or_else(|e| e, |_| B_OK)
+/// What a profiler message needs to know about `thread` and `area`,
+/// asked of the server before the profile table is locked.
+fn lookup(thread: i32, area: Option<i32>) -> core::Lookup {
+    let mut info = haiku_abi::haiku_thread_info {
+        thread: -1,
+        team: -1,
+        name: [0; 32],
+        state: 0,
+        priority: 0,
+        sem: 0,
+        user_time: 0,
+        kernel_time: 0,
+        stack_base: std::ptr::null_mut(),
+        stack_end: std::ptr::null_mut(),
+    };
+    let status = servercalls::call(
+        ServercallId::GetThreadInfo,
+        &[thread.into(), ptr_mut(&raw mut info)],
+    );
+    core::Lookup {
+        in_team: status == 0 && info.team == proc::pid(),
+        area: area.map_or(B_OK, |a| {
+            core::Memory::area(&mut Memory, a).map_or_else(|e| e, |_| B_OK)
+        }),
     }
 }
+
+/// The nub message codes reported unhandled (after [`PROFILES`] in the
+/// lock order).
+pub static SEEN: SignalMutex<BTreeSet<i32>> = SignalMutex::new(BTreeSet::new());
 
 /// Reports an unhandled nub message once per message code (at most 64
 /// codes), as the kernel-behaviour runner looks for the line.
 fn unhandled(op: i32) {
-    static SEEN: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
-    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut seen = SEEN.lock();
     if seen.len() < 64 && seen.insert(op) {
         eprintln!("Unimplemented nub thread operation: {op}");
     }
@@ -394,9 +396,7 @@ fn unhandled(op: i32) {
 /// The nub thread (`loader_debugger_nub_thread_entry`): reads the nub port
 /// until it is deleted (the debugger gone).
 extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
-    let mut memory = Memory {
-        set_protection: crate::runtime_symbol(c"_moni_set_area_protection"),
-    };
+    let mut memory = Memory;
     let nub_port = with(|i| i.nub_port);
     let mut data = vec![0u8; core::NUB_MESSAGE_SIZE];
     loop {
@@ -455,8 +455,9 @@ extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
                 stack_depth,
                 variable_stack_depth,
             } => {
+                let found = lookup(thread, Some(sample_area));
                 let reply = PROFILES.lock().get_or_insert_with(Profiles::default).start(
-                    &mut TeamThreads,
+                    found,
                     thread,
                     interval,
                     sample_area,
@@ -471,11 +472,11 @@ extern "C" fn nub_entry(_a1: *mut c_void, _a2: *mut c_void) -> c_int {
                     team: proc::pid(),
                     nub_port,
                 };
-                let reply = PROFILES.lock().get_or_insert_with(Profiles::default).stop(
-                    &mut TeamThreads,
-                    origin,
-                    thread,
-                );
+                let found = lookup(thread, None);
+                let reply = PROFILES
+                    .lock()
+                    .get_or_insert_with(Profiles::default)
+                    .stop(found, origin, thread);
                 write_reply(reply_port, op, &reply);
             }
             NubMessage::Other(_) => unhandled(op),

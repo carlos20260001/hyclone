@@ -41,6 +41,20 @@ fn blockable() -> libc::sigset_t {
     set
 }
 
+/// Every blockable signal but `SIGKILLTHR` (`SIGRTMIN + 0`): the mask of a
+/// thread waiting to be resumed, which only a kill may end.
+pub fn kill_only() -> libc::sigset_t {
+    let mut set = blockable();
+    // SAFETY: `set` is a local sigset_t; sigdelset only writes into it.
+    unsafe { libc::sigdelset(&raw mut set, libc::SIGRTMIN()) };
+    set
+}
+
+/// How many loader sections the calling thread is in.
+pub fn depth() -> u32 {
+    DEPTH.get()
+}
+
 /// Blocks `set` and returns the mask before.
 fn block(set: &libc::sigset_t) -> libc::sigset_t {
     let mut old = EMPTY;

@@ -35,18 +35,43 @@ pub trait Word {
     fn fetch_and(&self, bits: i32) -> i32;
 }
 
-/// One waiting thread. `state` is 0 while it waits and 1 once the mutex is
-/// handed to it; the caller sleeps on it (a futex word).
+/// One waiting thread. `state` is [`WAITING_STATE`] while it waits,
+/// [`GRANTED`] once the mutex is handed to it, and [`GONE`] when it left
+/// without the mutex in a way that ran no loader code (killed during the
+/// wait). The caller sleeps on it (a futex word). The two ends are
+/// exclusive: both are compare-and-swaps from [`WAITING_STATE`].
 #[derive(Debug, Default)]
 pub struct Waiter {
-    /// 0 waiting, 1 granted.
+    /// One of the three states.
     pub state: AtomicU32,
 }
+
+/// The waiter waits.
+pub const WAITING_STATE: u32 = 0;
+/// The mutex was handed to the waiter.
+pub const GRANTED: u32 = 1;
+/// The waiter is gone (killed); an unblock passes over it.
+pub const GONE: u32 = 2;
 
 impl Waiter {
     /// Whether the mutex was handed to this waiter.
     pub fn granted(&self) -> bool {
-        self.state.load(Ordering::Acquire) == 1
+        self.state.load(Ordering::Acquire) == GRANTED
+    }
+
+    /// Hands the mutex to this waiter unless it is gone.
+    fn grant(&self) -> bool {
+        self.state
+            .compare_exchange(WAITING_STATE, GRANTED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Marks the waiter gone unless the mutex was handed to it first.
+    /// Whether it is gone now. A single atomic operation: async-signal-safe.
+    pub fn leave(&self) -> bool {
+        self.state
+            .compare_exchange(WAITING_STATE, GONE, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 }
 
@@ -82,16 +107,12 @@ impl Table {
         Lock::Wait(waiter)
     }
 
-    /// After a wait ended (handed over, timed out or interrupted): whether
-    /// the caller has the mutex. One that does not leaves the queue, and the
-    /// last waiter to leave clears `WAITING`.
-    pub fn finish(&mut self, address: usize, word: &impl Word, waiter: &Arc<Waiter>) -> bool {
-        if waiter.granted() {
-            return true;
-        }
+    /// Takes `waiter` out of `address`'s queue; whether the queue is empty
+    /// now (the last waiter clears `WAITING`).
+    fn dequeue(&mut self, address: usize, word: &impl Word, waiter: &Waiter) {
         let last = match self.queues.get_mut(&address) {
             Some(queue) => {
-                queue.retain(|w| !Arc::ptr_eq(w, waiter));
+                queue.retain(|w| !std::ptr::eq(Arc::as_ptr(w), waiter));
                 let empty = queue.is_empty();
                 if empty {
                     self.queues.remove(&address);
@@ -103,12 +124,64 @@ impl Table {
         if last {
             word.fetch_and(!WAITING);
         }
+    }
+
+    /// After a wait ended (handed over, timed out or interrupted): whether
+    /// the caller has the mutex. One that does not leaves the queue (it
+    /// marks itself gone first, so an unblock racing with it passes over
+    /// it), and the last waiter to leave clears `WAITING`.
+    pub fn finish(&mut self, address: usize, word: &impl Word, waiter: &Arc<Waiter>) -> bool {
+        if !waiter.leave() && waiter.granted() {
+            return true;
+        }
+        self.dequeue(address, word, waiter);
         false
     }
 
-    /// `user_mutex_unblock`: hands the mutex on. Returns the waiters to
-    /// wake (already marked granted).
+    /// A waiter whose thread left its wait without running [`Table::finish`]
+    /// (a handler jumped out of it, or the thread was killed): out of the
+    /// queue, as `finish` would, so no unblock hands it the mutex. If the
+    /// mutex was handed to it already, it is handed on.
+    pub fn forget(
+        &mut self,
+        address: usize,
+        word: &impl Word,
+        waiter: &Waiter,
+    ) -> Vec<Arc<Waiter>> {
+        let had_it = !waiter.leave() && waiter.granted();
+        self.dequeue(address, word, waiter);
+        if had_it {
+            self.unblock(address, word, 0)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// [`Table::forget`] for the waiter whose `Arc` is at `waiter` (an
+    /// address the waiting thread recorded): nothing if no such waiter is
+    /// queued for `address`.
+    pub fn forget_by_address(
+        &mut self,
+        address: usize,
+        word: &impl Word,
+        waiter: usize,
+    ) -> Vec<Arc<Waiter>> {
+        let found = self
+            .queues
+            .get(&address)
+            .and_then(|q| q.iter().find(|w| Arc::as_ptr(w).addr() == waiter).cloned());
+        match found {
+            Some(w) => self.forget(address, word, &w),
+            None => Vec::new(),
+        }
+    }
+
+    /// `user_mutex_unblock`: hands the mutex on, passing over waiters that
+    /// are gone. Returns the waiters to wake (already marked granted).
     pub fn unblock(&mut self, address: usize, word: &impl Word, flags: u32) -> Vec<Arc<Waiter>> {
+        if let Some(queue) = self.queues.get_mut(&address) {
+            queue.retain(|w| w.state.load(Ordering::Acquire) != GONE);
+        }
         let Some(queue) = self.queues.get_mut(&address).filter(|q| !q.is_empty()) else {
             // No one is waiting: the mutex is free.
             word.fetch_and(!LOCKED);
@@ -116,21 +189,23 @@ impl Table {
             return Vec::new();
         };
         let old = word.fetch_or(LOCKED);
-        let woken: Vec<Arc<Waiter>> = if flags & UNBLOCK_ALL != 0 || old & DISABLED != 0 {
-            let all = queue.drain(..).collect();
+        let all = flags & UNBLOCK_ALL != 0 || old & DISABLED != 0;
+        let mut woken = Vec::new();
+        while let Some(waiter) = queue.pop_front() {
+            if waiter.grant() {
+                woken.push(waiter);
+                if !all {
+                    break;
+                }
+            }
+        }
+        if queue.is_empty() || all {
             self.queues.remove(&address);
             word.fetch_and(!WAITING);
-            all
-        } else {
-            let first: Vec<_> = queue.pop_front().into_iter().collect();
-            if queue.is_empty() {
-                self.queues.remove(&address);
-                word.fetch_and(!WAITING);
-            }
-            first
-        };
-        for waiter in &woken {
-            waiter.state.store(1, Ordering::Release);
+        }
+        if woken.is_empty() {
+            // Every waiter had gone in between: the mutex is free.
+            word.fetch_and(!LOCKED);
         }
         woken
     }
@@ -200,6 +275,43 @@ mod tests {
         let _b = t.lock(1, &w);
         assert_eq!(t.unblock(1, &w, UNBLOCK_ALL).len(), 2);
         assert_eq!(v(&w), LOCKED);
+        let w = W(AtomicI32::new(LOCKED | DISABLED));
+        assert!(matches!(t.lock(2, &w), Lock::Acquired));
+    }
+
+    #[test]
+    fn a_gone_waiter_is_passed_over() {
+        let mut t = Table::default();
+        let w = W(AtomicI32::new(LOCKED));
+        let Lock::Wait(a) = t.lock(1, &w) else {
+            panic!("waits")
+        };
+        let Lock::Wait(b) = t.lock(1, &w) else {
+            panic!("waits")
+        };
+        // a is killed in its wait: it marks itself gone.
+        assert!(a.leave());
+        let woken = t.unblock(1, &w, 0);
+        assert!(woken.len() == 1 && woken.first().is_some_and(|x| Arc::ptr_eq(x, &b)));
+        assert!(!a.granted());
+        // A forgotten waiter that had been granted hands the mutex on.
+        let Lock::Wait(c) = t.lock(1, &w) else {
+            panic!("waits")
+        };
+        let Lock::Wait(d) = t.lock(1, &w) else {
+            panic!("waits")
+        };
+        assert_eq!(t.unblock(1, &w, 0).len(), 1);
+        let handed = t.forget(1, &w, &c);
+        assert!(handed.len() == 1 && handed.first().is_some_and(|x| Arc::ptr_eq(x, &d)));
+        // Every waiter gone: the unblock frees the mutex.
+        let w = W(AtomicI32::new(LOCKED));
+        let Lock::Wait(e) = t.lock(3, &w) else {
+            panic!("waits")
+        };
+        assert!(e.leave());
+        assert!(t.unblock(3, &w, 0).is_empty());
+        assert_eq!(v(&w) & LOCKED, 0);
         let w = W(AtomicI32::new(LOCKED | DISABLED));
         assert!(matches!(t.lock(2, &w), Lock::Acquired));
     }

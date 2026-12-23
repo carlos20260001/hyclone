@@ -3,8 +3,9 @@
 
 use std::ffi::{CString, c_void};
 
-/// A host thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A joinable host thread. Not `Clone`: [`join`] consumes it, so a thread
+/// is joined once.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Pthread(libc::pthread_t);
 
 /// A thread's start function.
@@ -15,8 +16,8 @@ pub type StartFn = extern "C" fn(*mut c_void) -> *mut c_void;
 /// errno. Cannot check that the stack is a usable mapping of `size` bytes
 /// that stays mapped for the thread's life: the guest (or the loader's own
 /// allocation) provides it; nor that `arg` stays valid as long as `start`
-/// needs it.
-pub fn spawn(
+/// needs it. Private: [`spawn_guest`] is its only caller.
+fn spawn(
     stack: *mut c_void,
     size: usize,
     priority: i32,
@@ -63,25 +64,14 @@ pub fn spawn_loader_thread(start: StartFn, arg: *mut c_void) -> bool {
     true
 }
 
-/// Joins `thread`, at most until `deadline` (`CLOCK_REALTIME` microseconds,
-/// as `pthread_timedjoin_np` takes it) when given. Returns the thread's
-/// value or an errno. Cannot check that the thread was not joined or
-/// detached before: the thread table hands each out once.
-pub fn join(thread: Pthread, deadline_realtime_us: Option<i64>) -> Result<isize, i32> {
+/// Joins `thread`, once (it is consumed): its value, or an errno. The
+/// thread has ended or is ending (its exit was signalled first), so this
+/// does not wait long.
+pub fn join(thread: Pthread) -> Result<isize, i32> {
     let mut value: *mut c_void = std::ptr::null_mut();
-    // SAFETY: a joinable thread (see above); the value slot is a local.
-    let status = unsafe {
-        match deadline_realtime_us {
-            None => libc::pthread_join(thread.0, &raw mut value),
-            Some(us) => {
-                let at = libc::timespec {
-                    tv_sec: us / 1_000_000,
-                    tv_nsec: (us % 1_000_000) * 1000,
-                };
-                libc::pthread_timedjoin_np(thread.0, &raw mut value, &raw const at)
-            }
-        }
-    };
+    // SAFETY: a joinable thread, joined only here (`Pthread` is not
+    // `Clone` and `join` consumes it); the value slot is a local.
+    let status = unsafe { libc::pthread_join(thread.0, &raw mut value) };
     if status == 0 {
         Ok(value.addr().cast_signed())
     } else {
@@ -119,19 +109,9 @@ pub fn own_stack() -> Option<(usize, usize, i32)> {
     }
 }
 
-/// Ends the calling loader thread at once (`SYS_exit`), for a thread that
-/// was told to die outside guest code: nothing of it is used again.
-pub fn exit_now() -> ! {
-    // SAFETY: SYS_exit ends only the calling thread; it never returns.
-    unsafe {
-        libc::syscall(libc::SYS_exit, 0);
-    }
-    std::process::abort()
-}
-
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use hyclone_loader_core::abi::ThreadCreationAttributes;
+use hyclone_loader_core::{abi::ThreadCreationAttributes, threads::Exit};
 
 /// What a creator and its new guest thread share until the thread has
 /// registered: on the creator's stack, which waits.
@@ -141,6 +121,8 @@ struct Start {
     /// (`thread.cpp:create_thread`: the creator's `sig_block_mask`); the
     /// host thread inherits the creator's blocked loader mask instead.
     mask: libc::sigset_t,
+    /// The thread's end, which it sets as it ends.
+    exit: std::sync::Arc<Exit>,
     tid: AtomicI32,
     started: AtomicU32,
 }
@@ -166,9 +148,12 @@ impl Started {
     }
 }
 
-/// The body of a guest thread: given its attributes (copied) and the
-/// handle to notify its creator with.
-pub type GuestMain = fn(ThreadCreationAttributes, Started) -> isize;
+/// The body of a guest thread: given its attributes (copied), the guest
+/// signal mask it is to run guest code with (the thread itself starts with
+/// every signal blocked, as its creator had them), and the handle to notify
+/// its creator with.
+pub type GuestMain =
+    fn(ThreadCreationAttributes, libc::sigset_t, std::sync::Arc<Exit>, Started) -> isize;
 
 static GUEST_MAIN: std::sync::OnceLock<GuestMain> = std::sync::OnceLock::new();
 
@@ -180,13 +165,16 @@ pub fn set_guest_main(main: GuestMain) {
 extern "C" fn guest_trampoline(arg: *mut c_void) -> *mut c_void {
     // SAFETY: `arg` is the creator's `Start`, live until `notify` (the
     // creator waits); the attributes are copied out before anything else.
-    let (attributes, mask) = unsafe {
+    let (attributes, mask, exit) = unsafe {
         let start = arg.cast::<Start>().cast_const();
-        ((*start).attributes, (*start).mask)
+        (
+            (*start).attributes,
+            (*start).mask,
+            std::sync::Arc::clone(&(*start).exit),
+        )
     };
-    super::signals::set_mask(&mask);
     let value = match GUEST_MAIN.get() {
-        Some(main) => main(attributes, Started(arg.cast_const())),
+        Some(main) => main(attributes, mask, exit, Started(arg.cast_const())),
         None => {
             Started(arg.cast_const()).notify(-1);
             0
@@ -196,15 +184,19 @@ extern "C" fn guest_trampoline(arg: *mut c_void) -> *mut c_void {
 }
 
 /// Starts a guest thread on `[stack, stack + size)` and waits until it has
-/// registered: its host thread and id, or an errno. The stack is the
-/// caller's promise, as for [`spawn`].
+/// registered: its host thread and id, or an errno. What this cannot check
+/// is the stack: the guest's `thread_creation_attributes` give it (as the
+/// system's kernel takes a user stack) or the loader allocated it (a
+/// `Mapping` kept until the thread is joined).
 pub fn spawn_guest(
     attributes: ThreadCreationAttributes,
     stack: *mut c_void,
     size: usize,
+    exit: std::sync::Arc<Exit>,
 ) -> Result<(Pthread, i32), i32> {
     let start = Start {
         attributes,
+        exit,
         mask: super::signals::guest_mask(),
         tid: AtomicI32::new(0),
         started: AtomicU32::new(0),

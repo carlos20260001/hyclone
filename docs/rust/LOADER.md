@@ -164,6 +164,57 @@ outside `sys` (§4).
   `exec` restores the guest's mask before `execve`, and `spawn` passes it
   to `posix_spawn`, so new images do not start blocked.
 
+### 3.1a What the review of 493199c changed
+
+- **Guest memory** is copied by the host kernel (`process_vm_readv`,
+  `process_vm_writev` on the process itself), as the system's kernel
+  copies user memory: a bad pointer is `B_BAD_ADDRESS`, never a fault in
+  the loader, and no reference is made to memory guest threads write.
+- **No loader lock is held across a servercall or a guest access**: the
+  profiler's lookups are made before its table is locked, a directory
+  stream is taken out of the table for a `readdir`, the semaphore table is
+  released before the guest's `usedSem` is written.
+- **A thread starts with every signal blocked**; the guest's mask comes
+  with the guest code (`jump::enter` sets it once the context is saved), so
+  the start-up (TLS, names, servercalls) cannot be interrupted by a guest
+  handler, and a kill before the guest code runs ends the thread at its
+  first wait instead of hanging its creator. Waiting to be resumed (at its
+  start, or stopped for the debugger) only `SIGKILLTHR` is open.
+- **`wait_for_thread`**: waiters wait on the thread's exit record (a futex
+  word the thread sets as it ends), interruptibly; the first that finds it
+  ended takes the record and is the only one to `pthread_join` and unmap
+  (`hyclone_loader_core::threads`, tested with two waiters).
+- **Waits left without the loader's code running** (a kill, or a guest
+  handler's `siglongjmp` out of a wait): a user mutex waiter killed in its
+  wait is marked gone by the kill handler, and `unblock` passes over gone
+  waiters; one left by a jump is taken out of the queue at the thread's
+  next mutex call or at its end. A servercall whose reply wait was left by
+  a jump is interrupted and its reply read and dropped at the thread's
+  next servercall. Both tell a handler's own call (which runs deeper on the
+  stack than the wait) from one after a jump (shallower) by the stack
+  address of the waiting frame: a handler on an alternate stack placed
+  above it would be taken for a jump (the heuristic's limit).
+- **The debugger write lock** is taken and released with signals blocked,
+  so a kill cannot come between them.
+- **Kill**: the connection is shut down, not closed, in the handler, and
+  closed by the thread itself afterwards, so a read in progress can never
+  use a number another thread was given meanwhile.
+- **Descriptors**: the loader's go into its range with one
+  `F_DUPFD_CLOEXEC` (no probe-then-`dup2` race); directory streams read a
+  loader-owned duplicate of the guest's descriptor, so `dupdir` no longer
+  closes and re-creates guest numbers.
+- **The nub thread** gets a stack of its own, freed when the next nub
+  joins it (the C++ loader reused one stack, which a nub still leaving it
+  could share with the next one).
+- **`leave`** restores MXCSR and the x87 control word as `enter` found
+  them; the commpage tables' size is asserted at compile time.
+- **The loader's TLS of a guest thread lives inside the guest's stack**:
+  glibc places a thread's TLS and descriptor at the top of a stack given
+  with `pthread_attr_setstack`. A guest that overruns its stack into the
+  top, or frees the stack before the thread ends, corrupts the loader's
+  data for that thread, as it would corrupt its own libroot's on the
+  system.
+
 ### 3.2 Threads end without unwinding
 
 `sys::jump::enter` saves the callee-saved registers and the stack pointer
@@ -199,14 +250,18 @@ semaphore queue was never given up: `sem_acquire_test1`).
 
 `process::fork` takes the reserved-range lock (unless the caller holds
 it) and every `SignalMutex` in the order `locks.rs` documents, forks, and
-releases them in both processes. In the child, the other threads' records
+releases them in both processes; in the child, the forking thread's new id
+becomes the owner of the raw locks it held. The guest's subsystem locks
+are not taken: one another thread held stays held in the child, as a user
+mutex held by another thread does in the system's forked child (taking
+them could wait for ever on a guest that holds one for long). In the child, the other threads' records
 and user mutex waiters are dropped, the debugger is reset, the thread id
 slot set, a connection made (`wait_for_fork_unlock`), a request thread
 started and the shared areas mapped again from their files.
 
 ## 4. The `unsafe` inventory
 
-**Total: 93 sites** (2026-12-23), all in `crates/haiku-loader/src/sys/`;
+**Total: 100 sites** (2026-12-23, after the review of 493199c), all in `crates/haiku-loader/src/sys/`;
 `hyclone-loader-core` has none (`forbid(unsafe_code)`), and the rest of
 `haiku-loader` denies `unsafe_code`. A site is an `unsafe` block, an
 `unsafe impl`, an `#[unsafe(...)]` attribute, an `unsafe extern "C" fn`
@@ -220,28 +275,31 @@ Why each kind cannot be safe:
 | Module | Sites | What | Why `unsafe` |
 |---|---|---|---|
 | `sys/proc.rs` | 25 | C library calls: ids, `fork`, `execve`, `posix_spawn`, `waitid`, pidfd `poll`, clocks, `localtime_r`, `getrusage`, `sysconf`, `uname`, `sem_open`, the pty calls, `_exit`, `prctl`; the variadic `printf` hostcall over `vdprintf` | foreign functions; `fork` duplicates the process with other threads' state |
-| `sys/dl.rs` | 12 | `dlopen`/`dlsym`/`dladdr` of runtime_loader, entering it, the `test_executable` hook written into its export, calls of monika's `_moni_clone_area` and `_moni_set_area_protection` | foreign code and transmuted symbol addresses; writing another image's data |
-| `sys/thread.rs` | 9 | `pthread_create` on the guest's stack, joins, names, the thread's own stack, the start hand-off on the creator's stack, raw `SYS_exit` | foreign calls; a pointer to the creator's frame shared until the new thread signals |
-| `sys/dir.rs` | 8 | `fdopendir`, `readdir`, `telldir`/`seekdir`/`rewinddir`, `closedir`, `dup`, `dup2`; `Send` for `DIR*` | foreign calls on a C stream pointer |
-| `sys/sock.rs` | 7 | `socket`/`connect`, `read`, `write`, `close`, moving a descriptor high (`dup2`, `fcntl`), `pipe2` | foreign calls; async-signal-safe paths cannot use `std::net` |
-| `sys/signals.rs` | 7 | `pthread_sigmask`, `sigaction`, `tgkill`, the empty `sigset_t` constant | foreign calls; a zeroed C struct |
-| `sys/mem.rs` | 7 | `mmap` (anonymous, and `MAP_FIXED` over a forked child's copy of a shared area), `mprotect`, `munmap`, `process_vm_readv` of the process itself, writes into the loader's own fresh mappings | raw memory |
-| `sys/guest.rs` | 7 | reads and writes through guest pointers (values, byte ranges, strings), the guest's mutex word as an `AtomicI32` | pointers only the guest can vouch for, as a kernel takes user pointers |
+| `sys/dl.rs` | 12 | `dlopen`/`dlsym`/`dladdr` of runtime_loader, entering it, the `test_executable` hook and the original it keeps, calls of monika's `_moni_clone_area` and `_moni_set_area_protection` looked up by name inside the call | foreign code and transmuted symbol addresses; writing another image's data |
+| `sys/dir.rs` | 11 | a loader-owned duplicate of a guest descriptor (`F_DUPFD_CLOEXEC`), `fdopendir`, `readdir`, `telldir`/`seekdir`/`rewinddir`, `closedir`, closing a guest descriptor on monika's request; `Send` for `DIR*` | foreign calls on a C stream pointer and descriptor numbers |
+| `sys/sock.rs` | 9 | `socket`/`connect`, `read`, `write`, owned `Conn` close, `F_DUPFD_CLOEXEC` into the loader's range, `pipe2`, `shutdown` of the thread's connection | foreign calls; async-signal-safe paths cannot use `std::net` |
+| `sys/guest.rs` | 9 | copies in and out of guest memory with `process_vm_readv`/`writev` on the process itself, the `Plain` marker for what may be copied in, the guest's mutex word as an `AtomicI32` | guest pointers (only the kernel can check them; it does here) |
+| `sys/thread.rs` | 8 | `pthread_create` on the guest's stack, a single `pthread_join` (the handle is consumed), names, the thread's own stack, the start hand-off on the creator's stack | foreign calls; a pointer to the creator's frame shared until the new thread signals |
+| `sys/signals.rs` | 8 | `pthread_sigmask`, `sigaction`, `tgkill`, the empty `sigset_t` constant, the kill-only mask | foreign calls; a zeroed C struct |
+| `sys/mem.rs` | 6 | the loader's own `Mapping` (`mmap`, `mprotect`, writes, `munmap`, each checked against the mapping), `MAP_FIXED` of a shared area's file over pages `/proc/self/maps` shows mapped | raw memory |
 | `sys/tls.rs` | 4 | the guest's TLS slots and `user_thread` in the loader's TLS | raw pointers into thread-local storage handed to guest code |
-| `sys/jump.rs` | 3 | entering guest code and leaving it (`global_asm!`), and their declarations | assembly; leaving abandons frames |
-| `sys/futex.rs` | 3 | `FUTEX_WAIT`, `FUTEX_WAKE` (on a word, and on an address only) | raw system calls |
+| `sys/futex.rs` | 4 | `FUTEX_WAIT`, `FUTEX_WAKE` (on a word, and on an address only), marking a killed thread's mutex waiter gone | raw system calls; an address kept alive by an abandoned frame |
+| `sys/jump.rs` | 3 | entering guest code (saving the context and the floating-point control state, then setting the guest's mask) and leaving it (`global_asm!`), and their declarations | assembly; leaving abandons frames |
 | `sys/entry.rs` | 1 | `#[unsafe(no_mangle)] main` | the C entry point of a `no_main` binary |
 
 | Site | In | SAFETY (first line) |
 |---|---|---|
-| `crates/haiku-loader/src/sys/dir.rs:13` | `-` | a DIR is only used under the directory table's lock, one thread |
-| `crates/haiku-loader/src/sys/dir.rs:28` | `open` | fdopendir takes the descriptor; null on failure. |
-| `crates/haiku-loader/src/sys/dir.rs:36` | `read` | `self.0` is a live stream; readdir's entry is valid until |
-| `crates/haiku-loader/src/sys/dir.rs:52` | `seek` | a live stream and a position telldir gave for it. |
-| `crates/haiku-loader/src/sys/dir.rs:58` | `rewind` | a live stream. |
-| `crates/haiku-loader/src/sys/dir.rs:66` | `drop` | the stream is live and dropped once; closedir also closes |
-| `crates/haiku-loader/src/sys/dir.rs:73` | `dup` | dup creates a new descriptor or fails. |
-| `crates/haiku-loader/src/sys/dir.rs:80` | `dup2` | dup2 replaces `to` with a copy of `from`; both are the |
+| `crates/haiku-loader/src/sys/dir.rs:18` | `-` | a DIR is used by one thread at a time: the directory table hands |
+| `crates/haiku-loader/src/sys/dir.rs:34` | `duplicate` | sysconf has no preconditions. |
+| `crates/haiku-loader/src/sys/dir.rs:37` | `duplicate` | F_DUPFD_CLOEXEC creates a new descriptor, owned from here. |
+| `crates/haiku-loader/src/sys/dir.rs:39` | `duplicate` | `copy` is a new descriptor nothing else owns. |
+| `crates/haiku-loader/src/sys/dir.rs:49` | `open` | fdopendir takes the descriptor, owned (given up by `fd`); |
+| `crates/haiku-loader/src/sys/dir.rs:53` | `open` | `raw` was given up by `fd` and fdopendir did not take |
+| `crates/haiku-loader/src/sys/dir.rs:63` | `read` | `self.0` is a live stream; readdir's entry is valid until |
+| `crates/haiku-loader/src/sys/dir.rs:79` | `seek` | a live stream and a position telldir gave for it. |
+| `crates/haiku-loader/src/sys/dir.rs:85` | `rewind` | a live stream. |
+| `crates/haiku-loader/src/sys/dir.rs:93` | `drop` | the stream is live and dropped once; closedir closes the |
+| `crates/haiku-loader/src/sys/dir.rs:107` | `close_guest` | a guest descriptor below the loader's range, closed on the |
 | `crates/haiku-loader/src/sys/dl.rs:27` | `-` | the handle and the addresses inside runtime_loader stay valid |
 | `crates/haiku-loader/src/sys/dl.rs:29` | `-` | as above; nothing in `Runtime` is mutated after `open`. |
 | `crates/haiku-loader/src/sys/dl.rs:34` | `dlerror` | dlerror returns null or a string valid until the next dl call |
@@ -249,32 +307,34 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/dl.rs:69` | `open` | dlopen of HyClone's own runtime_loader, a shared object |
 | `crates/haiku-loader/src/sys/dl.rs:77` | `open` | a zeroed Dl_info is valid; dladdr fills it for an address |
 | `crates/haiku-loader/src/sys/dl.rs:92` | `open` | the `runtime_loader` symbol is the entry function with |
-| `crates/haiku-loader/src/sys/dl.rs:112` | `hook_test_executable` | `export` is `__gRuntimeLoader`, a pointer to runtime_loader's |
-| `crates/haiku-loader/src/sys/dl.rs:133` | `run` | the entry of runtime_loader, given the arguments block and |
-| `crates/haiku-loader/src/sys/dl.rs:141` | `call_test_executable` | `f` is runtime_loader's own test_executable; the arguments are |
-| `crates/haiku-loader/src/sys/dl.rs:159` | `call_clone_area` | `f` is runtime_loader's `_moni_clone_area` (found by name), |
-| `crates/haiku-loader/src/sys/dl.rs:172` | `call_set_area_protection` | `f` is runtime_loader's `_moni_set_area_protection`, found by |
+| `crates/haiku-loader/src/sys/dl.rs:108` | `hook_test_executable` | `export` is `__gRuntimeLoader`, a pointer to runtime_loader's |
+| `crates/haiku-loader/src/sys/dl.rs:143` | `clone_area` | `f` is runtime_loader's `_moni_clone_area`, found by name |
+| `crates/haiku-loader/src/sys/dl.rs:158` | `set_area_protection` | `f` is runtime_loader's `_moni_set_area_protection`, |
+| `crates/haiku-loader/src/sys/dl.rs:167` | `run` | the entry of runtime_loader, given the arguments block and |
+| `crates/haiku-loader/src/sys/dl.rs:181` | `original_test_executable` | `f` is the function runtime_loader's export held, with this |
 | `crates/haiku-loader/src/sys/entry.rs:9` | `-` | the one `main` symbol of the link: the binary is no_main, so the |
 | `crates/haiku-loader/src/sys/futex.rs:28` | `wait` | `word` is a live AtomicU32 (a u32 in memory) for the call; the |
 | `crates/haiku-loader/src/sys/futex.rs:51` | `wake_address` | FUTEX_WAKE takes the address as a key and reads no memory. |
 | `crates/haiku-loader/src/sys/futex.rs:65` | `wake` | `word` is a live AtomicU32 for the call; FUTEX_WAKE reads |
-| `crates/haiku-loader/src/sys/guest.rs:23` | `read` | not null; that it is a valid, aligned T is the guest's |
-| `crates/haiku-loader/src/sys/guest.rs:33` | `write` | not null; the guest promises room for a T there. |
-| `crates/haiku-loader/src/sys/guest.rs:47` | `bytes` | not null and len fits an isize; that len bytes are readable |
-| `crates/haiku-loader/src/sys/guest.rs:60` | `write_bytes` | not null; the guest promises data.len() writable bytes, which |
-| `crates/haiku-loader/src/sys/guest.rs:75` | `cstr` | not null; the guest promises a terminated string, read one |
-| `crates/haiku-loader/src/sys/guest.rs:82` | `cstr` | the next byte of the same string (not past its |
-| `crates/haiku-loader/src/sys/guest.rs:131` | `atomic` | non-null and aligned (checked by `new`); the guest's |
-| `crates/haiku-loader/src/sys/jump.rs:65` | `-` | both functions are defined by the global_asm! above, with these |
-| `crates/haiku-loader/src/sys/jump.rs:87` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
-| `crates/haiku-loader/src/sys/jump.rs:110` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
-| `crates/haiku-loader/src/sys/mem.rs:11` | `map_anonymous` | a new mapping at an address the kernel chooses; it cannot |
-| `crates/haiku-loader/src/sys/mem.rs:21` | `protect` | mprotect only changes page permissions of the caller's own |
-| `crates/haiku-loader/src/sys/mem.rs:29` | `unmap` | the caller's own mapping, unused from now on (see above). |
-| `crates/haiku-loader/src/sys/mem.rs:40` | `map_file_over` | MAP_FIXED replaces the child's copy of the area, which only |
-| `crates/haiku-loader/src/sys/mem.rs:69` | `copy_own` | the local iovec covers `out`, live and len bytes long; the |
-| `crates/haiku-loader/src/sys/mem.rs:84` | `fill` | the caller's own fresh mapping, large enough (see above); the |
-| `crates/haiku-loader/src/sys/mem.rs:99` | `put` | the caller's own mapping with room for a T at offset (see |
+| `crates/haiku-loader/src/sys/futex.rs:83` | `leave_waiter` | `waiter` is the address of an `Arc<Waiter>`'s value, kept alive |
+| `crates/haiku-loader/src/sys/guest.rs:34` | `read_into` | the local iovec covers `len` writable bytes at `buf` (the |
+| `crates/haiku-loader/src/sys/guest.rs:56` | `write_from` | the local iovec covers `len` readable bytes at `data` (the |
+| `crates/haiku-loader/src/sys/guest.rs:70` | `write_from` | integers and raw pointers accept every bit pattern. |
+| `crates/haiku-loader/src/sys/guest.rs:72` | `write_from` | as above. |
+| `crates/haiku-loader/src/sys/guest.rs:74` | `write_from` | as above. |
+| `crates/haiku-loader/src/sys/guest.rs:76` | `write_from` | as above. |
+| `crates/haiku-loader/src/sys/guest.rs:80` | `write_from` | plain integers and raw pointers, and an `Option` of a function |
+| `crates/haiku-loader/src/sys/guest.rs:92` | `read` | all size_of::<T>() bytes were written by the read, and |
+| `crates/haiku-loader/src/sys/guest.rs:196` | `atomic` | non-null, aligned and mapped (checked by `new`, see there |
+| `crates/haiku-loader/src/sys/jump.rs:83` | `-` | both functions are defined by the global_asm! above, with these |
+| `crates/haiku-loader/src/sys/jump.rs:112` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
+| `crates/haiku-loader/src/sys/jump.rs:135` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
+| `crates/haiku-loader/src/sys/mem.rs:26` | `anonymous` | a new mapping at an address the kernel chooses; it cannot |
+| `crates/haiku-loader/src/sys/mem.rs:56` | `protect` | a range of this mapping (checked); mprotect changes page |
+| `crates/haiku-loader/src/sys/mem.rs:67` | `fill` | a range of this mapping (checked), which only the loader |
+| `crates/haiku-loader/src/sys/mem.rs:84` | `put` | room for a T at offset inside this mapping (checked); |
+| `crates/haiku-loader/src/sys/mem.rs:98` | `unmap` | the loader's own mapping, given up here: `self` is |
+| `crates/haiku-loader/src/sys/mem.rs:122` | `map_file_over` | MAP_FIXED replaces mapped pages of the child's (checked |
 | `crates/haiku-loader/src/sys/proc.rs:9` | `pid` | getpid has no preconditions. |
 | `crates/haiku-loader/src/sys/proc.rs:15` | `tid` | gettid has no preconditions. |
 | `crates/haiku-loader/src/sys/proc.rs:21` | `ids` | the id getters have no preconditions. |
@@ -299,30 +359,32 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/proc.rs:345` | `exit` | _exit ends the process; nothing of it runs again. |
 | `crates/haiku-loader/src/sys/proc.rs:350` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
 | `crates/haiku-loader/src/sys/proc.rs:364` | `printf` | an unsafe function: its contract is the # Safety section above, |
-| `crates/haiku-loader/src/sys/proc.rs:370` | `printf` | the caller's printf contract (above); vdprintf only formats |
+| `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | the caller's printf contract (above); vdprintf only formats |
 | `crates/haiku-loader/src/sys/signals.rs:13` | `EMPTY` | sigset_t is an array of integers; all zero bits is the empty set |
 | `crates/haiku-loader/src/sys/signals.rs:35` | `blockable` | `set` is a local sigset_t; sigfillset and sigdelset only |
-| `crates/haiku-loader/src/sys/signals.rs:49` | `block` | both pointers are to live locals or the caller's set for the |
-| `crates/haiku-loader/src/sys/signals.rs:56` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
-| `crates/haiku-loader/src/sys/signals.rs:126` | `guest_mask` | a null set only reads the mask into the local `old`. |
-| `crates/haiku-loader/src/sys/signals.rs:139` | `install` | the action is fully initialised (zeroed, then the handler, a |
-| `crates/haiku-loader/src/sys/signals.rs:154` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
-| `crates/haiku-loader/src/sys/sock.rs:23` | `new` | sockaddr_un is plain integers; all zero is a valid value. |
-| `crates/haiku-loader/src/sys/sock.rs:40` | `connect` | socket creates a new descriptor this function owns; connect |
-| `crates/haiku-loader/src/sys/sock.rs:64` | `send_all` | `rest` is a live buffer for the call. |
-| `crates/haiku-loader/src/sys/sock.rs:77` | `receive` | `buf` is a live, writable buffer for the call. |
-| `crates/haiku-loader/src/sys/sock.rs:88` | `close` | the caller's own descriptor, not used after this. |
-| `crates/haiku-loader/src/sys/sock.rs:98` | `move_high` | sysconf, fcntl(F_GETFD) probe descriptor numbers; dup2 onto a |
-| `crates/haiku-loader/src/sys/sock.rs:120` | `pipe` | pipe2 writes two descriptors into the local array. |
-| `crates/haiku-loader/src/sys/thread.rs:29` | `spawn` | the attributes are initialised, used for the one create and |
-| `crates/haiku-loader/src/sys/thread.rs:57` | `spawn_loader_thread` | default attributes; `start` is a loader function and `arg` |
-| `crates/haiku-loader/src/sys/thread.rs:62` | `spawn_loader_thread` | a thread just created, never joined. |
-| `crates/haiku-loader/src/sys/thread.rs:73` | `join` | a joinable thread (see above); the value slot is a local. |
-| `crates/haiku-loader/src/sys/thread.rs:99` | `set_name` | names the calling thread with a terminated string. |
-| `crates/haiku-loader/src/sys/thread.rs:107` | `own_stack` | pthread_getattr_np initialises the attributes of the calling |
-| `crates/haiku-loader/src/sys/thread.rs:126` | `exit_now` | SYS_exit ends only the calling thread; it never returns. |
-| `crates/haiku-loader/src/sys/thread.rs:160` | `notify` | the creator waits in `spawn_guest` until `started` is 1, |
-| `crates/haiku-loader/src/sys/thread.rs:183` | `guest_trampoline` | `arg` is the creator's `Start`, live until `notify` (the |
+| `crates/haiku-loader/src/sys/signals.rs:49` | `kill_only` | `set` is a local sigset_t; sigdelset only writes into it. |
+| `crates/haiku-loader/src/sys/signals.rs:63` | `block` | both pointers are to live locals or the caller's set for the |
+| `crates/haiku-loader/src/sys/signals.rs:70` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
+| `crates/haiku-loader/src/sys/signals.rs:140` | `guest_mask` | a null set only reads the mask into the local `old`. |
+| `crates/haiku-loader/src/sys/signals.rs:153` | `install` | the action is fully initialised (zeroed, then the handler, a |
+| `crates/haiku-loader/src/sys/signals.rs:168` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
+| `crates/haiku-loader/src/sys/sock.rs:28` | `new` | sockaddr_un is plain integers; all zero is a valid value. |
+| `crates/haiku-loader/src/sys/sock.rs:55` | `close` | the loader's own descriptor, owned by `self`, which is |
+| `crates/haiku-loader/src/sys/sock.rs:63` | `floor` | sysconf has no preconditions. |
+| `crates/haiku-loader/src/sys/sock.rs:74` | `adopt` | `fd` is a descriptor the caller just created and hands over; |
+| `crates/haiku-loader/src/sys/sock.rs:89` | `connect` | socket creates a new descriptor this function owns; connect |
+| `crates/haiku-loader/src/sys/sock.rs:113` | `send_all` | `rest` is a live buffer for the call. |
+| `crates/haiku-loader/src/sys/sock.rs:126` | `receive` | `buf` is a live, writable buffer for the call. |
+| `crates/haiku-loader/src/sys/sock.rs:139` | `pipe` | pipe2 writes two new descriptors, owned from here, into the |
+| `crates/haiku-loader/src/sys/sock.rs:177` | `shutdown` | shutdown acts on the slot's own socket and touches no |
+| `crates/haiku-loader/src/sys/thread.rs:30` | `spawn` | the attributes are initialised, used for the one create and |
+| `crates/haiku-loader/src/sys/thread.rs:58` | `spawn_loader_thread` | default attributes; `start` is a loader function and `arg` |
+| `crates/haiku-loader/src/sys/thread.rs:63` | `spawn_loader_thread` | a thread just created, never joined. |
+| `crates/haiku-loader/src/sys/thread.rs:74` | `join` | a joinable thread, joined only here (`Pthread` is not |
+| `crates/haiku-loader/src/sys/thread.rs:89` | `set_name` | names the calling thread with a terminated string. |
+| `crates/haiku-loader/src/sys/thread.rs:97` | `own_stack` | pthread_getattr_np initialises the attributes of the calling |
+| `crates/haiku-loader/src/sys/thread.rs:142` | `notify` | the creator waits in `spawn_guest` until `started` is 1, |
+| `crates/haiku-loader/src/sys/thread.rs:168` | `guest_trampoline` | `arg` is the creator's `Start`, live until `notify` (the |
 | `crates/haiku-loader/src/sys/tls.rs:50` | `slot` | `slots()` is this thread's live array; `index` is in bounds, |
 | `crates/haiku-loader/src/sys/tls.rs:61` | `init` | `user` and the slots are this thread's TLS, not yet given to |
 | `crates/haiku-loader/src/sys/tls.rs:101` | `tls_get` | an in-bounds slot of this thread's array. |
@@ -386,6 +448,16 @@ Each is the system's behaviour where the loader emulates the kernel
 18. `tls_get` and `tls_set` outside the 64 slots answer null and do
     nothing (the C++ loader indexed past the array).
 19. Id map handles are numbers, not heap pointers.
+21. `wait_for_thread` on a thread of the team lets any number of waiters
+    wait and gives each the exit value (`thread.cpp:wait_for_thread_etc`);
+    the wait is interruptible (`B_INTERRUPTED`) and ends with
+    `B_TIMED_OUT`, or `B_WOULD_BLOCK` for a zero timeout (returned as the
+    host errnos monika converts; the C++ loader let one waiter
+    `pthread_join`). A waiter that comes after the thread was reclaimed
+    gets `ESRCH` as before, where the kernel would still find it among the
+    team's dead threads.
+22. Bad guest pointers in hostcalls answer `B_BAD_ADDRESS` (`-EFAULT` for
+    the hostcalls whose errors monika converts); the C++ loader faulted.
 20. The program's `user_space_program_args` is fully set
     (`disable_user_addons` was uninitialised); names are cut to their
     fields (the C++ `strcpy` could overflow them).

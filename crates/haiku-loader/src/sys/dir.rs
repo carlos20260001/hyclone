@@ -1,15 +1,20 @@
 //! Host directory streams for the guest's `readdir` (`loader_readdir.cpp`).
+//!
+//! A stream reads a duplicate of the guest's descriptor that the loader
+//! owns (sharing its offset, as the guest's own stream would), so closing a
+//! stream never closes a number the guest or another thread may hold.
 
-use std::{ffi::CStr, os::fd::RawFd};
+use std::{
+    ffi::CStr,
+    os::fd::{IntoRawFd, OwnedFd},
+};
 
-/// An open host directory stream over a guest descriptor. The stream owns
-/// the descriptor once opened (closing it closes the descriptor), as
-/// `fdopendir` does.
+/// An open host directory stream over a loader-owned descriptor.
 #[derive(Debug)]
 pub struct Dir(*mut libc::DIR);
 
-// SAFETY: a DIR is only used under the directory table's lock, one thread
-// at a time.
+// SAFETY: a DIR is used by one thread at a time: the directory table hands
+// a stream out to one caller (`dirs.rs`).
 unsafe impl Send for Dir {}
 
 /// An entry read from a stream: its name and the position before it.
@@ -21,12 +26,34 @@ pub struct Entry {
     pub before: libc::c_long,
 }
 
+/// A duplicate of the guest's descriptor `fd` in the loader's range (above
+/// the guest's descriptors), close-on-exec; `None` if `fd` is not open.
+/// Duplicating any number is harmless: the copy is the loader's own.
+pub fn duplicate(fd: i32) -> Option<OwnedFd> {
+    // SAFETY: sysconf has no preconditions.
+    let max = i32::try_from(unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }).unwrap_or(1024);
+    let floor = max.saturating_sub(1024).max(64);
+    // SAFETY: F_DUPFD_CLOEXEC creates a new descriptor, owned from here.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, floor) };
+    // SAFETY: `copy` is a new descriptor nothing else owns.
+    (copy >= 0).then(|| unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(copy) })
+}
+
 impl Dir {
-    /// `fdopendir(fd)`; `None` if `fd` is not a directory.
-    pub fn open(fd: RawFd) -> Option<Self> {
-        // SAFETY: fdopendir takes the descriptor; null on failure.
-        let dir = unsafe { libc::fdopendir(fd) };
-        (!dir.is_null()).then_some(Self(dir))
+    /// `fdopendir` over `fd`, which the stream then owns; `None` if it is
+    /// not a directory.
+    pub fn open(fd: OwnedFd) -> Option<Self> {
+        let raw = fd.into_raw_fd();
+        // SAFETY: fdopendir takes the descriptor, owned (given up by `fd`);
+        // on failure it stays open and is closed here.
+        let dir = unsafe { libc::fdopendir(raw) };
+        if dir.is_null() {
+            // SAFETY: `raw` was given up by `fd` and fdopendir did not take
+            // it.
+            unsafe { libc::close(raw) };
+            return None;
+        }
+        Some(Self(dir))
     }
 
     /// The next entry, or `None` at the end.
@@ -61,21 +88,21 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        // SAFETY: the stream is live and dropped once; closedir also closes
-        // its descriptor, as the C++ loader's table did.
+        // SAFETY: the stream is live and dropped once; closedir closes the
+        // loader's own duplicate.
         unsafe { libc::closedir(self.0) };
     }
 }
 
-/// `dup(fd)`.
-pub fn dup(fd: RawFd) -> RawFd {
-    // SAFETY: dup creates a new descriptor or fails.
-    unsafe { libc::dup(fd) }
-}
-
-/// `dup2(from, to)`.
-pub fn dup2(from: RawFd, to: RawFd) {
-    // SAFETY: dup2 replaces `to` with a copy of `from`; both are the
-    // guest's numbers, as in the C++ loader's dupdir.
-    unsafe { libc::dup2(from, to) };
+/// Closes the guest's descriptor `fd`, as monika's `close` asks when it had
+/// a stream (`closedir` closed it in the C++ loader). The number is the
+/// guest's: closing it is the guest's own request, and the loader's
+/// descriptors are refused (they are in the protected range, `limit`).
+pub fn close_guest(fd: i32, limit: i32) -> bool {
+    if fd < 0 || fd >= limit {
+        return false;
+    }
+    // SAFETY: a guest descriptor below the loader's range, closed on the
+    // guest's request; no loader object owns it.
+    unsafe { libc::close(fd) == 0 }
 }

@@ -22,7 +22,7 @@ mod sys;
 mod threads;
 
 use std::{
-    ffi::{CStr, c_char, c_int, c_void},
+    ffi::{c_char, c_int},
     io::Write,
     sync::OnceLock,
 };
@@ -50,9 +50,9 @@ const COMMPAGE_SIGNATURE: u64 = 0x434F_4D4D;
 
 static RUNTIME: OnceLock<dl::Runtime> = OnceLock::new();
 
-/// A symbol of runtime_loader (monika's functions).
-pub fn runtime_symbol(name: &CStr) -> Option<*mut c_void> {
-    RUNTIME.get().and_then(|r| r.symbol(name))
+/// The opened runtime_loader (set before any guest code runs).
+pub fn runtime() -> Option<&'static dl::Runtime> {
+    RUNTIME.get()
 }
 
 fn usize_of(v: i32) -> usize {
@@ -102,31 +102,35 @@ fn register_image(
     )
 }
 
+// The hostcall and servercall tables fit the extended page.
+const _: () = assert!(
+    size_of::<HostcallTable>() + 8 * hyclone_proto::ServercallId::COUNT
+        <= EXTENDED_COMMPAGE_SIZE as usize
+);
+
 /// The commpage and the extended page after it (`loader_commpage.cpp`).
-fn make_commpage() -> Option<*mut c_void> {
+fn make_commpage() -> Option<mem::Mapping> {
     let total = usize_of(COMMPAGE_SIZE).checked_add(usize_of(EXTENDED_COMMPAGE_SIZE))?;
-    let page = mem::map_anonymous(total, libc::PROT_READ | libc::PROT_WRITE, false)?;
+    let page = mem::Mapping::anonymous(total, libc::PROT_READ | libc::PROT_WRITE, false)?;
     let entry = |i: i32| usize_of(i).saturating_mul(8);
     let real_time_data = usize_of(COMMPAGE_TABLE_ENTRIES).saturating_mul(8);
-    mem::put(page, entry(COMMPAGE_ENTRY_MAGIC), COMMPAGE_SIGNATURE);
-    mem::put(
-        page,
-        entry(COMMPAGE_ENTRY_VERSION),
-        u64::from(COMMPAGE_VERSION.cast_unsigned()),
-    );
-    mem::put(
-        page,
-        entry(COMMPAGE_ENTRY_REAL_TIME_DATA),
-        u64::try_from(real_time_data).unwrap_or(0),
-    );
+    let hostcalls_at = usize_of(EXTENDED_COMMPAGE_HOSTCALLS_OFFSET);
+    let servercalls_at = hostcalls_at.saturating_add(size_of::<HostcallTable>());
     // The real-time data's conversion factor and offset stay 0 (stubbed),
     // as the fresh mapping has them.
-    let hostcalls_at = usize_of(EXTENDED_COMMPAGE_HOSTCALLS_OFFSET);
-    mem::put(page, hostcalls_at, hostcalls::table());
-    let servercalls_at = hostcalls_at.saturating_add(size_of::<HostcallTable>());
-    mem::put(page, servercalls_at, servercalls::table());
-    mem::protect(page, usize_of(COMMPAGE_SIZE), libc::PROT_READ);
-    Some(page)
+    let ok = page.put(entry(COMMPAGE_ENTRY_MAGIC), COMMPAGE_SIGNATURE)
+        && page.put(
+            entry(COMMPAGE_ENTRY_VERSION),
+            u64::from(COMMPAGE_VERSION.cast_unsigned()),
+        )
+        && page.put(
+            entry(COMMPAGE_ENTRY_REAL_TIME_DATA),
+            u64::try_from(real_time_data).unwrap_or(0),
+        )
+        && page.put(hostcalls_at, hostcalls::table())
+        && page.put(servercalls_at, servercalls::table())
+        && page.protect(0, usize_of(COMMPAGE_SIZE), libc::PROT_READ);
+    ok.then_some(page)
 }
 
 fn os(bytes: &[u8]) -> &std::ffi::OsStr {
@@ -369,9 +373,9 @@ pub fn run(argc: c_int, argv: *const *const c_char, envp: *const *const c_char) 
     register_image(
         b"commpage",
         B_SYSTEM_IMAGE,
-        commpage.addr(),
+        commpage.address(),
         usize_of(COMMPAGE_SIZE),
-        commpage.addr().saturating_add(usize_of(COMMPAGE_SIZE)),
+        commpage.address().saturating_add(usize_of(COMMPAGE_SIZE)),
         usize_of(EXTENDED_COMMPAGE_SIZE),
     );
     let runtime = match load_runtime(vchroot) {
@@ -388,9 +392,7 @@ pub fn run(argc: c_int, argv: *const *const c_char, envp: *const *const c_char) 
         return fail("Failed to initialize requests");
     }
     // Host programs can be exec'd too.
-    if let Some(original) = runtime.hook_test_executable(process::test_executable) {
-        process::set_test_executable(original);
-    }
+    runtime.hook_test_executable(process::test_executable);
 
     // The program's arguments and environment.
     let path = args::guest_path(
@@ -403,14 +405,15 @@ pub fn run(argc: c_int, argv: *const *const c_char, envp: *const *const c_char) 
     let Some(block_size) = args::block_size(&options.program, &guest_env) else {
         return fail("Arguments too large");
     };
-    let Some(block) = mem::map_anonymous(block_size, libc::PROT_READ | libc::PROT_WRITE, false)
+    let Some(block) =
+        mem::Mapping::anonymous(block_size, libc::PROT_READ | libc::PROT_WRITE, false)
     else {
         return fail("Failed to map the arguments");
     };
-    let Some(built) = args::build(block.addr(), &options.program, &guest_env) else {
+    let Some(built) = args::build(block.address(), &options.program, &guest_env) else {
         return fail("Arguments too large");
     };
-    mem::fill(block, 0, &built.bytes);
+    block.fill(0, &built.bytes);
     let first = options.program.first().cloned().unwrap_or_default();
     let mut program_args = ProgramArgs {
         program_name: [0; 32],
@@ -419,8 +422,8 @@ pub fn run(argc: c_int, argv: *const *const c_char, envp: *const *const c_char) 
         error_token: u32::try_from(options.error_token & 0xffff_ffff).unwrap_or(0),
         arg_count: i32::try_from(built.arg_count).unwrap_or(0),
         env_count: i32::try_from(built.env_count).unwrap_or(0),
-        args: block.cast(),
-        env: block.wrapping_byte_add(built.env_offset).cast(),
+        args: block.ptr().cast(),
+        env: block.ptr().wrapping_byte_add(built.env_offset).cast(),
         umask: (options.umask & 0xffff_ffff).try_into().unwrap_or(u32::MAX),
         disable_user_addons: false,
     };
@@ -453,10 +456,10 @@ pub fn run(argc: c_int, argv: *const *const c_char, envp: *const *const c_char) 
     register_existing_fds(vchroot);
     register_process(&options.program);
     threads::register_thread(b"", None, false);
-    register_builtin_areas(&first, commpage.addr(), (block.addr(), block_size));
+    register_builtin_areas(&first, commpage.address(), (block.address(), block_size));
     register_groups();
 
-    let status = runtime.run((&raw mut program_args).cast(), commpage);
+    let status = runtime.run((&raw mut program_args).cast(), commpage.ptr());
     let _ = writeln!(std::io::stdout(), "Runtime loader returned: {status}");
     let _ = std::io::stdout().flush();
     proc::exit(status)

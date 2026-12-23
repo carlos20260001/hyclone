@@ -4,9 +4,13 @@
 //! handler never runs on top of a held lock; [`RawLock`] is a lock the
 //! guest holds across calls (a subsystem lock, the reserved-range lock),
 //! with no guard. Lock order, outermost first, which `fork` follows:
-//! the reserved-range lock, then the directory table, the user mutex table,
-//! the thread table, the semaphore table, the id maps, the debugger's
-//! state, the subsystem table. No lock is held across a wait.
+//! the reserved-range lock, then the reservations, the directory table, the
+//! user mutex table, the thread table, the semaphore table, the id maps, the
+//! debugger's state, its profiles, the unhandled-message set, the subsystem
+//! table. The subsystem locks themselves are the guest's and are not taken
+//! (one held by another thread stays held in the child, as a user mutex
+//! would). No `SignalMutex` is held across a wait or a servercall; the
+//! reserved-range lock is monika's and spans its calls.
 
 use std::sync::{
     Mutex, MutexGuard, PoisonError,
@@ -96,6 +100,14 @@ impl RawLock {
         if self.state.swap(0, Ordering::Release) == 2 {
             futex::wake(&self.state, 1);
         }
+    }
+
+    /// In a forked child: a lock the forking thread (`parent`) held is now
+    /// held by the child's thread (`child`).
+    pub fn rebind(&self, parent: i32, child: i32) {
+        let _ = self
+            .owner
+            .compare_exchange(parent, child, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     /// Whether the calling thread holds the lock.

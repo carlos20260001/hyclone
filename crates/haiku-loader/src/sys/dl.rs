@@ -96,23 +96,19 @@ impl Runtime {
         })
     }
 
-    /// A symbol of runtime_loader (monika's `_moni_*` functions).
-    pub fn symbol(&self, name: &CStr) -> Option<*mut c_void> {
-        symbol(self.handle, name).ok()
-    }
-
-    /// Replaces `rld_export::test_executable` with `hook`, returning the
-    /// original. Cannot check runtime_loader's export layout beyond the
-    /// pinned header (`runtime_loader.h`, the hook at offset 64).
-    pub fn hook_test_executable(&self, hook: TestExecutable) -> Option<TestExecutable> {
+    /// Replaces `rld_export::test_executable` with `hook`, keeping the
+    /// original for [`original_test_executable`]. Cannot check
+    /// runtime_loader's export layout beyond the pinned header
+    /// (`runtime_loader.h`, the hook at offset 64).
+    pub fn hook_test_executable(&self, hook: extern "C" fn(*const c_char, *mut c_char) -> i32) {
         // SAFETY: `export` is `__gRuntimeLoader`, a pointer to runtime_loader's
         // rld_export, set by its static initialisation; the slot at
         // RLD_TEST_EXECUTABLE holds a function of this type. Written before
         // any guest thread exists.
-        unsafe {
+        let original = unsafe {
             let export = self.export.read();
             if export.is_null() {
-                return None;
+                return;
             }
             let slot = export
                 .cast::<u8>()
@@ -121,7 +117,45 @@ impl Runtime {
             let original = slot.read();
             slot.write(Some(hook));
             original
+        };
+        if let Some(original) = original {
+            let _ = ORIGINAL_TEST_EXECUTABLE.set(original);
         }
+    }
+
+    /// monika's `_moni_clone_area(name, &address, spec, protection,
+    /// source)`; `None` if runtime_loader has no such symbol.
+    pub fn clone_area(
+        &self,
+        name: &CStr,
+        address: &mut usize,
+        spec: u32,
+        protection: u32,
+        source: i32,
+    ) -> Option<i32> {
+        type CloneArea =
+            unsafe extern "C" fn(*const c_char, *mut *mut c_void, u32, u32, i32) -> i32;
+        let f = symbol(self.handle, c"_moni_clone_area").ok()?;
+        let mut ptr: *mut c_void = std::ptr::with_exposed_provenance_mut(*address);
+        // SAFETY: `f` is runtime_loader's `_moni_clone_area`, found by name
+        // just now (not null), which has this signature; the name and the
+        // address slot are live locals for the call.
+        let status = unsafe {
+            let f = std::mem::transmute::<*mut c_void, CloneArea>(f);
+            f(name.as_ptr(), &raw mut ptr, spec, protection, source)
+        };
+        *address = ptr.addr();
+        Some(status)
+    }
+
+    /// monika's `_moni_set_area_protection(area, protection)`; `None` if
+    /// runtime_loader has no such symbol.
+    pub fn set_area_protection(&self, area: i32, protection: u32) -> Option<i32> {
+        type SetProtection = unsafe extern "C" fn(i32, u32) -> i32;
+        let f = symbol(self.handle, c"_moni_set_area_protection").ok()?;
+        // SAFETY: `f` is runtime_loader's `_moni_set_area_protection`,
+        // found by name just now (not null), with this signature.
+        Some(unsafe { std::mem::transmute::<*mut c_void, SetProtection>(f)(area, protection) })
     }
 
     /// Runs the guest program: runtime_loader's entry with the program's
@@ -134,40 +168,15 @@ impl Runtime {
     }
 }
 
-/// Calls `test_executable` (the original runtime_loader function).
-pub fn call_test_executable(f: TestExecutable, name: *const c_char, invoker: *mut c_char) -> i32 {
-    // SAFETY: `f` is runtime_loader's own test_executable; the arguments are
-    // the guest's, passed through unchanged.
-    unsafe { f(name, invoker) }
-}
+static ORIGINAL_TEST_EXECUTABLE: std::sync::OnceLock<TestExecutable> = std::sync::OnceLock::new();
 
-/// Calls monika's `_moni_clone_area(name, &address, spec, protection,
-/// source)` at `f`.
-pub fn call_clone_area(
-    f: *mut c_void,
-    name: &CStr,
-    address: &mut usize,
-    spec: u32,
-    protection: u32,
-    source: i32,
-) -> i32 {
-    type CloneArea = unsafe extern "C" fn(*const c_char, *mut *mut c_void, u32, u32, i32) -> i32;
-    let mut ptr: *mut c_void = std::ptr::without_provenance_mut(*address);
-    // SAFETY: `f` is runtime_loader's `_moni_clone_area` (found by name),
-    // which has this signature; the name and the address slot are live
-    // locals for the call.
-    let status = unsafe {
-        let f = std::mem::transmute::<*mut c_void, CloneArea>(f);
-        f(name.as_ptr(), &raw mut ptr, spec, protection, source)
-    };
-    *address = ptr.addr();
-    status
-}
-
-/// Calls monika's `_moni_set_area_protection(area, protection)` at `f`.
-pub fn call_set_area_protection(f: *mut c_void, area: i32, protection: u32) -> i32 {
-    type SetProtection = unsafe extern "C" fn(i32, u32) -> i32;
-    // SAFETY: `f` is runtime_loader's `_moni_set_area_protection`, found by
-    // name, with this signature.
-    unsafe { std::mem::transmute::<*mut c_void, SetProtection>(f)(area, protection) }
+/// runtime_loader's own `test_executable` (what the hook replaced), on the
+/// guest's arguments; `None` before the hook is installed. The pointers
+/// are the guest's, passed through as runtime_loader received them: it
+/// checks them as it always does.
+pub fn original_test_executable(name: *const c_char, invoker: *mut c_char) -> Option<i32> {
+    let f = ORIGINAL_TEST_EXECUTABLE.get()?;
+    // SAFETY: `f` is the function runtime_loader's export held, with this
+    // signature, and runtime_loader stays loaded.
+    Some(unsafe { f(name, invoker) })
 }

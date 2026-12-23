@@ -1,8 +1,13 @@
-//! The server's socket, with system calls only: these run in signal
-//! handlers too (`interrupt_call` from the kill handler), so nothing here
-//! allocates or locks.
+//! The server's socket and the request pipe, with system calls only: these
+//! run in signal handlers too (`interrupt_call` from the kill handler), so
+//! nothing here allocates or locks.
+//!
+//! Descriptors the loader opens are [`Conn`]s, owned values (not `Clone`)
+//! that only [`Conn::close`] closes, or the calling thread's connection
+//! slot ([`slot`]), which owns the one it holds. Both live at the top of the
+//! descriptor table (the loader's protected range).
 
-use std::os::fd::RawFd;
+use std::{cell::Cell, os::fd::RawFd};
 
 use hyclone_loader_core::protocol::Received;
 
@@ -32,9 +37,53 @@ impl Addr {
     }
 }
 
-/// A new connected stream socket to `addr` (close-on-exec), or `None`.
-/// Async-signal-safe.
-pub fn connect(addr: &Addr) -> Option<RawFd> {
+/// A descriptor the loader opened and owns. Not `Clone`; never closed
+/// implicitly (no `Drop`, so a thread-local slot needs no destructor).
+#[derive(Debug)]
+pub struct Conn(RawFd);
+
+impl Conn {
+    /// The descriptor number, for reads and writes.
+    pub fn raw(&self) -> RawFd {
+        self.0
+    }
+
+    /// Closes it.
+    pub fn close(self) {
+        // SAFETY: the loader's own descriptor, owned by `self`, which is
+        // consumed: nothing uses the number after.
+        unsafe { libc::close(self.0) };
+    }
+}
+
+/// The lowest number the loader's descriptors take (`F_DUPFD_CLOEXEC`
+/// from here), so they stay above the guest's.
+fn floor() -> RawFd {
+    // SAFETY: sysconf has no preconditions.
+    let max = RawFd::try_from(unsafe { libc::sysconf(libc::_SC_OPEN_MAX) }).unwrap_or(1024);
+    max.saturating_sub(1024).max(64)
+}
+
+/// Moves a descriptor this function owns to the loader's range
+/// (close-on-exec), closing the original; the original if no number is
+/// free there. One `fcntl`, so no other thread can take the number between
+/// a probe and the move.
+fn adopt(fd: RawFd) -> Conn {
+    // SAFETY: `fd` is a descriptor the caller just created and hands over;
+    // F_DUPFD_CLOEXEC makes a new one, after which the original is closed.
+    unsafe {
+        let high = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, floor());
+        if high < 0 {
+            return Conn(fd);
+        }
+        libc::close(fd);
+        Conn(high)
+    }
+}
+
+/// A new connected stream socket to `addr`, in the loader's range, or
+/// `None`. Async-signal-safe.
+pub fn connect(addr: &Addr) -> Option<Conn> {
     // SAFETY: socket creates a new descriptor this function owns; connect
     // reads the address for the call; on failure the descriptor is closed.
     unsafe {
@@ -46,7 +95,7 @@ pub fn connect(addr: &Addr) -> Option<RawFd> {
             let size = libc::socklen_t::try_from(size_of::<libc::sockaddr_un>()).unwrap_or(0);
             let r = libc::connect(fd, (&raw const addr.0).cast(), size);
             if r == 0 {
-                return Some(fd);
+                return Some(adopt(fd));
             }
             if super::errno() != libc::EINTR {
                 libc::close(fd);
@@ -82,41 +131,50 @@ pub fn receive(fd: RawFd, buf: &mut [u8]) -> Received {
     }
 }
 
-/// Closes `fd`, a descriptor the caller owns.
-pub fn close(fd: RawFd) {
-    // SAFETY: the caller's own descriptor, not used after this.
-    unsafe { libc::close(fd) };
-}
-
-/// Moves `fd` to the highest free descriptor number (the loader's
-/// protected range, `loader_is_protected_fd`) and marks it close-on-exec.
-/// Returns the new number, or `fd` if no higher one is free.
-pub fn move_high(fd: RawFd) -> RawFd {
-    // SAFETY: sysconf, fcntl(F_GETFD) probe descriptor numbers; dup2 onto a
-    // free number creates a new descriptor this function owns, after which
-    // the old one (the caller's) is closed.
-    unsafe {
-        let max = RawFd::try_from(libc::sysconf(libc::_SC_OPEN_MAX)).unwrap_or(1024);
-        let mut target = max.saturating_sub(1);
-        while target > fd && libc::fcntl(target, libc::F_GETFD) != -1 {
-            target = target.saturating_sub(1);
-        }
-        if target <= fd {
-            return fd;
-        }
-        if libc::dup2(fd, target) < 0 {
-            return fd;
-        }
-        libc::close(fd);
-        libc::fcntl(target, libc::F_SETFD, libc::FD_CLOEXEC);
-        target
-    }
-}
-
-/// A pipe (close-on-exec) for the request handler: (read end, write end).
-pub fn pipe() -> Option<(RawFd, RawFd)> {
+/// A pipe in the loader's range (close-on-exec): (read end, write end).
+pub fn pipe() -> Option<(Conn, Conn)> {
     let mut fds = [-1 as RawFd; 2];
-    // SAFETY: pipe2 writes two descriptors into the local array.
+    // SAFETY: pipe2 writes two new descriptors, owned from here, into the
+    // local array.
     let r = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
-    (r == 0).then_some((fds[0], fds[1]))
+    (r == 0).then(|| (adopt(fds[0]), adopt(fds[1])))
+}
+
+/// The calling thread's server connection: the slot owns the descriptor it
+/// holds (-1: none).
+pub mod slot {
+    use super::{Cell, Conn, RawFd};
+
+    thread_local! {
+        static FD: Cell<RawFd> = const { Cell::new(-1) };
+    }
+
+    /// The connection's number, if there is one.
+    pub fn get() -> Option<RawFd> {
+        let fd = FD.get();
+        (fd >= 0).then_some(fd)
+    }
+
+    /// Puts `conn` in the slot; returns what was there.
+    pub fn replace(conn: Option<Conn>) -> Option<Conn> {
+        let old = FD.replace(conn.map_or(-1, |c| c.0));
+        (old >= 0).then_some(Conn(old))
+    }
+
+    /// Takes the connection out.
+    pub fn take() -> Option<Conn> {
+        replace(None)
+    }
+
+    /// Shuts the connection down in both directions without closing it:
+    /// the server sees it end, and a read in progress on this thread ends
+    /// (no other descriptor can take its number, since it stays open until
+    /// its owner closes it). Async-signal-safe.
+    pub fn shutdown() {
+        if let Some(fd) = get() {
+            // SAFETY: shutdown acts on the slot's own socket and touches no
+            // memory.
+            unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+        }
+    }
 }

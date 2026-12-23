@@ -88,20 +88,20 @@ fn handle(request: LoaderRequest) -> i64 {
             if status != 0 {
                 return status;
             }
-            let Some(clone) = crate::runtime_symbol(c"_moni_clone_area") else {
-                return i64::from(haiku_abi::B_ERROR);
-            };
             let name =
                 CString::new(hyclone_loader_core::cbuf::c_name(&info.name)).unwrap_or_default();
             let mut address = address;
-            i64::from(crate::sys::dl::call_clone_area(
-                clone,
-                &name,
-                &mut address,
-                address_spec,
-                info.protection,
-                transferred,
-            ))
+            crate::runtime()
+                .and_then(|r| {
+                    r.clone_area(
+                        &name,
+                        &mut address,
+                        address_spec,
+                        info.protection,
+                        transferred,
+                    )
+                })
+                .map_or(i64::from(haiku_abi::B_ERROR), i64::from)
         }
         LoaderRequest::InstallTeamDebugger { team, port } => {
             i64::from(debugger::install(team, port))
@@ -112,10 +112,11 @@ fn handle(request: LoaderRequest) -> i64 {
 /// Acknowledges, reads, handles and answers the request pending for
 /// thread `tid`.
 fn serve(tid: i32) {
-    let Some(fd) = servercalls::server_addr().and_then(sock::connect) else {
+    let Some(conn) = servercalls::server_addr().and_then(sock::connect) else {
         return;
     };
-    let fd = sock::move_high(fd);
+    let fd = conn.raw();
+    let mut conn = Some(conn);
     let length = send(
         fd,
         ServercallId::RequestAck,
@@ -134,12 +135,15 @@ fn serve(tid: i32) {
         .is_some_and(|r| r >= 0)
         {
             let result = match LoaderRequest::parse(buf.get(..length).unwrap_or_default()) {
-                Some(request) => {
-                    let saved = servercalls::use_socket(fd);
-                    let result = handle(request);
-                    servercalls::restore_socket(saved);
-                    result
-                }
+                Some(request) => match conn.take() {
+                    Some(owned) => {
+                        let saved = servercalls::use_socket(owned);
+                        let result = handle(request);
+                        conn = servercalls::restore_socket(saved);
+                        result
+                    }
+                    None => protocol::NO_SERVER,
+                },
                 None => protocol::NO_SERVER,
             };
             let _ = send(fd, ServercallId::RequestReply, &[result]);
@@ -149,7 +153,9 @@ fn serve(tid: i32) {
         fd,
         &protocol::request(ServercallId::Disconnect, &[]).encode(),
     );
-    sock::close(fd);
+    if let Some(conn) = conn {
+        conn.close();
+    }
 }
 
 extern "C" fn request_thread(_arg: *mut c_void) -> *mut c_void {
@@ -172,18 +178,25 @@ extern "C" fn request_thread(_arg: *mut c_void) -> *mut c_void {
     }
 }
 
+/// The pipe's two ends, owned; `READ_END` and `WRITE_END` are their
+/// numbers for the handler and the request thread.
+static PIPE: std::sync::Mutex<Option<(sock::Conn, sock::Conn)>> = std::sync::Mutex::new(None);
+
 fn start() -> bool {
     let Some((read, write)) = sock::pipe() else {
         return false;
     };
-    let (read, write) = (sock::move_high(read), sock::move_high(write));
-    servercalls::note_protected(read.min(write));
-    let old_read = READ_END.swap(read, Ordering::Relaxed);
-    let old_write = WRITE_END.swap(write, Ordering::Relaxed);
-    for old in [old_read, old_write] {
-        if old >= 0 {
-            sock::close(old);
-        }
+    servercalls::note_protected(read.raw().min(write.raw()));
+    READ_END.store(read.raw(), Ordering::Relaxed);
+    WRITE_END.store(write.raw(), Ordering::Relaxed);
+    let old = PIPE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace((read, write));
+    // In a forked child, the parent's pipe (its thread did not come along).
+    if let Some((old_read, old_write)) = old {
+        old_read.close();
+        old_write.close();
     }
     thread::spawn_loader_thread(request_thread, std::ptr::null_mut())
 }
