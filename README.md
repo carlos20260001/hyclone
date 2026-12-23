@@ -2,10 +2,10 @@
 
 # PlanetDepot-Runtime
 
-[![Discord Invite](https://dcbadge.vercel.app/api/server/ThUzHbEqn9?style=flat)](https://discord.gg/ThUzHbEqn9)&nbsp;
-[![Build](https://github.com/trungnt2910/hyclone/actions/workflows/build.yml/badge.svg)](https://github.com/trungnt2910/hyclone/actions/workflows/build.yml)
+[![Build](https://github.com/carlos20260001/hyclone/actions/workflows/build.yml/badge.svg)](https://github.com/carlos20260001/hyclone/actions/workflows/build.yml)
+&nbsp;[VitruvianOS Discourse](https://discourse.v-os.dev/)
 
-PlanetDepot-Runtime (formerly HyClone) is a runtime environment for [Haiku](https://github.com/haiku/haiku) applications. It is the runtime that lets Koan and Vitruvian run software from airOS, RenkuOS and Haiku.
+PlanetDepot-Runtime (a fork of [HyClone](https://github.com/trungnt2910/hyclone)) is a runtime environment for [Haiku](https://github.com/haiku/haiku) applications. It is the runtime that lets Koan and Vitruvian run software from airOS, RenkuOS and Haiku.
 
 PlanetDepot-Runtime currently targets and supports Linux, but should be, with some modifications, portable to any ELF-based SysV OSes (including Haiku itself).
 
@@ -13,6 +13,14 @@ Currently, PlanetDepot-Runtime only supports x86_64.
 
 The binaries, crates and paths keep the `hyclone` name (`hyclone_server`,
 `crates/hyclone-*`); only the project name has changed.
+
+## Goals
+
+1. **Cross-OS HPKG compatibility:** Enable applications and packages built for Haiku, RenkuOS and air/OS to run across compatible environments, leveraging VitruvianOS's Linux-based distributions and compatibility runtime infrastructure.
+
+2. **AI-assisted code quality:** AI-generated code must be independently reviewed by subagents and verified against official documentation, upstream implementations, static analysis and actual tests.
+
+3. **Rust memory safety:** Prefer safe Rust wherever practical, minimize `unsafe`, isolate unavoidable low-level operations and document their safety invariants.
 
 ## Build instructions
 
@@ -43,8 +51,8 @@ sha256 of every file.
 
 ### 2. Building HyClone
 
-Building HyClone requires a C++20 compiler (GCC 11 or newer) and CMake 3.24 or
-newer.
+Building HyClone requires a C++20 compiler (GCC 11 or newer), CMake 3.24 or
+newer, and the Rust toolchain named in `rust-toolchain.toml`.
 
 ```
 sudo apt install -y cmake ninja-build libgmp-dev libmpfr-dev zlib1g-dev libzstd-dev
@@ -79,7 +87,7 @@ The server runs as an ordinary process of the user who starts it.
 
 ### Runtime directory
 
-The server keeps its socket, shared memory and log in a per-user runtime
+The server keeps its socket and shared memory in a per-user runtime
 directory, `/run/user/<uid>/hyclone` (the tmpfs that systemd-logind creates for
 each user), never under `$HPREFIX`. Set `HYCLONE_RUNTIME_DIR` to an absolute
 path to use another directory. The server refuses to start if the directory is
@@ -176,13 +184,8 @@ Then, you can open a remote desktop session by following this [guide](https://di
 
 ### Demo
 
-A screenshot of HyClone on WSL1:
-
-![wsl1_hyclone](docs/bashonhaikuonubuntuonwindows.png)
-
-HyClone remote desktop:
-
-![desktop_hyclone](docs/abouthyclonesystem.png)
+Screenshots of the runtime and of the PlanetDepot front end will be added
+here.
 
 ### Notes
 
@@ -191,6 +194,8 @@ HyClone remote desktop:
 
 ## Community
 
-This repo is a part of [Project Reality](https://discord.gg/ThUzHbEqn9).
+PlanetDepot-Runtime is a fork of [HyClone](https://github.com/trungnt2910/hyclone)
+by Trung Nguyen, under the MIT licence ([LICENSE.md](LICENSE.md)). This
+repository is not affiliated with the original HyClone project.
 
-Need help using this project? Join me on [Discord](https://discord.gg/ThUzHbEqn9), and let's find a solution together.
+Consider this my gift to all future Linux distributions built on VitruvianOS. May it help others build upon this work and take the ecosystem further.
