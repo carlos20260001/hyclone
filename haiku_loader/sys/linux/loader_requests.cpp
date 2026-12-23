@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "loader_requests.h"
+#include "loader_servercalls.h"
 #include "loader_vchroot.h"
 #include "hyclone_paths.h"
 #include "servercalls.h"
@@ -189,18 +190,11 @@ bool RequestContext::_Receive(void* data, size_t size)
     return true;
 }
 
-struct ServerConnection
-{
-    int _socket;
-};
-extern thread_local ServerConnection gServerConnection;
-
 static void loader_handle_request(int sig, siginfo_t* info, void* context)
 {
     RequestContext requestContext;
 
-    int oldSocket = gServerConnection._socket;
-    gServerConnection._socket = requestContext.Socket();
+    loader_hserver_saved_connection saved = loader_hserver_use_socket(requestContext.Socket());
 
     switch (requestContext.RequestId())
     {
@@ -212,5 +206,5 @@ static void loader_handle_request(int sig, siginfo_t* info, void* context)
         break;
     }
 
-    gServerConnection._socket = oldSocket;
+    loader_hserver_restore_socket(saved);
 }

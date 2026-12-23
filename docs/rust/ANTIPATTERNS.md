@@ -973,6 +973,36 @@ Run with `tools/run-checks.sh deny|miri|tsan|loom|all`. Status on 2026-12-13:
   second; each sets up a scratch prefix), 7 427 edges, no crash, no
   out-of-memory, no hang, nothing left behind. No new crate.
 
+### Pass 35 — 2026-12-21
+
+Scope: the interruptible waits, `interrupt_call`, `kill_thread` and
+`wait_for_objects` (ARCHITECTURE.md §25), checked against the
+concurrency, FFI and pattern references of the cpp-to-rust checklist and
+passes 15, 31 and 33. Categories: **lock held across a wait**, **lost
+wake-up**, **wrong waiter woken**, **async-signal safety**, **unbounded
+allocation from guest input**.
+
+- **fine:** every new wait re-checks its predicate in a loop under the
+  object's lock, gives its worker slot back, and retakes the slot with
+  the lock released (pass 15). `Calls` and `Selection` are leaf locks;
+  the interrupter and a reporting object wake with the leaf released.
+  Six loom models cover the interleavings.
+- **fine:** tickets: an interruption names its call; a stale one is
+  dropped, an early one waits for its call (pass 31's lesson on answers
+  meant for an earlier request).
+- **fine:** `Arc<dyn Wake>` instead of `Arc<Mutex<…>>` everywhere: the
+  call holds a reference to the one object it waits on, cleared by a
+  guard when the wait ends.
+- **fine:** the loader's interrupt and kill paths use only system calls
+  and an atomic; `pthread_exit` from the kill handler is the one call
+  that is not async-signal-safe, as `loader_exit_thread` already does it.
+- **fine:** `wait_for_objects` bounds the count before allocating (4096
+  entries, 1024 copied descriptors); guest bytes are parsed with
+  `as_chunks`, no `unsafe` outside `sys.rs` (eventfd, poll, with SAFETY
+  comments). No new log call.
+- **recorded:** a guest handler making a servercall while its thread is
+  blocked in one shares the connection (§25, What is left).
+
 ## Tools considered
 
 - **Anneal** (`google/anneal`, Apache-2.0, alpha 0.2.0, checked

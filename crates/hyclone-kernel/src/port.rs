@@ -1,9 +1,23 @@
-use std::{collections::VecDeque, sync::PoisonError, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, PoisonError},
+    time::Instant,
+};
 
 use crate::{
-    Status, Timeout, Workers,
+    Status, Timeout,
+    interrupt::{Wait, Wake},
+    select::{EVENT_INVALID, EVENT_READ, EVENT_WRITE, Selection, Selectors},
     sync::{Condvar, Mutex, MutexGuard},
 };
+
+impl Wake for Port {
+    fn wake(&self) {
+        let _state = self.lock();
+        self.readable.notify_all();
+        self.writable.notify_all();
+    }
+}
 
 /// The longest queue a port may have (`HAIKU_PORT_MAX_QUEUE_LENGTH`).
 pub const MAX_QUEUE_LENGTH: i32 = 4096;
@@ -58,6 +72,22 @@ struct State {
     messages: VecDeque<Message>,
     closed: bool,
     deleted: bool,
+    /// The `wait_for_objects` calls watching it (`select_infos`).
+    selectors: Selectors,
+}
+
+impl State {
+    /// What is true of the port now, for a selection (`select_port`).
+    fn events(&self) -> u16 {
+        let mut events = 0;
+        if !self.messages.is_empty() {
+            events |= EVENT_READ;
+        }
+        if self.messages.len() < self.capacity {
+            events |= EVENT_WRITE;
+        }
+        events
+    }
 }
 
 /// A port: a bounded queue of messages between teams.
@@ -91,6 +121,7 @@ impl Port {
                 messages: VecDeque::new(),
                 closed: false,
                 deleted: false,
+                selectors: Selectors::default(),
             }),
             readable: Condvar::new(),
             writable: Condvar::new(),
@@ -103,22 +134,34 @@ impl Port {
 
     /// Waits on `condition` until `ready` holds, the port is deleted, or the
     /// timeout passes. Returns the state lock.
+    ///
+    /// # Errors
+    ///
+    /// `B_INTERRUPTED` when `wait` is interrupted first (`port.cpp`: every
+    /// userland port wait is `B_CAN_INTERRUPT`). A wake-up this waiter may
+    /// have taken is passed on to the next.
     fn wait<'a>(
-        &'a self,
+        self: &'a Arc<Self>,
         mut state: MutexGuard<'a, State>,
         condition: &Condvar,
         timeout: Timeout,
-        workers: &Workers,
+        wait: Wait<'_>,
         ready: impl Fn(&State) -> bool,
-    ) -> MutexGuard<'a, State> {
+    ) -> Result<MutexGuard<'a, State>, Status> {
         let deadline = timeout.deadline();
+        let workers = wait.workers();
+        let _watch = wait.watch(Arc::clone(self) as Arc<dyn Wake>);
         loop {
             if ready(&state) || state.deleted {
-                return state;
+                return Ok(state);
+            }
+            if wait.interrupted() {
+                condition.notify_one();
+                return Err(Status::INTERRUPTED);
             }
             let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
             if left.is_some_and(|left| left.is_zero()) {
-                return state;
+                return Ok(state);
             }
             // One wait with the worker slot given back. The lock is released
             // before the slot is taken again: a waiter that held it while
@@ -142,12 +185,12 @@ impl Port {
     /// # Errors
     ///
     /// `B_WOULD_BLOCK` or `B_TIMED_OUT` when the queue stays full;
-    /// `B_BAD_PORT_ID` when the port is closed or deleted.
-    pub fn write(
-        &self,
+    /// `B_BAD_PORT_ID` when the port is closed or deleted; `B_INTERRUPTED`.
+    pub fn write<'w>(
+        self: &Arc<Self>,
         mut message: Message,
         timeout: Timeout,
-        workers: &Workers,
+        wait: impl Into<Wait<'w>>,
     ) -> Result<(), Status> {
         message.info.size = message.data.len();
         let mut state = self.lock();
@@ -156,9 +199,9 @@ impl Port {
             if timeout == Timeout::Immediate {
                 return Err(Status::WOULD_BLOCK);
             }
-            state = self.wait(state, &self.writable, timeout, workers, |s| {
+            state = self.wait(state, &self.writable, timeout, wait.into(), |s| {
                 s.closed || !full(s)
-            });
+            })?;
         }
         if state.deleted || state.closed {
             return Err(Status::BAD_PORT_ID);
@@ -167,6 +210,7 @@ impl Port {
             return Err(Status::TIMED_OUT);
         }
         state.messages.push_back(message);
+        state.selectors.notify(EVENT_READ);
         self.readable.notify_one();
         Ok(())
     }
@@ -183,12 +227,18 @@ impl Port {
     /// # Errors
     ///
     /// `B_WOULD_BLOCK` or `B_TIMED_OUT` when no message comes;
-    /// `B_BAD_PORT_ID` when the port is deleted, or closed and empty.
-    pub fn read(&self, timeout: Timeout, workers: &Workers) -> Result<Message, Status> {
-        let state = self.wait_for_message(timeout, workers)?;
+    /// `B_BAD_PORT_ID` when the port is deleted, or closed and empty;
+    /// `B_INTERRUPTED`.
+    pub fn read<'w>(
+        self: &Arc<Self>,
+        timeout: Timeout,
+        wait: impl Into<Wait<'w>>,
+    ) -> Result<Message, Status> {
+        let state = self.wait_for_message(timeout, wait.into())?;
         let mut state = state;
         let message = state.messages.pop_front().ok_or(Status::TIMED_OUT)?;
         state.total_count = state.total_count.wrapping_add(1);
+        state.selectors.notify(EVENT_WRITE);
         self.writable.notify_one();
         Ok(message)
     }
@@ -199,8 +249,12 @@ impl Port {
     /// # Errors
     ///
     /// As for [`Port::read`].
-    pub fn message_info(&self, timeout: Timeout, workers: &Workers) -> Result<MessageInfo, Status> {
-        let state = self.wait_for_message(timeout, workers)?;
+    pub fn message_info<'w>(
+        self: &Arc<Self>,
+        timeout: Timeout,
+        wait: impl Into<Wait<'w>>,
+    ) -> Result<MessageInfo, Status> {
+        let state = self.wait_for_message(timeout, wait.into())?;
         let info = state
             .messages
             .front()
@@ -216,14 +270,18 @@ impl Port {
     /// # Errors
     ///
     /// As for [`Port::read`].
-    pub fn buffer_size(&self, timeout: Timeout, workers: &Workers) -> Result<usize, Status> {
-        self.message_info(timeout, workers).map(|info| info.size)
+    pub fn buffer_size<'w>(
+        self: &Arc<Self>,
+        timeout: Timeout,
+        wait: impl Into<Wait<'w>>,
+    ) -> Result<usize, Status> {
+        self.message_info(timeout, wait).map(|info| info.size)
     }
 
     fn wait_for_message(
-        &self,
+        self: &Arc<Self>,
         timeout: Timeout,
-        workers: &Workers,
+        wait: Wait<'_>,
     ) -> Result<MutexGuard<'_, State>, Status> {
         // Closed and empty: nothing will ever come
         // (`port.cpp:read_port_etc`, `_get_port_message_info_etc`).
@@ -236,9 +294,9 @@ impl Port {
             if timeout == Timeout::Immediate {
                 return Err(Status::WOULD_BLOCK);
             }
-            state = self.wait(state, &self.readable, timeout, workers, |s| {
+            state = self.wait(state, &self.readable, timeout, wait, |s| {
                 s.closed || !s.messages.is_empty()
-            });
+            })?;
         }
         if gone(&state) {
             return Err(Status::BAD_PORT_ID);
@@ -264,6 +322,8 @@ impl Port {
             return Err(Status::BAD_PORT_ID);
         }
         state.closed = true;
+        // `close_port`: the selections learn the port is invalid and go.
+        state.selectors.notify_and_clear(EVENT_INVALID);
         self.readable.notify_all();
         self.writable.notify_all();
         Ok(())
@@ -275,8 +335,32 @@ impl Port {
         let mut state = self.lock();
         state.deleted = true;
         state.messages.clear();
+        // `uninit_port`.
+        state.selectors.notify_and_clear(EVENT_INVALID);
         self.readable.notify_all();
         self.writable.notify_all();
+    }
+
+    /// Files entry `index` of `selection` (`port.cpp:select_port`): it
+    /// learns at once whether a message is queued and whether there is
+    /// room, and later each message written or read, and the port's end.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_PORT_ID` when the port is closed or deleted.
+    pub fn select(&self, selection: &Arc<Selection>, index: usize) -> Result<(), Status> {
+        let mut state = self.lock();
+        if state.deleted || state.closed {
+            return Err(Status::BAD_PORT_ID);
+        }
+        let now = state.events();
+        state.selectors.add(selection, index, now);
+        Ok(())
+    }
+
+    /// Takes `selection` out (`deselect_port`).
+    pub fn deselect(&self, selection: &Arc<Selection>) {
+        self.lock().selectors.remove(selection);
     }
 
     /// Whether the port has been closed.

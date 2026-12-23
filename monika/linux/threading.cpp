@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cstring>
 #include <linux/futex.h>
+#include <sys/types.h>
 #include <time.h>
 
 #include "BeDefs.h"
@@ -70,6 +71,22 @@ status_t _moni_unblock_threads(thread_id* threads, uint32 count, status_t status
     }
 
     return B_OK;
+}
+
+// kill_thread (thread.cpp:thread_kill_thread sends SIGKILLTHR): the server
+// checks the thread and the caller's permission and signals the thread,
+// whose handler in the loader ends its servercall and the thread.
+status_t _moni_kill_thread(thread_id thread)
+{
+    return GET_SERVERCALLS()->kill_thread(thread);
+}
+
+// wait_for_objects (events/wait_for_objects.cpp:_user_wait_for_objects): the
+// server waits on its semaphores, ports and threads and on copies of the
+// descriptors at once; the wait is interruptible as the kernel's.
+ssize_t _moni_wait_for_objects(void* infos, int numInfos, uint32 flags, bigtime_t timeout)
+{
+    return GET_SERVERCALLS()->wait_for_objects(infos, numInfos, flags, timeout);
 }
 
 status_t _moni_send_data(thread_id thread, int32 code, const void* buffer, size_t size)

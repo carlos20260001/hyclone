@@ -87,7 +87,7 @@ fn port_names_are_cut_to_31_bytes() {
 #[test]
 fn port_messages_are_fifo_and_counted() {
     let workers = Workers::new(4);
-    let port = Port::new(7, 3, "fifo").unwrap();
+    let port = Arc::new(Port::new(7, 3, "fifo").unwrap());
     for code in 1..=3 {
         port.write(
             message(code, &[u8::try_from(code).unwrap(); 4]),
@@ -130,7 +130,7 @@ fn port_messages_are_fifo_and_counted() {
 #[test]
 fn port_timeouts() {
     let workers = Workers::new(4);
-    let port = Port::new(1, 1, "t").unwrap();
+    let port = Arc::new(Port::new(1, 1, "t").unwrap());
     let start = Instant::now();
     assert_eq!(
         port.read(Timeout::After(SHORT), &workers).err(),
@@ -180,7 +180,7 @@ fn blocked_reader_and_writer_wake() {
 #[test]
 fn closed_port_keeps_its_messages() {
     let workers = Workers::new(4);
-    let port = Port::new(1, 4, "c").unwrap();
+    let port = Arc::new(Port::new(1, 4, "c").unwrap());
     port.write(message(1, b"x"), Timeout::Immediate, &workers)
         .unwrap();
     port.close().unwrap();
@@ -276,7 +276,7 @@ fn a_blocked_call_gives_its_worker_slot_back() {
 fn semaphore_counts() {
     let workers = Workers::new(4);
     assert_eq!(Semaphore::new(1, -1, "s").err(), Some(Status::BAD_VALUE));
-    let sem = Semaphore::new(3, 2, "s").unwrap();
+    let sem = Arc::new(Semaphore::new(3, 2, "s").unwrap());
     sem.acquire(2, Timeout::Immediate, &workers).unwrap();
     assert_eq!(sem.count(), 0);
     assert_eq!(

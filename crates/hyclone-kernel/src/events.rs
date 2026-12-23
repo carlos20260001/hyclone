@@ -10,10 +10,15 @@
 //! ([`Workers::blocking`]), and ends when the thread or team is removed, so no
 //! waiter is left behind by a dead team.
 
-use std::{sync::PoisonError, time::Instant};
+use std::{
+    sync::{Arc, PoisonError},
+    time::Instant,
+};
 
 use crate::{
-    Status, Timeout, Workers,
+    Status, Timeout,
+    interrupt::{Wait, Wake},
+    select::{EVENT_INVALID, Selection, Selectors},
     sync::{Condvar, Mutex, MutexGuard},
 };
 
@@ -46,6 +51,8 @@ struct ThreadState {
     request: Option<PendingRequest>,
     /// The ticket of the next request.
     next_ticket: u64,
+    /// The `wait_for_objects` calls watching the thread (`select_infos`).
+    selectors: Selectors,
 }
 
 /// The largest request the server sends a thread. The server builds every
@@ -77,23 +84,28 @@ pub struct ThreadEvents {
     changed: Condvar,
 }
 
-/// Waits on `changed` until `done` holds, `gone(state)` holds, or the
-/// deadline passes, with the worker slot given back. Returns the lock.
+/// Waits on `changed` until `done` holds, the deadline passes, or `how` is
+/// interrupted, with the worker slot given back. Returns the lock, and
+/// whether the wait was interrupted (checked under the lock, after `done`).
 fn wait<'a, S>(
     mutex: &'a Mutex<S>,
     changed: &Condvar,
     mut state: MutexGuard<'a, S>,
     deadline: Option<Instant>,
-    workers: &Workers,
+    how: Wait<'_>,
     done: impl Fn(&S) -> bool,
-) -> MutexGuard<'a, S> {
+) -> (MutexGuard<'a, S>, bool) {
+    let workers = how.workers();
     loop {
         if done(&state) {
-            return state;
+            return (state, false);
+        }
+        if how.interrupted() {
+            return (state, true);
         }
         let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
         if left.is_some_and(|left| left.is_zero()) {
-            return state;
+            return (state, false);
         }
         // As in `Port::wait`: the lock is released before the slot is taken
         // again, then taken anew and the state checked again.
@@ -102,6 +114,13 @@ fn wait<'a, S>(
             Some(left) => drop(changed.wait_timeout(state, left)),
         });
         state = mutex.lock().unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+impl Wake for ThreadEvents {
+    fn wake(&self) {
+        let _state = self.lock();
+        self.changed.notify_all();
     }
 }
 
@@ -127,7 +146,29 @@ impl ThreadEvents {
         state.suspended = false;
         state.mail = None;
         state.request.take_if(|r| r.answer.is_none());
+        // `thread_exit` notifies the select infos with B_EVENT_INVALID.
+        state.selectors.notify_and_clear(EVENT_INVALID);
         self.changed.notify_all();
+    }
+
+    /// Files entry `index` of `selection` (`thread.cpp:select_thread`: a
+    /// thread only reports its end).
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_THREAD_ID` when the thread is gone.
+    pub fn select(&self, selection: &Arc<Selection>, index: usize) -> Result<(), Status> {
+        let mut state = self.lock();
+        if state.gone {
+            return Err(Status::BAD_THREAD_ID);
+        }
+        state.selectors.add(selection, index, 0);
+        Ok(())
+    }
+
+    /// Takes `selection` out (`deselect_thread`).
+    pub fn deselect(&self, selection: &Arc<Selection>) {
+        self.lock().selectors.remove(selection);
     }
 
     /// Whether the thread is suspended.
@@ -153,17 +194,26 @@ impl ThreadEvents {
     }
 
     /// Waits while the thread is suspended (`wait_for_resume`). Ends when
-    /// it is resumed or removed.
-    pub fn wait_for_resume(&self, workers: &Workers) {
+    /// it is resumed or removed, or `how` is interrupted (a suspended
+    /// thread that is killed wakes: `signal.cpp:send_signal_to_thread_locked`,
+    /// `SIGKILLTHR`).
+    ///
+    /// # Errors
+    ///
+    /// `B_INTERRUPTED` when interrupted while suspended.
+    pub fn wait_for_resume<'w>(self: &Arc<Self>, how: impl Into<Wait<'w>>) -> Result<(), Status> {
+        let how = how.into();
+        let _watch = how.watch(Arc::clone(self) as Arc<dyn Wake>);
         let state = self.lock();
-        drop(wait(
-            &self.state,
-            &self.changed,
-            state,
-            None,
-            workers,
-            |s| s.gone || !s.suspended,
-        ));
+        let (state, interrupted) = wait(&self.state, &self.changed, state, None, how, |s| {
+            s.gone || !s.suspended
+        });
+        drop(state);
+        if interrupted {
+            Err(Status::INTERRUPTED)
+        } else {
+            Ok(())
+        }
     }
 
     /// `block_thread`: `read` gives the guest's `wait_status` word, and a
@@ -174,33 +224,45 @@ impl ThreadEvents {
     /// thread's lock, as in the C++ server and the system's kernel, so an
     /// unblock cannot come between the check and the wait.
     ///
+    /// An interruption of `how` ends the wait with `B_INTERRUPTED` and
+    /// leaves the guest's word as it is, still armed, unless an unblock came
+    /// first (`thread.cpp:_user_block_thread`: "An interruption leaves the
+    /// wait armed", and a wake-up by another thread is favoured).
+    ///
     /// # Errors
     ///
     /// What `read` or `write` return (a bad guest address); `B_BAD_THREAD_ID`
-    /// when the thread is removed while it waits.
-    pub fn block(
-        &self,
+    /// when the thread is removed while it waits; `B_INTERRUPTED`.
+    pub fn block<'w>(
+        self: &Arc<Self>,
         timeout: Timeout,
-        workers: &Workers,
+        how: impl Into<Wait<'w>>,
         read: impl FnOnce() -> Result<i32, Status>,
         write: impl FnOnce(i32) -> Result<(), Status>,
     ) -> Result<i32, Status> {
+        let how = how.into();
+        let _watch = how.watch(Arc::clone(self) as Arc<dyn Wake>);
         let mut state = self.lock();
         let current = read()?;
         if current <= 0 {
             return Ok(current);
         }
         state.blocked = true;
-        state = wait(
+        let interrupted;
+        (state, interrupted) = wait(
             &self.state,
             &self.changed,
             state,
             timeout.deadline(),
-            workers,
+            how,
             |s| s.gone || !s.blocked,
         );
         if state.gone {
             return Err(Status::BAD_THREAD_ID);
+        }
+        if interrupted {
+            state.blocked = false;
+            return Err(Status::INTERRUPTED);
         }
         if state.blocked {
             state.block_status = Status::TIMED_OUT.code();
@@ -237,14 +299,21 @@ impl ThreadEvents {
     ///
     /// # Errors
     ///
-    /// `B_BAD_THREAD_ID` when the thread is, or becomes, gone.
-    pub fn send(&self, mail: Mail, workers: &Workers) -> Result<(), Status> {
+    /// `B_BAD_THREAD_ID` when the thread is, or becomes, gone;
+    /// `B_INTERRUPTED` when `how` (the sender's call) is interrupted while
+    /// it waits.
+    pub fn send<'w>(self: &Arc<Self>, mail: Mail, how: impl Into<Wait<'w>>) -> Result<(), Status> {
+        let how = how.into();
+        let _watch = how.watch(Arc::clone(self) as Arc<dyn Wake>);
         let state = self.lock();
-        let mut state = wait(&self.state, &self.changed, state, None, workers, |s| {
+        let (mut state, interrupted) = wait(&self.state, &self.changed, state, None, how, |s| {
             s.gone || s.mail.is_none()
         });
         if state.gone {
             return Err(Status::BAD_THREAD_ID);
+        }
+        if interrupted {
+            return Err(Status::INTERRUPTED);
         }
         state.mail = Some(mail);
         self.changed.notify_all();
@@ -255,14 +324,20 @@ impl ThreadEvents {
     ///
     /// # Errors
     ///
-    /// `B_BAD_THREAD_ID` when the thread is, or becomes, gone.
-    pub fn receive(&self, workers: &Workers) -> Result<Mail, Status> {
+    /// `B_BAD_THREAD_ID` when the thread is, or becomes, gone;
+    /// `B_INTERRUPTED` when `how` is interrupted first.
+    pub fn receive<'w>(self: &Arc<Self>, how: impl Into<Wait<'w>>) -> Result<Mail, Status> {
+        let how = how.into();
+        let _watch = how.watch(Arc::clone(self) as Arc<dyn Wake>);
         let state = self.lock();
-        let mut state = wait(&self.state, &self.changed, state, None, workers, |s| {
+        let (mut state, interrupted) = wait(&self.state, &self.changed, state, None, how, |s| {
             s.gone || s.mail.is_some()
         });
         if state.gone {
             return Err(Status::BAD_THREAD_ID);
+        }
+        if interrupted {
+            return Err(Status::INTERRUPTED);
         }
         let mail = state.mail.take().ok_or(Status::BAD_THREAD_ID)?;
         // A sender may be waiting for the mailbox to empty.
@@ -294,7 +369,7 @@ impl ThreadEvents {
         &self,
         args: Vec<u8>,
         timeout: Timeout,
-        workers: &Workers,
+        workers: &crate::Workers,
         notify: impl FnOnce() -> Result<(), Status>,
     ) -> Result<i64, Status> {
         if args.len() > MAX_REQUEST_SIZE {
@@ -302,9 +377,14 @@ impl ThreadEvents {
         }
         let deadline = timeout.deadline();
         let state = self.lock();
-        let mut state = wait(&self.state, &self.changed, state, deadline, workers, |s| {
-            s.gone || s.request.is_none()
-        });
+        let (mut state, _) = wait(
+            &self.state,
+            &self.changed,
+            state,
+            deadline,
+            workers.into(),
+            |s| s.gone || s.request.is_none(),
+        );
         if state.gone {
             return Err(Status::BAD_THREAD_ID);
         }
@@ -323,12 +403,22 @@ impl ThreadEvents {
         let notified = notify();
         let state = self.lock();
         let mut state = match notified {
-            Ok(()) => wait(&self.state, &self.changed, state, deadline, workers, |s| {
-                s.gone
-                    || s.request
-                        .as_ref()
-                        .is_none_or(|r| r.ticket != ticket || r.answer.is_some())
-            }),
+            Ok(()) => {
+                wait(
+                    &self.state,
+                    &self.changed,
+                    state,
+                    deadline,
+                    workers.into(),
+                    |s| {
+                        s.gone
+                            || s.request
+                                .as_ref()
+                                .is_none_or(|r| r.ticket != ticket || r.answer.is_some())
+                    },
+                )
+                .0
+            }
             Err(_) => state,
         };
         // Withdrawn whatever happened: answered, failed or timed out.
@@ -463,11 +553,16 @@ impl TeamEvents {
     /// # Errors
     ///
     /// `B_BAD_TEAM_ID` when the team is removed first.
-    pub fn wait_for_fork_unlock(&self, workers: &Workers) -> Result<(), Status> {
+    pub fn wait_for_fork_unlock(&self, workers: &crate::Workers) -> Result<(), Status> {
         let state = self.lock();
-        let state = wait(&self.state, &self.changed, state, None, workers, |s| {
-            s.gone || s.fork_unlocked
-        });
+        let (state, _) = wait(
+            &self.state,
+            &self.changed,
+            state,
+            None,
+            workers.into(),
+            |s| s.gone || s.fork_unlocked,
+        );
         if state.fork_unlocked {
             Ok(())
         } else {
@@ -491,14 +586,14 @@ impl TeamEvents {
 
     /// Waits until the exec mark clears, the team goes, or `timeout`
     /// passes. Returns whether the mark is clear.
-    pub fn wait_for_exec(&self, timeout: Timeout, workers: &Workers) -> bool {
+    pub fn wait_for_exec(&self, timeout: Timeout, workers: &crate::Workers) -> bool {
         let state = self.lock();
-        let state = wait(
+        let (state, _) = wait(
             &self.state,
             &self.changed,
             state,
             timeout.deadline(),
-            workers,
+            workers.into(),
             |s| s.gone || !s.exec,
         );
         !state.exec
@@ -553,7 +648,7 @@ mod tests {
         thread::sleep(Duration::from_millis(30));
         events.remove();
         assert_eq!(receiver.join().unwrap(), Err(Status::BAD_THREAD_ID));
-        resumer.join().unwrap();
+        resumer.join().unwrap().unwrap();
         // Gone: sends fail at once.
         assert_eq!(
             workers.run(|| events.send(mail(3), &workers)),
@@ -563,7 +658,7 @@ mod tests {
 
     #[test]
     fn block_returns_at_once_when_already_unblocked_and_times_out_otherwise() {
-        let events = ThreadEvents::new();
+        let events = Arc::new(ThreadEvents::new());
         let workers = Workers::new(1);
         let written = std::cell::Cell::new(None);
         let result =
@@ -747,7 +842,7 @@ mod tests {
             workers.run(|| events.request(vec![], Timeout::Never, &workers, || Ok(()))),
             Err(Status::BAD_THREAD_ID)
         );
-        let fresh = ThreadEvents::new();
+        let fresh = Arc::new(ThreadEvents::new());
         assert_eq!(
             workers.run(|| fresh.request(
                 vec![0; MAX_REQUEST_SIZE + 1],

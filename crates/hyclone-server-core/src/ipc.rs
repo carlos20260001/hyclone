@@ -56,8 +56,8 @@ use haiku_abi::{
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
-    IdTable, MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Semaphore, Status,
-    TeamId, Teams, Timeout,
+    Calls, IdTable, MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Semaphore,
+    Status, TeamId, Teams, Timeout, Wait,
 };
 use hyclone_proto::ServercallId;
 
@@ -180,12 +180,18 @@ pub(crate) struct Orphans {
     files: area::Released,
     /// Host watches of the team's node monitor listeners, given back.
     watches: crate::node_monitor::Unwatch,
+    /// The calls of the team's connections, closed once the locks are
+    /// released, so a dead guest's waits end (ARCHITECTURE.md §25).
+    calls: Vec<Arc<Calls>>,
     /// Delivered last, when the fields above are done with.
     pub(crate) notices: Notices,
 }
 
 impl Drop for Orphans {
     fn drop(&mut self) {
+        for calls in self.calls.drain(..) {
+            calls.close();
+        }
         for port in self.ports.drain(..) {
             port.delete();
         }
@@ -209,6 +215,14 @@ impl Server {
         let removed = teams.remove_team(TeamId(pid));
         crate::fs_calls::team_removed_locked(self, pid);
         let mut orphans = self.orphan_objects(pid);
+        // Every connection of the team (teams → connections; a thread's
+        // `calls` are its primary connection's): their calls end as killed.
+        orphans.calls = self
+            .connections()
+            .values()
+            .filter(|c| c.pid == pid)
+            .map(|c| Arc::clone(&c.calls))
+            .collect();
         let nub_port = removed.as_ref().map_or(-1, |t| t.info.debugger_nub_port);
         let (debugger, nub) = self.end_debugging_locked(pid, nub_port);
         orphans.ports.extend(nub);
@@ -241,6 +255,7 @@ impl Server {
             semaphores,
             files,
             watches: crate::node_monitor::Unwatch::default(),
+            calls: Vec::new(),
             notices: Notices::new(self),
         }
     }
@@ -401,7 +416,7 @@ fn port_timeout(server: &Server, flags: u32, timeout: i64) -> Timeout {
 /// in the past fails with `B_TIMED_OUT`. Other flags are accepted:
 /// `B_CAN_INTERRUPT` is what the system's `_user_acquire_sem_etc` sets for
 /// every guest call anyway. (The C++ server refuses every other flag.)
-fn semaphore_timeout(flags: u32, timeout: i64) -> Result<Timeout, Status> {
+pub(crate) fn semaphore_timeout(flags: u32, timeout: i64) -> Result<Timeout, Status> {
     let both = B_RELATIVE_TIMEOUT | B_ABSOLUTE_TIMEOUT;
     if flags & both == both {
         return Err(Status::BAD_VALUE);
@@ -445,9 +460,14 @@ fn register_owned<T>(
 }
 
 /// Runs one port or semaphore call, or `None` if `call` is not one.
+///
+/// `wait` is how this call's waits wait: every semaphore and port wait of a
+/// userland call is interruptible (`sem.cpp:_user_acquire_sem_etc` and
+/// `port.cpp:_user_read_port_etc` and friends add `B_CAN_INTERRUPT`).
 pub(crate) fn dispatch(
     server: &Server,
     pid: i32,
+    wait: Wait<'_>,
     call: ServercallId,
     args: [i64; 6],
 ) -> Option<Result<i64, Status>> {
@@ -456,8 +476,10 @@ pub(crate) fn dispatch(
     Some(match call {
         ServercallId::CreateSem => create_sem(server, pid, int(a1), a2, a3),
         ServercallId::DeleteSem => done(delete_sem(server, pid, int(a1))),
-        ServercallId::AcquireSem => done(acquire_sem(server, int(a1), 1, 0, 0)),
-        ServercallId::AcquireSemEtc => done(acquire_sem(server, int(a1), uint(a2), uint(a3), a4)),
+        ServercallId::AcquireSem => done(acquire_sem(server, wait, int(a1), 1, 0, 0)),
+        ServercallId::AcquireSemEtc => {
+            done(acquire_sem(server, wait, int(a1), uint(a2), uint(a3), a4))
+        }
         ServercallId::ReleaseSem => done(release_sem(server, int(a1), 1, 0)),
         ServercallId::ReleaseSemEtc => done(release_sem(server, int(a1), uint(a2), uint(a3))),
         ServercallId::GetSemCount => done(get_sem_count(server, pid, int(a1), a2)),
@@ -475,13 +497,13 @@ pub(crate) fn dispatch(
         ServercallId::GetNextPortInfo => done(get_next_port_info(server, pid, int(a1), a2, a3)),
         ServercallId::PortCount => port(server, int(a1)).map(|p| i64::from(p.info().queue_count)),
         ServercallId::PortBufferSizeEtc => port(server, int(a1)).and_then(|p| {
-            p.buffer_size(port_timeout(server, uint(a2), a3), &server.workers)
+            p.buffer_size(port_timeout(server, uint(a2), a3), wait)
                 .map(|size| i64::try_from(size).unwrap_or(i64::MAX))
         }),
         ServercallId::SetPortOwner => done(set_port_owner(server, int(a1), int(a2))),
         ServercallId::WritePortEtc => done(write_port_etc(
             server,
-            pid,
+            (pid, wait),
             int(a1),
             int(a2),
             (a3, size(a4)),
@@ -489,14 +511,14 @@ pub(crate) fn dispatch(
         )),
         ServercallId::ReadPortEtc => read_port_etc(
             server,
-            pid,
+            (pid, wait),
             int(a1),
             (a2, a3, size(a4)),
             port_timeout(server, uint(a5), a6),
         ),
         ServercallId::GetPortMessageInfoEtc => done(get_port_message_info_etc(
             server,
-            pid,
+            (pid, wait),
             int(a1),
             (a2, size(a3)),
             port_timeout(server, uint(a4), a5),
@@ -544,6 +566,7 @@ fn delete_sem(server: &Server, pid: i32, id: i32) -> Result<(), Status> {
 
 fn acquire_sem(
     server: &Server,
+    wait: Wait<'_>,
     id: i32,
     count: u32,
     flags: u32,
@@ -555,7 +578,7 @@ fn acquire_sem(
         return Err(Status::BAD_VALUE);
     }
     let timeout = guest::limit(server, semaphore_timeout(flags, timeout)?);
-    sem.acquire(count, timeout, &server.workers)
+    sem.acquire(count, timeout, wait)
 }
 
 /// `release_sem_etc`, with the system's flags (`sem.cpp:release_sem_etc`):
@@ -682,7 +705,7 @@ fn set_port_owner(server: &Server, id: i32, team: i32) -> Result<(), Status> {
 
 fn write_port_etc(
     server: &Server,
-    pid: i32,
+    (pid, wait): (i32, Wait<'_>),
     id: i32,
     code: i32,
     (buffer, length): (i64, usize),
@@ -709,7 +732,7 @@ fn write_port_etc(
             ..MessageInfo::default()
         },
     };
-    port.write(message, timeout, &server.workers)
+    port.write(message, timeout, wait)
 }
 
 /// Returns how much of the message was copied: its size, or the buffer's
@@ -717,13 +740,13 @@ fn write_port_etc(
 /// bad buffer loses it (as in the C++ server).
 fn read_port_etc(
     server: &Server,
-    pid: i32,
+    (pid, wait): (i32, Wait<'_>),
     id: i32,
     (code, buffer, length): (i64, i64, usize),
     timeout: Timeout,
 ) -> Result<i64, Status> {
     let port = port(server, id)?;
-    let message = port.read(timeout, &server.workers)?;
+    let message = port.read(timeout, wait)?;
     let process = caller(server, pid)?;
     write(&process, code, &message.code)?;
     let copied = message.data.len().min(length);
@@ -735,7 +758,7 @@ fn read_port_etc(
 
 fn get_port_message_info_etc(
     server: &Server,
-    pid: i32,
+    (pid, wait): (i32, Wait<'_>),
     id: i32,
     (address, length): (i64, usize),
     timeout: Timeout,
@@ -743,7 +766,7 @@ fn get_port_message_info_etc(
     if length != size_of::<MessageInfoAbi>() {
         return Err(Status::BAD_VALUE);
     }
-    let info = port(server, id)?.message_info(timeout, &server.workers)?;
+    let info = port(server, id)?.message_info(timeout, wait)?;
     write(&caller(server, pid)?, address, &MessageInfoAbi::from(info))
 }
 

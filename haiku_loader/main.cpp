@@ -347,6 +347,13 @@ int main(int argc, char** argv, char** envp)
 		return 1;
 	}
 
+	if (!loader_init_kill_thread())
+	{
+		std::cout << "Failed to initialize kill_thread" << std::endl;
+		loader_free_commpage(commpage);
+		return 1;
+	}
+
 	if (!loader_init_requests())
 	{
 		std::cout << "Failed to initialize requests" << std::endl;

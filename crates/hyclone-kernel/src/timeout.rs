@@ -62,7 +62,8 @@ impl Timeout {
 
     /// The deadline this timeout gives, measured from now; `None` for
     /// [`Timeout::Never`].
-    pub(crate) fn deadline(self) -> Option<Instant> {
+    #[must_use]
+    pub fn deadline(self) -> Option<Instant> {
         match self {
             Self::Immediate => Some(Instant::now()),
             Self::After(duration) => Instant::now().checked_add(duration),

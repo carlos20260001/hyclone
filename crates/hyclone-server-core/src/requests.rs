@@ -56,7 +56,7 @@ use std::{
 };
 
 use haiku_abi::B_ERROR;
-use hyclone_kernel::{RequestTicket, Status, TeamId, ThreadEvents, ThreadId, Timeout};
+use hyclone_kernel::{Calls, RequestTicket, Status, TeamId, ThreadEvents, ThreadId, Timeout};
 
 use crate::{
     guest,
@@ -202,6 +202,9 @@ pub(crate) fn acknowledge(
                 tid,
                 primary: false,
                 incarnation,
+                // `connect` was not one of its calls: `request_ack` is the
+                // first.
+                calls: Arc::new(Calls::after(1)),
             },
         );
     }

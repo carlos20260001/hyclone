@@ -17,6 +17,8 @@ impl Status {
     pub const WOULD_BLOCK: Self = Self::from_code(haiku_abi::B_WOULD_BLOCK);
     /// `B_TIMED_OUT`.
     pub const TIMED_OUT: Self = Self::from_code(haiku_abi::B_TIMED_OUT);
+    /// `B_INTERRUPTED`.
+    pub const INTERRUPTED: Self = Self::from_code(haiku_abi::B_INTERRUPTED);
     /// `B_NOT_ALLOWED`.
     pub const NOT_ALLOWED: Self = Self::from_code(haiku_abi::B_NOT_ALLOWED);
     /// `B_BAD_ADDRESS`.

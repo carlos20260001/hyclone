@@ -1992,9 +1992,130 @@ server this removes or adds, each with its kernel citation:
   futex on the `sem_t` value, with the value protocol of
   `locks/user_mutex.cpp`.
 
-Not done: `_kern_wait_for_objects` (needs a wait on several server
-objects at once plus host descriptors; a new servercall, S3);
-`_kern_kill_thread` (needs a thread-kill signal handler in the loader and
-the end of the killed thread's servercall); a caught signal interrupting a
-call blocked in the server (`block_thread`, `acquire_sem` with
-`B_CAN_INTERRUPT`).
+Not done in C3, done since (§25, branch `kernel-gaps`):
+`_kern_wait_for_objects`, `_kern_kill_thread`, and a caught signal
+interrupting a call blocked in the server.
+
+
+## §25. Interruptible waits and wait_for_objects
+
+Branch `kernel-gaps` (2026-12-21). The kernel sources decide (§24.1a);
+each behaviour cites its file and function under `src/system/kernel/`.
+
+### What the kernel does
+
+- Every semaphore, port and `block_thread` wait of a userland call is
+  interruptible: `_user_acquire_sem_etc`, `_user_read_port_etc`,
+  `_user_write_port_etc`, `_user_port_buffer_size_etc`,
+  `_user_block_thread` and `_user_wait_for_objects` add `B_CAN_INTERRUPT`.
+  `send_data` and `receive_data` are `B_KILL_CAN_INTERRUPT`: only a kill
+  ends them (`_user_send_data`, `_user_receive_data`). A suspended thread
+  wakes for `SIGKILLTHR` (`signal.cpp:send_signal_to_thread_locked`).
+- An interrupted wait returns `B_INTERRUPTED`; `handle_signals` restarts
+  the call when the handler has `SA_RESTART` (with the timeout kept
+  absolute, `syscall_restart_handle_timeout_pre`), and an ignored signal
+  does not interrupt. `_user_block_thread` leaves `wait_status` armed on
+  an interruption. An interrupted semaphore waiter gives its place up
+  (`sem.cpp:remove_thread_from_sem`).
+- `kill_thread` sends `SIGKILLTHR` (`thread.cpp:thread_kill_thread`) after
+  `thread_send_signal`'s checks (id at or below 0: `B_BAD_VALUE`; unknown:
+  `B_BAD_THREAD_ID`; `thread_check_permissions`: `B_NOT_ALLOWED`). The
+  signal cannot be caught, ignored or blocked (`BLOCKABLE_SIGNALS`); on the
+  main thread it ends the team.
+
+### The mechanism: the thread tells the server
+
+The guest thread takes the signal on the host, where its servercall is a
+blocking read of the reply. Three designs were possible (the brief's): a
+request from the guest's signal path, an interrupt servercall on a second
+connection, or the server watching the thread's signal state. The server
+cannot see which handler ran or whether it has `SA_RESTART`; the host
+kernel already decides that exactly: a handler without `SA_RESTART` makes
+the read fail with `EINTR` after the handler ran, one with `SA_RESTART`
+restarts the read, an ignored signal does nothing. So the loader acts on
+`EINTR`: it sends `interrupt_call(pid, tid, call, kill)` on a connection
+of its own (the primary connection is busy with the call, and the server
+reads it only after the call) and reads the reply on. The restart cases
+need no code at all.
+
+- **Tickets.** Both sides number a connection's calls: the client counts
+  the requests it sends, the server the requests it reads
+  (`hyclone_kernel::Calls`, created at `connect`, call 1, and filed with
+  the thread). An interruption names its call, so a late one (the call
+  ended) is dropped and never reaches a later call, and an early one (the
+  server has not read the call yet) ends the call's first interruptible
+  wait. A request handler that borrows the thread's connection swaps the
+  socket and the count together (`loader_hserver_use_socket`).
+- **The waits.** `hyclone_kernel::Wait` carries the worker pool and, for
+  an interruptible wait, the call and what may interrupt it
+  (`Interruptible::BySignal`, `ByKill`). A waiter names its object to its
+  call (`Wait::watch`, an `Arc<dyn Wake>`) and checks for an interruption
+  under its object's lock before each wait; `Calls::interrupt` records the
+  interruption under the call's lock (a leaf), releases it, then wakes the
+  object (`Wake::wake` takes the object's lock). No wake-up can fall
+  between the check and the wait, no lock is held across a wait, and the
+  worker slot is given back as before. A plain `&Workers` converts into a
+  wait nothing interrupts, so the server's own waits (requests, `exec`,
+  the fork unlock) are unchanged.
+- **Identity.** `interrupt_call` is checked as `connect` is: the pid must
+  be the peer's and the tid one of its threads; it can only interrupt the
+  caller's own process's calls.
+- **Kill.** `kill_thread` signals the target with the loader's
+  `SIGKILLTHR` (`SIGRTMIN + 0`) through its pidfd. The loader's handler
+  sends `interrupt_call` for a kill, closes the thread's connection (the
+  server sees the thread gone, as on any thread exit) and calls
+  `pthread_exit`; on the main thread it re-raises the signal with the
+  default action, ending the team with `SIGKILLTHR`. The interrupt path is
+  async-signal-safe (socket, connect, read, write, close, an atomic);
+  `pthread_exit` unwinds as `loader_exit_thread` does. monika refuses
+  `sigaction` for `SIGKILLTHR` and keeps it out of every mask.
+
+Modelled in loom (`models.rs`): an interruption before, during or after
+a semaphore wait; an interruption racing a release (no unit lost); a late
+interruption against the next call; a port reader leaving the message;
+block, unblock and interruption agreeing on `wait_status`; a selection
+wait against a release and an interruption.
+
+- **A guest that dies** without telling the server (SIGKILL, a crash):
+  removing its team (the reaper's sweep, connect's sweep, the last
+  disconnect) closes the calls of each of the team's connections
+  (`Calls::close`, collected under the teams lock and run when the team's
+  orphans are dropped, after the locks are released). Every
+  interruptible wait, running or to come, then ends as killed and lets go
+  of its slot and of the copies of the guest's descriptors. The waits
+  nothing interrupts end with the team (fork unlock, exec) or at their
+  timeout (requests).
+
+### wait_for_objects
+
+`wait_for_objects(infos, count, flags, timeout)` follows
+`events/wait_for_objects.cpp:common_wait_for_objects`. A
+`hyclone_kernel::Selection` (the kernel's `select_sync`) is filed with
+each semaphore, port and thread (`select_sem`, `select_port`,
+`select_thread`), which report what is true at once and every change
+after (`release_sem_etc`, `remove_thread_from_sem`, port write and read,
+`close_port` and `delete_port` with `B_EVENT_INVALID`, thread exit), under
+their own locks with the selection's lock a leaf. Events are collected,
+as in the kernel. File descriptors are the guest's: the server copies
+each through the pidfd (as `lock_node`) and polls the copies with an
+`eventfd` that the selection rings on each report and on an interruption,
+so one wait covers both kinds; a descriptor closed meanwhile does not end
+the wait (`fs/fd.cpp:deselect_select_infos`). `B_EVENT_INVALID`,
+`B_EVENT_ERROR` and `B_EVENT_DISCONNECTED` are always selected; an object
+that cannot be selected is `B_EVENT_INVALID` and the call returns without
+waiting; results are written back only on success. Bounds (a server's,
+not the kernel's): 4096 entries, 1024 descriptors, `B_BAD_VALUE` beyond.
+
+### What is left
+
+- Signal restart for `snooze` and pipe reads and writes is in monika and
+  the host (R4): `nanosleep` is never restarted by `SA_RESTART`, a pipe
+  read without `SA_RESTART` is retried, and a writer on a full host pipe
+  waits for a page, not for its bytes (`syscall_restart_test`).
+- `wait_for_thread` on a thread of the same team waits in the loader
+  (`pthread_join`), which a signal does not interrupt.
+- A guest handler that makes a servercall while its thread is blocked in
+  one shares the primary connection; it would need a connection of its
+  own, as request handlers have.
+- The C++ server answers `ENOSYS` to `interrupt_call`, `kill_thread` and
+  `wait_for_objects`.

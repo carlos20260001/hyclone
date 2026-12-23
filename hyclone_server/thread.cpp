@@ -721,3 +721,22 @@ intptr_t server_hserver_call_request_reply(hserver_context& context, intptr_t re
 
     return context.thread->RequestReply(reply);
 }
+// Interrupting a servercall (interrupt_call) and kill_thread are the Rust
+// server's only.
+intptr_t server_hserver_call_interrupt_call(hserver_context& context, int pid, int tid,
+    unsigned long long call, int kill)
+{
+    return HAIKU_POSIX_ENOSYS;
+}
+
+intptr_t server_hserver_call_kill_thread(hserver_context& context, int thread)
+{
+    return HAIKU_POSIX_ENOSYS;
+}
+
+// wait_for_objects is the Rust server's only.
+intptr_t server_hserver_call_wait_for_objects(hserver_context& context, void* infos, int count,
+    unsigned int flags, long long timeout)
+{
+    return HAIKU_POSIX_ENOSYS;
+}

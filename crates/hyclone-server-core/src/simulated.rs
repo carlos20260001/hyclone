@@ -31,10 +31,10 @@ use hyclone_auth::{AttachResult, AuthError, Ids, Plain, ProcessHandle, Registry,
 
 use crate::sys;
 
-/// What a simulated process does when one of its threads is signalled
-/// (a request is waiting for it): called with the process's pid and the
-/// thread's id, with no lock of the server held.
-pub(crate) type Handler = Arc<dyn Fn(i32, i32) + Send + Sync>;
+/// What a simulated process does when one of its threads is signalled (a
+/// request is waiting for it, or it is killed): called with the process's
+/// pid, the thread's id and the signal, with no lock of the server held.
+pub(crate) type Handler = Arc<dyn Fn(i32, i32, i32) + Send + Sync>;
 
 /// One simulated process.
 pub(crate) struct Simulated {
@@ -433,7 +433,8 @@ impl Process {
 
     /// `ProcessHandle::signal_thread`: a simulated thread takes any signal
     /// while it lives, and runs its process's handler, if it has one, at
-    /// once (the server only signals a thread to tell it a request waits).
+    /// once (the server signals a thread to tell it a request waits, or to
+    /// kill it).
     pub(crate) fn signal_thread(&self, tid: i32, signal: i32) -> Result<(), AuthError> {
         match self {
             Self::Kernel(handle) => handle.signal_thread(tid, signal),
@@ -443,7 +444,7 @@ impl Process {
                     return Err(AuthError::Refused("not a thread of the process"));
                 }
                 if let Some(handler) = &process.handler {
-                    handler(process.pid, tid);
+                    handler(process.pid, tid, signal);
                 }
                 Ok(())
             }

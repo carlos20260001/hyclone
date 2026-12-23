@@ -1,7 +1,20 @@
 #ifndef __LOADER_SERVERCALLS_H__
 #define __LOADER_SERVERCALLS_H__
 
+#include <cstdint>
+
 bool loader_init_servercalls();
+bool loader_init_kill_thread();
+
+// A request handler's connection, used by the thread's servercalls while
+// the handler runs, and what it replaced.
+struct loader_hserver_saved_connection
+{
+    int socket;
+    uint64_t calls;
+};
+loader_hserver_saved_connection loader_hserver_use_socket(int socket);
+void loader_hserver_restore_socket(const loader_hserver_saved_connection& saved);
 
 #define HYCLONE_SERVERCALL0(name) \
     intptr_t loader_hserver_call_##name();

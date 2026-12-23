@@ -285,7 +285,7 @@ impl Notify {
             message,
         } = event
         {
-            deliver_to_debugger(&port, lock.as_deref(), message);
+            deliver_to_debugger(&port, lock.as_ref(), message);
             return;
         }
         let Some((opcode, kind, object, team, flags)) = event.system() else {
@@ -307,7 +307,7 @@ impl Notify {
 /// waits for it, and for room in the port, for ever), else without it (a
 /// message is written whole either way). A full or deleted port loses the
 /// message.
-fn deliver_to_debugger(port: &Port, lock: Option<&Semaphore>, message: Message) {
+fn deliver_to_debugger(port: &Arc<Port>, lock: Option<&Arc<Semaphore>>, message: Message) {
     let workers = Workers::new(1);
     let locked = lock.is_some_and(|lock| lock.acquire(1, Timeout::Immediate, &workers).is_ok());
     let _ = port.write(message, Timeout::Immediate, &workers);

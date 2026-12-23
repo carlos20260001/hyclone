@@ -232,10 +232,17 @@ Port done 2026-12-12 (ARCHITECTURE.md §18). Phases open.
       incarnation and its disconnect touches only that team (test
       `a_stale_disconnect_leaves_the_pids_new_team_alone`, which fails
       without the check).
-- [ ] **A dead client's blocking wait is not cancelled.** Its server thread
+- [x] **A dead client's blocking wait is not cancelled.** Its server thread
       and connection place stay until the wait ends (forever for
-      `acquire_sem` with no timeout). Watch the connection's socket or the
-      peer's pidfd during blocking waits.
+      `acquire_sem` with no timeout). Fixed (branch `kernel-gaps`,
+      ARCHITECTURE.md §25): removing a team (the reaper's sweep, connect's
+      sweep, the last disconnect) closes the calls of every connection of
+      the team once the locks are released, which interrupts every
+      interruptible wait as a kill, now and for any later call; the
+      waits nothing interrupts end with the team (fork unlock, exec) or at
+      their timeout (requests, 10 s). Tests `tests/dead_guests.rs` (a
+      killed child's `wait_for_objects` on a pipe's write end, and its
+      `acquire_sem`; both fail without the fix).
 - [x] **Concurrent connects after a stale entry (medium), fixed
       2026-12-12** by the serialized bookkeeping above. Two threads
       of a new process that both see the old, dead team can each forget
@@ -441,10 +448,11 @@ thread id and a status the server writes into that thread's team),
       `user_thread` page blocks (`userfaultfd`) stalls the unblockers of
       that thread, each holding a worker slot. Same class as R2a's
       "guest memory I/O holds a worker slot".
-- [ ] A dead client's wait (`wait_for_resume`, `receive_data`,
+- [x] A dead client's wait (`wait_for_resume`, `receive_data`,
       `block_thread` with no timeout) ends only when its team is removed,
-      which needs its own connection to end: as R2a, watch the socket or
-      pidfd during waits.
+      which needs its own connection to end: fixed (branch `kernel-gaps`):
+      the reaper's sweep removes the dead team and ends its calls as
+      killed (R2a's dead-client item, `tests/dead_guests.rs`).
 - [ ] Stress harness with watchdog (tooling items 2 and 3).
 - [ ] Independent audit of `image.rs`, `team_calls.rs` and the kernel
       events.
@@ -516,12 +524,41 @@ Status (2026-12-13, ARCHITECTURE.md §21):
       requester waits.
 - [x] The dead client: a target process killed while the server waits
       ends the wait (its socket closes, its team goes).
-- [ ] A target process that dies while a forked child still holds its
+- [x] A target process that dies while a forked child still holds its
       socket is only noticed at the timeout (the R2a item "watch the
-      socket or pidfd during waits").
+      socket or pidfd during waits"): the reaper's sweep now ends the
+      dead team's calls (see R2a's dead-client item).
 - [ ] Stress harness with watchdog (tooling items 2 and 3).
 - [ ] Independent audit of `requests.rs` and the request state in
       `events.rs`.
+
+**Interruptible waits (§25, branch `kernel-gaps`, 2026-12-21)**, which
+touch R2d's client waits:
+
+- [x] Inventory: `interrupt_call(pid, tid, call, kill)` (all
+      guest-controlled; pid and tid checked as `connect`'s claim, the
+      call number only compared, never used to allocate), `kill_thread(tid)`
+      (checked as `thread_send_signal`; the signal goes through the
+      target's pidfd), `wait_for_objects(infos, count, flags, timeout)`
+      (count bounded before allocation: 4096 entries, 1024 descriptors).
+- [x] An interruption reaches only the claimed thread's own primary
+      connection and only the call it names; a late or stale one is
+      dropped (tickets, as requests have).
+- [x] Locks: `Calls` and `Selection` are leaves under an object's lock;
+      the interrupter wakes the object with no lock of its own held; no
+      wait holds a lock; every interruptible wait gives its slot back
+      (one-slot socket tests `tests/interrupts.rs`,
+      `tests/wait_objects.rs`; six loom models).
+- [x] A request handler that borrows the thread's connection keeps the
+      call count with the socket, so an interruption never names a
+      handler's call. The server's own waits for a client (requests) are
+      not interruptible: they keep their timeout.
+- [x] Fuzz driver: the new calls, and simulated threads answering a kill
+      with `interrupt_call`; seed `interrupts`.
+- [x] Logging: no new log call; refused claims go through the existing
+      rate limit.
+- [ ] A guest handler that makes a servercall while its thread is blocked
+      in one still shares the primary connection (recorded in §25).
 
 ## R2e: VFS, `hpkgvfs`, `packagefs`
 
