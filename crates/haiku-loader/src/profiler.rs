@@ -179,11 +179,23 @@ impl Sampler {
     }
 
     /// In a forked child: the timer is the parent's (timers are not
-    /// inherited), and the slot is freed.
+    /// inherited); the slot is freed by [`reset_after_fork`], without
+    /// waiting (a thread of the parent may have been adding a sample, and
+    /// is not in the child).
     pub fn forget(mut self) {
         if let Some(timer) = self.timer.take() {
             timer.forget();
         }
+        std::mem::forget(self);
+    }
+}
+
+/// In a forked child, whose only thread is the one that forked: no slot is
+/// in use, whatever state the parent's threads left it in.
+pub fn reset_after_fork() {
+    for s in &TABLE {
+        s.tid.store(-1, Ordering::Relaxed);
+        s.state.store(FREE, Ordering::Release);
     }
 }
 

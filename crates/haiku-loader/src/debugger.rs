@@ -84,11 +84,13 @@ pub fn reset() {
     SYSCALL_START.set(-1);
     with(|info| *info = Info::none());
     // The parent's timers are not the child's; its slots are free again.
-    if let Some(profiles) = PROFILES.lock().take() {
+    let parents = PROFILES.lock().take();
+    if let Some(profiles) = parents {
         for (_, sampler) in profiles.samplers {
             sampler.forget();
         }
     }
+    crate::profiler::reset_after_fork();
 }
 
 /// Sends a debugger message for this thread and waits until the debugger
