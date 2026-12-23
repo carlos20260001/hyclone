@@ -44,6 +44,20 @@ pub fn wait(word: &AtomicU32, expected: u32, timeout_us: Option<i64>) -> Wake {
     }
 }
 
+/// Wakes up to `count` waiters on the futex word at `address`, which may
+/// be gone by now (the kernel only compares addresses; nothing is read).
+pub fn wake_address(address: usize, count: i32) {
+    // SAFETY: FUTEX_WAKE takes the address as a key and reads no memory.
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            address,
+            libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
+            count,
+        );
+    }
+}
+
 /// Wakes up to `count` waiters on `word`.
 pub fn wake(word: &AtomicU32, count: i32) {
     // SAFETY: `word` is a live AtomicU32 for the call; FUTEX_WAKE reads

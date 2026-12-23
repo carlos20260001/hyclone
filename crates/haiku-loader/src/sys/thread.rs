@@ -155,11 +155,13 @@ impl Started {
     pub fn notify(self, tid: i32) {
         let start = self.0.cast::<Start>();
         // SAFETY: the creator waits in `spawn_guest` until `started` is 1,
-        // so its `Start` is live for these accesses; nothing touches it after.
+        // so its `Start` is live until the store of 1; the wake-up after it
+        // uses the word's address only (the creator may have returned).
         unsafe {
             (*start).tid.store(tid, Ordering::Relaxed);
+            let word = (*start).started.as_ptr().addr();
             (*start).started.store(1, Ordering::Release);
-            super::futex::wake(&(*start).started, 1);
+            super::futex::wake_address(word, 1);
         }
     }
 }

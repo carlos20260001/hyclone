@@ -136,7 +136,7 @@ the switch does not close.
 | Debugger calls | `hyclone_server/server_debug.cpp` (+ header), the debugger parts of `system.cpp` (disconnect) and `process.cpp` | ~300 | `hyclone-server-core` (`debug.rs`) | **C** (Rust twin complete, R2f; differential harness 6 of 6; a debuggee process test) | As above | R2f |
 | Rest of the server | `hyclone_server/**` not listed above (user map, `main.cpp`, `server_dispatch.cpp`, `shutdown.cpp`, `server_prefix.cpp`, …) | ~2300 | `hyclone-vfs` (`users.rs`), `hyclone-server-core` (`ids.rs`, `runtime.rs`), `hyclone-server` (detaching, `launch_daemon`) | **R1** (`HYCLONE_RUST_SERVER`, off; R2g, ARCHITECTURE.md §24) | R1→R2: CI green on both settings for ten runs, then the flip in its own commit | R2g |
 | `hpkgvfs_analyze` | `hpkgvfs_analyze/**` | ~1700 | `crates/hpkgvfs` (the library, `src/lib`); the `hpkgvfs_analyze` tool itself (a debugging front end) is not ported | **C** (library replaced and tested against the C++ server's extraction, §22b) | C→R0 with packagefs; the tool goes with the library (no other user) | R2e |
-| Loader | `haiku_loader/**` | ~5200 | R3 | **C** | R3 | R3 |
+| Loader | `haiku_loader/**` | ~5200 | `crates/hyclone-loader-core`, `crates/haiku-loader` (docs/rust/LOADER.md) | **R1** (`HYCLONE_RUST_LOADER`, off; guest bash on both servers, G1, the security suite, the restart test and the kernel-behaviour suite pass with it, LOADER.md §6) | R1→R2: CI green on both settings for ten runs; HARDENING.md R3's open items closed or accepted | R3 |
 | monika | `monika/**` (and its `.S` files) | ~7700 | R4 | **C** | R4 | R4 |
 | `xtask` C++ dumpers | `xtask/cpp/*` | ~160 | — (test tools) | tool | Removed with the code they dump, after its goldens are frozen | with each group |
 

@@ -14,6 +14,7 @@ source.
 | `hpkg_package` | Arbitrary bytes to `hpkg::Package::from_reader`, then every attribute, raw value and TOC entry |
 | `hpkgvfs_tree` | Two packages merged into one `hpkgvfs` tree, walked, one removed, the rest written to a disk stand-in that fails on any name that is not a single path component |
 | `package_activation` | A guest's `CHANGE_ACTIVATION` request (package ioctl) to the server's parser: every accepted name must come from inside the request |
+| `loader_elf` | Arbitrary bytes to the loader's ELF checks (`hyclone_loader_core::elf`): whether a file is a guest executable, its loadable segments, the image layout; nothing may panic |
 | `servercalls` | Sequences of servercalls (ports, semaphores, areas, images, teams, threads, requests, file systems, messaging, notifications, node monitoring, debugger calls) through the server's dispatcher, from three simulated guest processes whose memory is a byte vector; once every connection ends, nothing may be left behind |
 
 Seed the corpus first, from the repository root: the real test package,
@@ -78,3 +79,11 @@ Runs (10 minutes each, the setting above): 2026-12-18, 572 282 inputs,
 no crash, leak or hang; 2026-12-19 with R2f's calls and seeds
 (`messaging`, `nodes`, `debugger`), 587 498 inputs (978 a second),
 coverage 9356 edges, 3284 corpus entries, no crash, leak or hang.
+
+## `loader_elf`
+
+Seeds: a minimal guest image (one `_gSharedObjectHaikuVersion` object
+symbol, as `elf.rs`'s test builds it) and the first 64 KiB of
+runtime_loader and of a host program. Run as the others, with
+`-max_len=65536`. First run, 2026-12-23, 10 minutes: 33 615 539 inputs,
+no crash, leak or timeout.

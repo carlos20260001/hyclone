@@ -209,6 +209,27 @@ jobs:
           cp -a hprefix-rust hprefix-rs-restart
           sh tests/guest/restart.sh $PWD/install-rust-server $PWD/hprefix-rs-restart
 
+      - name: The Rust loader (HYCLONE_RUST_LOADER) runs bash and G1
+        run: |
+          cmake -S . -B build-rust-loader -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
+            -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DHYCLONE_RUST_SERVER=ON \
+            -DHYCLONE_RUST_LOADER=ON -DCMAKE_INSTALL_PREFIX=$PWD/install-rust-loader
+          make -C build-rust-loader -j$(nproc) install
+          grep -a -q hyclone_loader_enter install-rust-loader/bin/haiku_loader
+          cp -a hprefix-rust hprefix-rl
+          mkdir -m 700 /tmp/hcrun-rl
+          export HYCLONE_RUNTIME_DIR=/tmp/hcrun-rl/hyclone HPREFIX=$PWD/hprefix-rl HPATH=/boot/system/bin
+          install-rust-loader/bin/hyclone_server --foreground > server-rl.log 2>&1 &
+          for i in $(seq 300); do [ -S /tmp/hcrun-rl/hyclone/server.sock ] && break; sleep 0.1; done
+          timeout 120 install-rust-loader/bin/haiku_loader /boot/system/bin/bash \
+            -c 'echo hello from bash; yes | head -1 >/dev/null; echo "pipe ${PIPESTATUS[*]}"' | tee out-rl.txt
+          grep -q "hello from bash" out-rl.txt
+          grep -q "pipe 141 0" out-rl.txt
+          ! grep -q "fatal stub" server-rl.log
+          kill $! || true
+          cp -a hprefix-rust hprefix-rl-g1
+          DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-loader $PWD/hprefix-rl-g1
+
       - name: The system's kernel tests against the Rust server (non-blocking)
         # docs/tests/kernel-behaviour.md: each test's observed behaviour
         # against the kernel's; the differences are C3 items. Non-blocking
