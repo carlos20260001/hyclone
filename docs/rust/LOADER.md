@@ -342,7 +342,7 @@ started and the shared areas mapped again from their files.
 
 ## 4. The `unsafe` inventory
 
-**Total: 111 sites** (2026-12-23, after the profiler's sampling timers and the secondary connections; 104 before this work), all in `crates/haiku-loader/src/sys/`;
+**Total: 111 sites** (2026-12-23, after the profiler's sampling timers, the secondary connections and aarch64; 104 before this work), all in `crates/haiku-loader/src/sys/`;
 `hyclone-loader-core` has none (`forbid(unsafe_code)`), and the rest of
 `haiku-loader` denies `unsafe_code`. A site is an `unsafe` block, an
 `unsafe impl`, an `#[unsafe(...)]` attribute, an `unsafe extern "C" fn`
@@ -366,7 +366,7 @@ Why each kind cannot be safe:
 | `sys/tls.rs` | 4 | the guest's TLS slots and `user_thread` in the loader's TLS | raw pointers into thread-local storage handed to guest code |
 | `sys/futex.rs` | 6 | `FUTEX_WAIT`, `FUTEX_WAKE` (on a word, and on an address only), the thread's mutex wait slot (a reference to the waiter it owns, taken back once, and marked gone by the kill handler) | raw system calls; a reference kept by a thread-local slot |
 | `sys/profile.rs` | 8 | the profiler's sampling timers (`timer_create` on another thread's CPU-time clock with `SIGEV_THREAD_ID`, `timer_settime`, `timer_delete`, `Send` for the timer id), the zeroed `sigevent`, the interrupted instruction and frame pointers read from the handler's `ucontext_t` (one block per architecture) | foreign calls; a C struct; the kernel's context of a running handler |
-| `sys/jump.rs` | 3 | entering guest code (saving the context and the floating-point control state, then setting the guest's mask) and leaving it (`global_asm!`), and their declarations | assembly; leaving abandons frames |
+| `sys/jump.rs` | 3 | entering guest code (saving the context and the floating-point control state, then setting the guest's mask) and leaving it (`global_asm!`, one for x86_64 and one for aarch64), and their declarations | assembly; leaving abandons frames |
 | `sys/entry.rs` | 1 | `#[unsafe(no_mangle)] main` | the C entry point of a `no_main` binary |
 
 | Site | In | SAFETY (first line) |
@@ -408,9 +408,9 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/guest.rs:90` | `copies_work` | plain integers and raw pointers, and an `Option` of a function |
 | `crates/haiku-loader/src/sys/guest.rs:102` | `read` | all size_of::<T>() bytes were written by the read, and |
 | `crates/haiku-loader/src/sys/guest.rs:206` | `atomic` | non-null, aligned and mapped (checked by `new`, see there |
-| `crates/haiku-loader/src/sys/jump.rs:96` | `-` | both functions are defined by the global_asm! above, with these |
-| `crates/haiku-loader/src/sys/jump.rs:128` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
-| `crates/haiku-loader/src/sys/jump.rs:151` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
+| `crates/haiku-loader/src/sys/jump.rs:193` | `-` | both functions are defined by the global_asm! above for this |
+| `crates/haiku-loader/src/sys/jump.rs:225` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
+| `crates/haiku-loader/src/sys/jump.rs:248` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
 | `crates/haiku-loader/src/sys/mem.rs:26` | `anonymous` | a new mapping at an address the kernel chooses; it cannot |
 | `crates/haiku-loader/src/sys/mem.rs:56` | `protect` | a range of this mapping (checked); mprotect changes page |
 | `crates/haiku-loader/src/sys/mem.rs:67` | `fill` | a range of this mapping (checked), which only the loader |
@@ -433,15 +433,15 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/proc.rs:254` | `usage` | getrusage fills the zeroed local. |
 | `crates/haiku-loader/src/sys/proc.rs:267` | `sysconf` | sysconf has no preconditions. |
 | `crates/haiku-loader/src/sys/proc.rs:281` | `machine` | uname fills the zeroed local; the field is terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:302` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
-| `crates/haiku-loader/src/sys/proc.rs:313` | `openpt` | returns a new descriptor or -1. |
-| `crates/haiku-loader/src/sys/proc.rs:319` | `grantpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:325` | `unlockpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:332` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:345` | `exit` | _exit ends the process; nothing of it runs again. |
-| `crates/haiku-loader/src/sys/proc.rs:350` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
-| `crates/haiku-loader/src/sys/proc.rs:364` | `printf` | an unsafe function: its contract is the # Safety section above, |
-| `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | the caller's printf contract (above); vdprintf only formats |
+| `crates/haiku-loader/src/sys/proc.rs:310` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
+| `crates/haiku-loader/src/sys/proc.rs:321` | `openpt` | returns a new descriptor or -1. |
+| `crates/haiku-loader/src/sys/proc.rs:327` | `grantpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:333` | `unlockpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:340` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
+| `crates/haiku-loader/src/sys/proc.rs:353` | `exit` | _exit ends the process; nothing of it runs again. |
+| `crates/haiku-loader/src/sys/proc.rs:358` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
+| `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | an unsafe function: its contract is the # Safety section above, |
+| `crates/haiku-loader/src/sys/proc.rs:380` | `printf` | the caller's printf contract (above); vdprintf only formats |
 | `crates/haiku-loader/src/sys/profile.rs:33` | `thread_cpu_clock` | a timer_t is the host kernel's timer id, which any thread of |
 | `crates/haiku-loader/src/sys/profile.rs:42` | `start` | an all-zero sigevent is a valid value (integers and a |
 | `crates/haiku-loader/src/sys/profile.rs:49` | `start` | both pointers are to live locals for the call; |

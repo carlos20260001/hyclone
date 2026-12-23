@@ -267,10 +267,10 @@ extern "C" fn get_cpu_topology_info(
     if max == 0 {
         return B_OK;
     }
-    let platform = if proc::machine().as_deref() == Some(b"x86_64") {
-        haiku_abi::haiku_cpu_platform_B_CPU_x86_64
-    } else {
-        haiku_abi::haiku_cpu_platform_B_CPU_UNKNOWN
+    let platform = match proc::machine().as_deref() {
+        Some(b"x86_64") => haiku_abi::haiku_cpu_platform_B_CPU_x86_64,
+        Some(b"aarch64") => haiku_abi::haiku_cpu_platform_B_CPU_ARM_64,
+        _ => haiku_abi::haiku_cpu_platform_B_CPU_UNKNOWN,
     };
     let cpuinfo = read_text("/proc/cpuinfo").unwrap_or_default();
     let Some(nodes) = sysinfo::topology(

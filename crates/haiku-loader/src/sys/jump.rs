@@ -10,9 +10,12 @@
 
 use std::{cell::Cell, ffi::c_void};
 
-#[cfg(not(target_arch = "x86_64"))]
-compile_error!("guest entry and exit are written for x86_64 only");
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("guest entry and exit are written for x86_64 and aarch64 only");
 
+// x86_64 (System V ABI): callee-saved rbx, rbp, r12-r15, MXCSR's control
+// bits and the x87 control word.
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".globl hyclone_loader_enter",
     ".type hyclone_loader_enter,@function",
@@ -88,11 +91,105 @@ std::arch::global_asm!(
     ".size hyclone_loader_leave, .-hyclone_loader_leave",
 );
 
+// aarch64 (AAPCS64): callee-saved x19-x28, the frame pointer x29, the link
+// register x30, the low halves of v8-v15 (d8-d15), and FPCR (its rounding
+// and trap controls, as MXCSR on x86_64). Written, and checked to build;
+// not run (docs/rust/LOADER.md §7).
+#[cfg(target_arch = "aarch64")]
+std::arch::global_asm!(
+    ".globl hyclone_loader_enter",
+    ".type hyclone_loader_enter,%function",
+    "hyclone_loader_enter:",
+    // x0 = entry, x1 = arg1, x2 = arg2, x3 = &context, x4 = &mask,
+    // x5 = &the loader's blocked mask. A frame of 176 bytes (a multiple
+    // of 16, as sp must stay): x29/x30, x19-x28, d8-d15, FPCR.
+    "sub sp, sp, #176",
+    "stp x29, x30, [sp, #0]",
+    "stp x19, x20, [sp, #16]",
+    "stp x21, x22, [sp, #32]",
+    "stp x23, x24, [sp, #48]",
+    "stp x25, x26, [sp, #64]",
+    "stp x27, x28, [sp, #80]",
+    "stp d8, d9, [sp, #96]",
+    "stp d10, d11, [sp, #112]",
+    "stp d12, d13, [sp, #128]",
+    "stp d14, d15, [sp, #144]",
+    "mrs x9, fpcr",
+    "str x9, [sp, #160]",
+    "mov x29, sp",
+    "mov x9, sp",
+    "str x9, [x3]",
+    "mov x19, x0",
+    "mov x20, x1",
+    "mov x21, x2",
+    "mov x22, x3",
+    "mov x23, x5",
+    // rt_sigprocmask(SIG_SETMASK, mask, NULL, 8) (syscall 135): the
+    // guest's mask, only now that the context is saved, so a kill always
+    // finds it.
+    "mov x8, #135",
+    "mov x0, #2",
+    "mov x1, x4",
+    "mov x2, #0",
+    "mov x3, #8",
+    "svc #0",
+    "mov x0, x20",
+    "mov x1, x21",
+    "blr x19",
+    // Back from the guest: signals blocked again, then the context
+    // cleared, so a kill can no longer find a frame that is returning.
+    "mov w24, w0",
+    "mov x8, #135",
+    "mov x0, #2",
+    "mov x1, x23",
+    "mov x2, #0",
+    "mov x3, #8",
+    "svc #0",
+    "str xzr, [x22]",
+    "sxtw x0, w24",
+    "ldp x19, x20, [sp, #16]",
+    "ldp x21, x22, [sp, #32]",
+    "ldp x23, x24, [sp, #48]",
+    "ldp x25, x26, [sp, #64]",
+    "ldp x27, x28, [sp, #80]",
+    "ldp d8, d9, [sp, #96]",
+    "ldp d10, d11, [sp, #112]",
+    "ldp d12, d13, [sp, #128]",
+    "ldp d14, d15, [sp, #144]",
+    "ldp x29, x30, [sp, #0]",
+    "add sp, sp, #176",
+    "ret",
+    ".size hyclone_loader_enter, .-hyclone_loader_enter",
+    ".globl hyclone_loader_leave",
+    ".type hyclone_loader_leave,%function",
+    "hyclone_loader_leave:",
+    // x0 = the saved stack pointer, x1 = the value enter returns. The
+    // guest may have changed FPCR: it comes back as enter found it, with
+    // the callee-saved registers.
+    "mov sp, x0",
+    "ldr x9, [sp, #160]",
+    "msr fpcr, x9",
+    "mov x0, x1",
+    "ldp x19, x20, [sp, #16]",
+    "ldp x21, x22, [sp, #32]",
+    "ldp x23, x24, [sp, #48]",
+    "ldp x25, x26, [sp, #64]",
+    "ldp x27, x28, [sp, #80]",
+    "ldp d8, d9, [sp, #96]",
+    "ldp d10, d11, [sp, #112]",
+    "ldp d12, d13, [sp, #128]",
+    "ldp d14, d15, [sp, #144]",
+    "ldp x29, x30, [sp, #0]",
+    "add sp, sp, #176",
+    "ret",
+    ".size hyclone_loader_leave, .-hyclone_loader_leave",
+);
+
 /// A guest thread entry (`thread_creation_attributes::entry`).
 pub type Entry = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
 
-// SAFETY: both functions are defined by the global_asm! above, with these
-// signatures and the C calling convention.
+// SAFETY: both functions are defined by the global_asm! above for this
+// architecture, with these signatures and the C calling convention.
 unsafe extern "C" {
     fn hyclone_loader_enter(
         entry: Entry,
