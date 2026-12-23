@@ -32,7 +32,13 @@ struct hostcalls
     int64_t (*get_max_procs)();
     int (*get_process_usage)(int pid, int who, team_usage_info* info);
 
-    // Memory reservation
+    // Memory reservation. The Rust loader keeps the kernel's model
+    // (crates/hyclone-loader-core/src/reserved.rs): unregister removes the
+    // whole reservations inside the range; map takes the range out of the
+    // reservations it overlaps; unmap gives an area's shrunk tail back to
+    // the reservation right after it; a reservation has no mappings, so
+    // next_reserved_range_mapping finds none. The C++ loader keeps its own
+    // model (loader_reservedrange.cpp).
     void (*lock_reserved_range_data)();
     void (*unlock_reserved_range_data)();
     void (*register_reserved_range)(void* address, size_t size);

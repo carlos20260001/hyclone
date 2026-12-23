@@ -411,7 +411,8 @@ extern "C" fn map_reserved_range(address: *mut c_void, size: usize) {
 }
 
 extern "C" fn unmap_reserved_range(address: *mut c_void, size: usize) {
-    RESERVED.lock().unmap(address.addr(), size);
+    // monika asks `next_reserved_range` for where the reserved part begins.
+    RESERVED.lock().give_back(address.addr(), size);
 }
 
 extern "C" fn is_in_reserved_range(address: *mut c_void, size: usize) -> bool {
@@ -441,9 +442,11 @@ extern "C" fn next_reserved_range(address: *mut c_void, next: *mut *mut c_void) 
     next_out(found, next)
 }
 
-extern "C" fn next_reserved_range_mapping(address: *mut c_void, next: *mut *mut c_void) -> usize {
-    let found = RESERVED.lock().next_mapping(address.addr());
-    next_out(found, next)
+/// In the kernel's model an area inside a reservation is no longer part of
+/// it (`core::reserved`), so a reservation has no mappings: always none.
+/// Kept in the table, which the C++ loader shares.
+extern "C" fn next_reserved_range_mapping(_address: *mut c_void, _next: *mut *mut c_void) -> usize {
+    0
 }
 
 // ---------------------------------------------------------------- subsystem locks
