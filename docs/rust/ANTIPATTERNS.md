@@ -12,6 +12,9 @@ own rules (ARCHITECTURE.md) win where they differ.
 
 ## How a pass is done
 
+Before a pass, read the reference skill and [rust-rules.md](rust-rules.md),
+the general rules drawn from the passes below.
+
 1. Pick categories: the open findings below, plus at least one new one from
    "Next categories".
 2. Scan with `grep` over `crates/` (not `generated.rs`, tests, build
