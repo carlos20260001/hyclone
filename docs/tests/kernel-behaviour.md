@@ -63,6 +63,21 @@ the server logged a stub, or the loader printed `unimplemented syscall` or
 calls. `SHOW=1` prints each test's output; `KEEP_LOG=<file>` keeps the
 server log.
 
+Every row is judged on how the test ended as well as on its output (since
+2026-12-24): each case states the end the kernel gives, from the test's own
+code (`ends`: an exit status, by default 0; `killed` for the tests that
+block until the timeout; `fault`, SIGSEGV or a stop for the debugger, only
+for `mmap_resize_test` and `set_area_protection_test1`, whose faults the
+kernel source explains). A crash, a stop for the debugger, a kill at the
+timeout or another status fails any other row. A command of several
+programs waits for the one that matters (`wait $pid`; a bare `wait`
+returns 0) and prints the others' statuses as `[kb-part <name> <status>]`
+lines for its check. `tests/guest/kernel_checks_selftest.sh` runs the
+checks on canned transcripts, the kernel's and broken ones (a child that
+faults, a hang after the last line, a crash while blocked, out-of-order or
+failing waits, a skipped case, a failing part), with no guest; on the
+harness before that change it judged 17 broken cases wrongly.
+
 ## Triage
 
 Every test in `src/tests/system/kernel/` (files and subdirectories). R:

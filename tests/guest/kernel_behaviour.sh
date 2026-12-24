@@ -76,11 +76,18 @@ sleep "${SETTLE:-15}"
 # define <test> sets: cmd (a guest bash command; $B is the binaries'
 # directory, the current directory is /tmp), t (timeout in seconds), input
 # (null: no input; open: an input that stays open and empty), forever (1 when
-# the kernel's behaviour is to block until killed) and expect (the kernel's
-# behaviour in a few words). check_<test> then decides from $out (the
-# output, carriage returns removed) and $rc (the guest exit status, empty
-# when the test did not exit) whether the observed behaviour is the
-# kernel's; it sets why when it is not.
+# the kernel's behaviour is to block until killed), ends (how the kernel
+# ends the test, from the test's own code: "exit N", the default "exit 0";
+# "fault", SIGSEGV or a stop for the debugger, only where the kernel source
+# says the test faults; "killed", for forever) and expect (the kernel's
+# behaviour in a few words). A command of several programs makes its status
+# the one that matters (`wait $pid`, not a bare `wait`, which returns 0)
+# and prints the others' as "[kb-part <name> <status>]" lines for its check.
+# check_<test> then decides from $out (the output, carriage returns removed)
+# and $rc (the guest exit status, empty when the test did not exit) whether
+# the observed behaviour is the kernel's; it sets why when it is not. The
+# harness then judges the end against ends for every test: the exit status,
+# a signal, a kill at the timeout, a stop for the debugger.
 
 has() { grep -Eq -- "$1" "$out"; }
 hasnt() { ! grep -Eq -- "$1" "$out"; }
@@ -109,10 +116,12 @@ M1='(-1|4294967295)'
 ECHILD='No child process'
 
 define() {
-    cmd="$B/$1" t=20 input=null forever=0 expect="exit 0"
+    cmd="$B/$1" t=20 input=null forever=0 expect="exit 0" ends="exit 0"
     case $1 in
     advisory_locking_test)
-        cmd="rm -f /tmp/axels-lock-test; (sleep 3 | $B/$1 exclusive 0 100 wait) & sleep 1; $B/$1 shared 50 10; $B/$1 exclusive 200 10; wait"
+        # Every invocation returns 0: do_lock reports a refused lock and goes
+        # on (advisory_locking_test.cpp:100-137).
+        cmd="rm -f /tmp/axels-lock-test; (sleep 3 | $B/$1 exclusive 0 100 wait) & p=\$!; sleep 1; $B/$1 shared 50 10; echo \"[kb-part shared \$?]\"; $B/$1 exclusive 200 10; echo \"[kb-part exclusive \$?]\"; wait \$p"
         expect="overlapping F_SETLK: EACCES" ;;
     durable_write)
         cmd="$B/$1 /tmp dw 100000 && $B/$1 --check /tmp dw 100000"
@@ -126,7 +135,9 @@ define() {
     illegal_instruction_test)
         expect="SIGILL ILL_ILLOPC" ;;
     lock_node_test)
-        cmd=": > /tmp/ln; (sleep 3 | $B/$1 /tmp/ln) & sleep 1; echo | $B/$1 /tmp/ln; echo \"second=\$?\"; wait"
+        # The first returns 0 after its lock; the second's open fails and it
+        # returns 1 (lock_node_test.cpp:16-34).
+        cmd=": > /tmp/ln; (sleep 3 | $B/$1 /tmp/ln) & p=\$!; sleep 1; echo | $B/$1 /tmp/ln; echo \"[kb-part second \$?]\"; wait \$p"
         expect="second open: B_BUSY" ;;
     null_poll_test)
         expect="POLLOUT on /dev/null" ;;
@@ -181,7 +192,7 @@ define() {
     wait_test_3)
         # The shell stays until the orphan has printed: when it ends, the
         # terminal hangs up and its processes get SIGHUP.
-        cmd="$B/$1; sleep 3" expect="child 1 once, ECHILD; orphan's parent 1" ;;
+        cmd="$B/$1; s=\$?; sleep 3; (exit \$s)" expect="child 1 once, ECHILD; orphan's parent 1" ;;
     cow_bug113_test)
         expect="parent's page unchanged" ;;
     madvise_dontneed_test)
@@ -189,19 +200,54 @@ define() {
     mmap_cut_tests|mmap_fixed_test|mmap_invalid_tests|mmap_read_self_test|resize_area_tests)
         expect="exit 0" ;;
     mmap_resize_test)
-        expect="SIGSEGV (or debugger) past the file's end" ;;
+        ends=fault expect="SIGSEGV (or debugger) past the file's end" ;;
     set_area_protection_test1)
-        expect="child: B_NOT_ALLOWED; parent faults" ;;
+        ends=fault expect="child: B_NOT_ALLOWED; parent faults" ;;
     transfer_area_test)
-        cmd="$B/$1 & sleep 2; $B/$1 hello; wait"
+        # Receiver and sender both return 0 (transfer_area_test.cpp:84).
+        cmd="$B/$1 & p=\$!; sleep 2; $B/$1 hello; echo \"[kb-part sender \$?]\"; wait \$p"
         expect="receiver reads the area" ;;
     unreserve_area_tests)
         expect="UNRESERVE_PASS" ;;
     *) return 1 ;;
     esac
+    [ "$forever" = 1 ] && ends=killed
+    return 0
+}
+
+# part <name> <status>: the "[kb-part ...]" line of one program of the
+# command says it exited with that status.
+part() { need "$1 exited $(sed -n "s/^\[kb-part $1 \(.*\)\]$/\1/p" "$out" | head -1), not $2" has "^\[kb-part $1 $2\]$"; }
+
+# How the test ended, in words: kill at the timeout, a stop for the
+# debugger, a signal (128 + its number), an exit status, or none.
+describe_end() {
+    if [ "$killed" = 1 ]; then echo "killed at ${t}s"
+    elif [ "$stopped" = 1 ]; then echo "stopped (fault handed to the debugger)"
+    elif [ -z "$rc" ]; then echo "no exit status (run status $status)"
+    elif [ "$rc" -gt 128 ] 2>/dev/null; then echo "signal $((rc - 128)) (exit $rc)"
+    else echo "exit $rc"
+    fi
+}
+
+# Judges the end against ends: a crash or a stop for the debugger fails the
+# test unless the kernel source says it faults.
+judge_end() {
+    case $ends in
+    killed)
+        need "not blocked until killed: $(describe_end)" [ "$killed" = 1 ]
+        need "stopped for the debugger" [ "$stopped" = 0 ] ;;
+    fault)
+        need "no fault: $(describe_end)" [ "$rc" = 139 -o "$stopped" = 1 ] ;;
+    "exit "*)
+        need "$(describe_end), not ${ends}" [ "$killed" = 0 -a "$stopped" = 0 -a "$rc" = "${ends#exit }" ] ;;
+    *)
+        need "unknown end '$ends'" false ;;
+    esac
 }
 
 check_advisory_locking_test() {
+    part shared 0 && part exclusive 0
     need "overlapping shared lock not refused with EACCES" has "ERROR: shared lock 50:10 failed: Permission denied"
     need "disjoint lock refused" hasnt "ERROR: exclusive lock 200"
     need "first lock refused" hasnt "ERROR: exclusive lock 0:100"
@@ -218,13 +264,21 @@ check_fifo_poll_test() {
     need "lines 1 2 3 not read" has "^output: 1" && need "no 2" has "^output: 2" && need "no 3" has "^output: 3"
     need "did not end (exit $rc)" rc_is 0
 }
-check_fp_excepts_test() { need "exit $rc" rc_is 0; }
+# All three cases run: an assert that fails aborts (SIGABRT), and the x86_64
+# feenableexcept returns the previous mask, never -1
+# (libroot/posix/arch/x86_64/fenv.c:115-129), so neither skip of
+# fp_excepts.c (FE_INVALID, line 41; FE_OVERFLOW, line 80) is the kernel's.
+check_fp_excepts_test() {
+    need "$(grep -m1 "not supported" "$out")" hasnt "not supported"
+    need "exit $rc" rc_is 0
+}
 check_illegal_instruction_test() { need "$(grep -m1 "undefined instruction" "$out")" has "^passed"; }
 check_lock_node_test() {
     # fs/vfs.cpp:get_new_fd refuses a new descriptor for a locked node, so
     # the second process's BNode::SetTo (open) fails with B_BUSY before it
     # reaches common_lock_node.
     need "second open not refused with B_BUSY" has 'could not open "/tmp/ln": .*busy'
+    part second 1
     need "first lock failed" has "press <enter>"
 }
 check_null_poll_test() { need "exit $rc" rc_is 0; }
@@ -294,6 +348,8 @@ check_select_check() {
     need "$(grep -m1 "^select()" "$out")" has "^select\(\): 3$"
     need "fd states" [ "$(count "^fd [012]:  w $")" -eq 3 ]
 }
+# select_close_test.cpp: close() of a selected fd does not wake select(),
+# which waits on fd 0 (open and empty) until the kill.
 check_select_close_test() {
     need "fd not closed" has "^fd [0-9]+ closed"
     need "select returned: $(grep -m1 "^select()" "$out")" hasnt "^select\(\)"
@@ -324,11 +380,26 @@ check_syscall_restart_test() {
 check_user_block_thread_test() {
     need "$(grep "^FAIL" "$out" | head -2 | tr '\n' ' ')" has "^PASS: 0 failure" && need "exit $rc" rc_is 0
 }
+# wait_for_objects_test.cpp, under events/wait_for_objects.cpp:
+# _user_wait_for_objects (each wait times out after 10 s, past t=9): port 2
+# is writable at once; then, a second apart, semaphore 1, semaphore 2, port
+# 1's message (4 bytes), port 2 writable again once the notifier read it,
+# and the notifier's end; then the wait blocks until the kill. fd 0 (open,
+# empty) is never readable, and no wait fails.
 check_wait_for_objects_test() {
     need "port 2 write events" [ "$(count "^write_port\(.*\): No error")" -eq 2 ]
     need "semaphore events" [ "$(count "^acquire_sem\(.*\): No error")" -eq 2 ]
     need "port 1 read event" has "^read_port\(.*\): 4$"
     need "thread end event" has "^thread .* quit"
+    need "a wait failed: $(grep -m1 "^wait_for_objects(): [^0-9]" "$out")" hasnt "^wait_for_objects\(\): [^0-9]"
+    need "fd 0 reported readable" hasnt "^read\(0\)"
+    s1=$(sed -n 's/^semaphore 1: //p' "$out")
+    s2=$(sed -n 's/^semaphore 2: //p' "$out")
+    need "events out of order" awk -v s1="acquire_sem($s1): No error" -v s2="acquire_sem($s2): No error" '
+        $0 ~ /^write_port\(.*\): No error/ { w++; if (w == 1) n = n "w"; else n = n "W" }
+        $0 == s1 { n = n "1" } $0 == s2 { n = n "2" }
+        $0 ~ /^read_port\(.*\): 4$/ { n = n "r" } $0 ~ /^thread .* quit/ { n = n "q" }
+        END { exit n != "w12rWq" }' "$out"
 }
 check_wait_test_1() {
     need "$(count "returned $M1 \($ECHILD") of 4 ECHILD" [ "$(count "returned $M1 \($ECHILD")" -eq 4 ]
@@ -347,7 +418,12 @@ check_wait_test_3() {
     wait_once "waitpid\(\)"
     need "orphan's parent not the kernel team (1)" has "^child 2 2\. parent id = 1$"
 }
-check_cow_bug113_test() { need "$(grep -m1 "test FAILED\|after exit" "$out")" has "^test OK"; }
+# vm/vm.cpp:vm_copy_area: the child's store goes to its own copy, so it
+# writes and prints the new value, and the parent's page keeps the old one.
+check_cow_bug113_test() {
+    need "the child's store did not complete" has 'child: after change: globalVar: "Argh!"'
+    need "$(grep -m1 "test FAILED\|after exit" "$out")" has "^test OK"
+}
 check_madvise_dontneed_test() {
     need "$(grep -m1 "^FAILED" "$out")" has "^all checks passed" && need "exit $rc" rc_is 0
 }
@@ -391,6 +467,7 @@ check_set_area_protection_test1() {
         eval '[ "$rc" = 139 ] || grep -q "Stopped .*set_area_protection_test1" "$out"'
 }
 check_transfer_area_test() {
+    part sender 0
     need "area not received" has "contents: Oh my god - it's working! \(hello\)"
 }
 check_unreserve_area_tests() { need "$(grep -m1 UNRESERVE_FAIL "$out")" has "^UNRESERVE_PASS"; }
@@ -443,27 +520,31 @@ EOF
     calls="$calls$(grep -a -o -E "unimplemented syscall _?[a-z][a-z_]+|Unimplemented nub thread operation: [0-9]+" "$out.raw" \
         | sed 's/^unimplemented syscall //; s/^Unimplemented nub thread operation: /debug nub message /' | sort -u | tr '\n' ' ')"
     why=""
-    # A check fails when any of its conditions set a reason.
+    stopped=0
+    # bash reports a job that stopped: a fault handed to the debugger
+    # (debug_server) instead of a signal.
+    grep -q "Stopped .*$B/" "$out" && stopped=1
+    killed=0
+    { [ "$status" = 124 ] || [ "$status" = 137 ]; } && [ -z "$rc" ] && killed=1
+    # A check fails when any of its conditions set a reason, and so does an
+    # end other than the kernel's.
     "check_$name"
-    if [ -z "$why" ]; then checked=0; else checked=1; fi
-    if [ $checked -eq 0 ]; then
+    judge_end
+    observed=$(describe_end)
+    if [ -z "$why" ]; then
         result=PASS
-        if [ "$forever" = 1 ]; then observed="blocked (killed at ${t}s)"; else observed="exit $rc"; fi
+        [ "$forever" = 1 ] && observed="blocked (killed at ${t}s)"
     else
-        if [ "$status" = 124 ] || [ "$status" = 137 ] || [ -z "$rc" ]; then
+        if [ "$killed" = 1 ] || [ -z "$rc" ]; then
             if [ "$forever" = 1 ]; then result=FAIL; else result=TIMEOUT; fi
-            observed="killed at ${t}s; $why"
         else
             result=FAIL
-            observed="exit $rc; $why"
         fi
+        observed="$observed; $why"
         [ -n "$calls" ] && { result=MISSING; observed="$observed; calls: $calls"; }
     fi
     [ "$dropped" -gt 0 ] && observed="$observed; $dropped bytes of output dropped"
     [ -n "$leftover" ] && observed="$observed; killed leftover processes"
-    # bash reports a job that stopped: a fault handed to the debugger
-    # (debug_server) instead of a signal.
-    grep -q "Stopped .*$B/" "$out" && observed="$observed; stopped (fault handed to the debugger)"
     printf '%-28s | %-40s | %s | %s\n' "$name" "$expect" "$(echo "$observed" | cut -c1-160)" "$result"
     if [ "${SHOW:-}" = 1 ]; then
         sed 's/^/    /' "$out"
