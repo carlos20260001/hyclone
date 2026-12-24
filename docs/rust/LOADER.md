@@ -268,8 +268,10 @@ connection (the two would read each other's replies), so:
   as the kernel ends an interrupted call before the handler runs; when
   the handler has `SA_RESTART`, returns, and the call comes back
   `B_INTERRUPTED`, the call is made again, as `handle_signals` restarts
-  it (with its whole relative timeout: the kernel restarts with what is
-  left, `syscall_restart_handle_timeout_pre`). Without `SA_RESTART` the
+  it, keeping what is left of a relative timeout: the restart sends the
+  time the timeout ends at as an absolute one, as
+  `syscall_restart_handle_timeout_pre` gives it to a restarted call
+  (`hyclone_loader_core::timeout::restarted`). Without `SA_RESTART` the
   call answers `B_INTERRUPTED`. `interrupt_call`'s fourth word names the
   connection: bit 0 a kill, bits 8 to 15 the level.
 - **A handler's call, or a call after a jump.** The loader counts the

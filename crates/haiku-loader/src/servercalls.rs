@@ -43,7 +43,10 @@ use std::{
     },
 };
 
-use hyclone_loader_core::protocol::{self, Calls, NO_SERVER, Received, Transport};
+use hyclone_loader_core::{
+    protocol::{self, Calls, NO_SERVER, Received, Transport},
+    timeout,
+};
 use hyclone_proto::ServercallId;
 
 use crate::sys::{proc, signals, sock};
@@ -503,12 +506,29 @@ pub fn call(id: ServercallId, args: &[i64]) -> i64 {
     }
     let outer = LEVEL.replace(level);
     set_waiting(level, HANDLERS.get().saturating_add(1));
+    // When the call started, for a relative timeout a restart must keep
+    // only what is left of.
+    let started = timeout::timeout_arguments(id).map(|_| proc::monotonic_us());
+    let mut again: Option<[i64; hyclone_proto::MAX_ARGS]> = None;
     let result = loop {
         set_restart(level, 0);
-        let result = raw_call(level, id, args);
+        let result = match &again {
+            Some(restarted) => raw_call(level, id, restarted.as_slice()),
+            None => raw_call(level, id, args),
+        };
         // Interrupted for a handler with SA_RESTART that returned: the
-        // call is made again, as the kernel restarts it.
+        // call is made again, as the kernel restarts it, with its relative
+        // timeout made absolute (`syscall_restart_handle_timeout_pre`).
         if restart_of(level) == 2 && result == Some(i64::from(haiku_abi::B_INTERRUPTED)) {
+            if let Some(started) = started
+                && again.is_none()
+            {
+                again = Some(timeout::restarted(
+                    id,
+                    protocol::request(id, args).args,
+                    started,
+                ));
+            }
             continue;
         }
         break result;

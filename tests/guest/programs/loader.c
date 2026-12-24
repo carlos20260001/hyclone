@@ -467,9 +467,71 @@ check_jump_out_of_wait(void)
 	delete_port(sHandlerPort);
 }
 
+static volatile int sTicks;
+static volatile int sTicking;
+
+static void
+on_usr1_tick(int sig)
+{
+	(void)sig;
+	sTicks++;
+}
+
+/* Signals `target` every 100 ms, 30 times at most, while sTicking. */
+static status_t
+ticker(void* data)
+{
+	thread_id target = *(thread_id*)data;
+	for (int i = 0; i < 30 && sTicking; i++) {
+		snooze(100000);
+		if (sTicking)
+			send_signal(target, SIGUSR1);
+	}
+	return 0;
+}
+
+/* An SA_RESTART handler every 100 ms during a 1 s relative timeout: the
+   restarted call keeps what is left of the timeout
+   (syscall_restart.h:syscall_restart_handle_timeout_pre makes it an
+   absolute one), so it times out after 1 s, not 1 s after the last
+   signal. */
+static void
+check_restart_keeps_timeout(void)
+{
+	sem_id sem = create_sem(0, "loader_checks timeout");
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_usr1_tick;
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGUSR1, &action, NULL);
+	sTicks = 0;
+	sTicking = 1;
+	thread_id self = find_thread(NULL);
+	thread_id helper = spawn_thread(ticker, "ticker", B_NORMAL_PRIORITY, &self);
+	resume_thread(helper);
+	bigtime_t start = system_time();
+	status_t result = acquire_sem_etc(sem, 1, B_RELATIVE_TIMEOUT, 1000000);
+	bigtime_t took = system_time() - start;
+	int ticks = sTicks;
+	sTicking = 0;
+	status_t ignored;
+	wait_for_thread(helper, &ignored);
+	int ok = result == B_TIMED_OUT && took >= 1000000 && took < 2000000 && ticks >= 5;
+	if (!ok)
+		printf("     acquire_sem_etc: %s after %lld us, %d handlers\n", strerror(result),
+			(long long)took, ticks);
+	CHECK("a restarted call keeps what is left of its relative timeout", ok);
+	action.sa_handler = SIG_DFL;
+	action.sa_flags = 0;
+	sigaction(SIGUSR1, &action, NULL);
+	delete_sem(sem);
+}
+
 int
 main(void)
 {
+	/* Line-buffered, so a run that hangs still shows its checks so far. */
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	check_descriptors();
 	check_fork_under_signal_lock();
 	check_two_waiters();
@@ -480,6 +542,7 @@ main(void)
 	check_jump_then_deeper_call();
 	check_handler_servercall_on_altstack();
 	check_realtime_signal();
+	check_restart_keeps_timeout();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }
