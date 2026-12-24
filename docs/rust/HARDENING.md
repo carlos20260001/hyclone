@@ -418,10 +418,12 @@ thread id and a status the server writes into that thread's team),
       `user_thread`; the system confines some of these to the caller's
       team.
 - [ ] `set_thread_priority` acts on a tid: there is no pidfd form of
-      `sched_setscheduler`, so a thread that died and whose tid was reused
-      (by a process of the same user) before its disconnect is seen could
-      be rescheduled. Check the tid against the team's pidfd-held pid
-      (`/proc/<pid>/task/<tid>`) first.
+      `sched_setscheduler`. Since the thread table keeps each thread's
+      pidfd (architecture-thread-end-fix.md, M3), a thread that has ended
+      is refused (`B_BAD_THREAD_ID`) before the call, so a stale record no
+      longer reschedules the thread that reused its tid
+      (`tests/thread_table.rs`); a thread that ends between that check and
+      the call still leaves a window of one system call.
 - [ ] `kill_team`/`kill_thread`: no servercall in either server; when S3
       adds them, only the caller's own teams under the system's rules.
 - [x] Fuzz target for the 24 calls (tooling item 5):
@@ -494,10 +496,14 @@ Status (2026-12-13, ARCHITECTURE.md §21):
 - [x] Bounds before allocation: requests are built by the server and
       capped at `MAX_REQUEST_SIZE` (256 bytes); the reply is one word;
       nothing is allocated from a guest size.
-- [x] Signals: only to a thread of a process the registry holds, through
-      a thread pidfd checked against the process (`tgkill` after the same
-      check on kernels before 6.9, with the residual window of a pid
-      reused between the check and the call).
+- [x] Signals: only through the thread pidfd the thread's record keeps,
+      taken by its `connect` claim check against the peer's process; an
+      ended thread (pidfd readable) is gone from the table
+      (`B_BAD_THREAD_ID`), and a reused tid is never reached through a
+      stale record (architecture-thread-end-fix.md, M3;
+      `tests/thread_table.rs`). Kernels before 6.9 keep the tid, checked
+      against the process at each use, then `tgkill`, with the residual
+      window of a pid reused between the check and the call.
 - [x] No panic on guest input: conversions are `try_from`; no indexing
       by guest values.
 - [x] Hostile-client tests: claims of another process or thread, an

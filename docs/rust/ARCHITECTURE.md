@@ -730,7 +730,10 @@ fork's phase 1 fixes (`server_peer.cpp`, the process-memory functions of
 
 - `Peer::of` authenticates a Unix socket's peer from `SO_PEERCRED` and
   `SO_PEERPIDFD` (falling back to `pidfd_open` before Linux 6.5) and refuses
-  another user; `Peer::owns_thread` checks a claimed TID.
+  another user; `Peer::owns_thread` checks a claimed TID, and
+  `Peer::thread` takes a `ThreadHandle` on it (its thread pidfd), which
+  the server's thread table keeps for the thread's life
+  (architecture-thread-end-fix.md).
 - `Registry` holds processes through pidfds: `attach` for an authenticated
   peer, `attach_child` only for a verified child of a held process (a `fork`
   servercall names its child), with the same "a live PID is the same
@@ -1224,13 +1227,16 @@ client's side of them: `request_ack`, `request_read` and `request_reply`.
   request records its ticket in the server's `Requests` table (its own
   leaf lock), so only it can read and answer it, and a handler that comes
   after its request timed out cannot answer a later one.
-- **Signals:** sent through `ProcessHandle::signal_thread`
-  (`hyclone-auth`), to a process the registry holds: a thread pidfd
-  (`pidfd_open(tid, PIDFD_THREAD)`, Linux 6.9) taken first, then checked to
-  be one of the process's threads while it lives, then
-  `pidfd_send_signal(…, PIDFD_SIGNAL_THREAD)`. If the thread has died
-  meanwhile the signal fails rather than reach whoever reused the tid.
-  Older kernels get `tgkill` after the same check.
+- **Signals:** sent through the handle the target's record in the
+  thread table keeps (`hyclone_kernel::HostThread`), never by tid: the
+  thread pidfd (`pidfd_open(tid, PIDFD_THREAD)`, Linux 6.9) that the
+  claim check of the thread's `connect` took, while the thread was
+  checked to be one of the peer's and not ended, then
+  `pidfd_send_signal(…, PIDFD_SIGNAL_THREAD)`. A thread whose pidfd is
+  readable has ended: the table no longer finds it (`B_BAD_THREAD_ID`, as
+  `signal.cpp:send_signal_to_thread_id`), and a later thread that reuses
+  its tid is never reached through its record. Older kernels keep the
+  tid, checked against the peer's pidfd at each use, then `tgkill`.
 - **Waits:** the requester waits on the events with no lock held and its
   worker slot given back, so the handler is served even on a one-slot
   server, including when the target is blocked in a servercall of its
