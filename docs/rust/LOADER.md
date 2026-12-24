@@ -281,7 +281,16 @@ connection (the two would read each other's replies), so:
   record (the trampoline's frame, and whether it ran on the alternate
   stack) is dropped once a later call or handler runs above that frame on
   the same stack, the thread's own (bounds recorded at
-  `register_thread`) or the alternate one. A call in progress with no
+  `register_thread`) or the alternate one. The records of handlers on the
+  alternate stack go by the count instead: the loader notes how many
+  handlers ran when the first one on the alternate stack started, and
+  once a call or handler runs on the thread's own stack the count goes
+  back to that, however many there were (Linux delivers every signal on
+  the alternate stack while the thread runs on it, so none of them can
+  still run). (A first version dropped such a record only while the new
+  call also ran on the alternate stack; three jumps out of waits from an
+  `SA_ONSTACK` handler then took every level, and beyond eight records
+  nothing was dropped.) A call in progress with no
   handler above it any more was left by that jump: it was interrupted
   when the handler started (so it can take nothing, a semaphore count
   for example, meant for a later wait), and its connection, which still

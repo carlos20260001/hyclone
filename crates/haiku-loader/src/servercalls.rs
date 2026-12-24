@@ -27,7 +27,10 @@
 //! call in progress started is a handler's, on the next level. A handler
 //! that jumps out never reports its return: its record is dropped once the
 //! thread runs above its trampoline's frame on the same stack (the
-//! thread's own, or the alternate signal stack); a call in progress with no
+//! thread's own, or the alternate signal stack), and the records of every
+//! handler on the alternate stack once the thread runs on its own stack
+//! (Linux delivers every signal on the alternate stack while the thread is
+//! on it, so none of them can still run); a call in progress with no
 //! handler above it any more was left by that jump, and is abandoned (its
 //! connection replaced; it was interrupted when the handler started).
 //! When the stack cannot tell (a handler that switched to a stack of its
@@ -77,6 +80,10 @@ thread_local! {
         const { [const { Cell::new(false) }; HANDLER_RECORDS] };
     /// The thread's own stack (start, end), 0s when unknown.
     static STACK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// How many handlers ran when the first one on the alternate signal
+    /// stack started, while one may still run there: that one and every
+    /// handler above it run on the alternate stack.
+    static ALT_FROM: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// How many nested handlers' frames are kept (deeper ones are counted
@@ -94,11 +101,25 @@ fn on_thread_stack(address: usize) -> bool {
     start <= address && address < end
 }
 
-/// Drops the records of handlers that jumped out: while the innermost
-/// recorded handler's trampoline frame lies below `here` on the same stack,
-/// that frame is gone. Async-signal-safe.
+/// Drops the records of handlers that jumped out. Async-signal-safe.
+///
+/// - Linux delivers every signal on the alternate stack while the thread
+///   runs on it (`SA_ONSTACK` or not), so the handlers that ran on it run
+///   on top of each other from the first one ([`ALT_FROM`]) up. Code on
+///   the thread's own stack shows all of them are gone, however many there
+///   were: the count goes back to what it was before the first one.
+/// - Then, while the innermost recorded handler's trampoline frame lies
+///   below `here` on the same stack, that frame is gone.
 fn prune(here: usize) {
-    let mut alt = None;
+    let here_alt = signals::on_altstack();
+    if let Some(from) = ALT_FROM.get()
+        && !here_alt
+        && on_thread_stack(here)
+    {
+        HANDLERS.set(HANDLERS.get().min(from));
+        ALT_FROM.set(None);
+    }
+    let mut alt = Some(here_alt);
     loop {
         let depth = HANDLERS.get();
         let Some(top) = depth.checked_sub(1).filter(|&t| t < HANDLER_RECORDS) else {
@@ -139,8 +160,11 @@ pub extern "C" fn signal_handler_enter(restart: bool, frame: *mut std::ffi::c_vo
         });
         interrupt(top, cell_get(&CALLS, top), false);
     }
+    let alt = signals::on_altstack();
+    if alt && ALT_FROM.get().is_none() {
+        ALT_FROM.set(Some(depth));
+    }
     if depth < HANDLER_RECORDS {
-        let alt = signals::on_altstack();
         HANDLER_FRAMES.with(|f| f.get(depth).map(|c| c.set(frame)));
         HANDLER_ALT.with(|f| f.get(depth).map(|c| c.set(alt)));
     }
@@ -150,7 +174,11 @@ pub extern "C" fn signal_handler_enter(restart: bool, frame: *mut std::ffi::c_vo
 /// Hostcall `signal_handler_leave`: the innermost guest handler returned.
 /// Async-signal-safe.
 pub extern "C" fn signal_handler_leave() {
-    HANDLERS.set(HANDLERS.get().saturating_sub(1));
+    let depth = HANDLERS.get().saturating_sub(1);
+    HANDLERS.set(depth);
+    if ALT_FROM.get().is_some_and(|from| depth <= from) {
+        ALT_FROM.set(None);
+    }
 }
 
 /// The innermost level with a call in progress.

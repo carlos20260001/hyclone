@@ -527,6 +527,74 @@ check_restart_keeps_timeout(void)
 	delete_sem(sem);
 }
 
+/* Signals `target` once, 100 ms after it starts. */
+static status_t
+alt_poker(void* data)
+{
+	thread_id target = *(thread_id*)data;
+	snooze(100000);
+	send_signal(target, SIGUSR1);
+	return 0;
+}
+
+/* Ten times, a handler on the alternate signal stack jumps out of a wait
+   in acquire_sem; then the thread's servercalls still work. Linux delivers
+   every signal on the alternate stack while the thread is on it, so a call
+   on the thread's own stack shows those handlers are gone. */
+static void
+check_altstack_jumps(void)
+{
+	stack_t stack;
+	memset(&stack, 0, sizeof(stack));
+	stack.ss_size = 64 * 1024;
+	stack.ss_sp = malloc(stack.ss_size);
+	int set = stack.ss_sp != NULL ? sigaltstack(&stack, NULL) : -1;
+	sSem = create_sem(0, "loader_checks altstack");
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_usr1_jump;
+	action.sa_flags = SA_ONSTACK;
+	sigaction(SIGUSR1, &action, NULL);
+	thread_id self = find_thread(NULL);
+	volatile int jumped = 0;
+	volatile status_t waited = B_OK;
+	for (volatile int round = 0; round < 10; round++) {
+		thread_id helper = spawn_thread(alt_poker, "alt poker", B_NORMAL_PRIORITY, &self);
+		status_t resumed = helper >= 0 ? resume_thread(helper) : helper;
+		if (resumed != B_OK) {
+			/* The thread's servercalls fail: no helper to wait for. */
+			waited = resumed;
+			break;
+		}
+		if (sigsetjmp(sJump, 1) == 0)
+			waited = acquire_sem_etc(sSem, 1, B_RELATIVE_TIMEOUT, 5000000);
+		else
+			jumped++;
+		status_t ignored;
+		wait_for_thread(helper, &ignored);
+	}
+	action.sa_handler = SIG_DFL;
+	action.sa_flags = 0;
+	sigaction(SIGUSR1, &action, NULL);
+	port_id port = create_port(4, "loader_checks after altstack");
+	status_t written = port >= 0 ? write_port(port, 3, "a", 1) : port;
+	int32 code = 0;
+	char buf[4];
+	ssize_t got = port >= 0
+		? read_port_etc(port, &code, buf, sizeof(buf), B_RELATIVE_TIMEOUT, 1000000) : port;
+	int ok = set == 0 && jumped == 10 && port >= 0 && written == B_OK && got == 1 && code == 3;
+	if (!ok)
+		printf("     sigaltstack %d, %d jumps (last wait: %s); create_port %d, write %s, read %ld\n",
+			set, jumped, strerror(waited), (int)port, strerror(written), (long)got);
+	CHECK("servercalls after ten jumps out of waits from alternate-stack handlers", ok);
+	if (port >= 0)
+		delete_port(port);
+	delete_sem(sSem);
+	stack.ss_flags = SS_DISABLE;
+	sigaltstack(&stack, NULL);
+	free(stack.ss_sp);
+}
+
 int
 main(void)
 {
@@ -543,6 +611,8 @@ main(void)
 	check_handler_servercall_on_altstack();
 	check_realtime_signal();
 	check_restart_keeps_timeout();
+	/* Last: before the fix, it leaves the thread's servercalls failing. */
+	check_altstack_jumps();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }
