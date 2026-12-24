@@ -467,74 +467,141 @@ check_jump_out_of_wait(void)
 	delete_port(sHandlerPort);
 }
 
-static volatile int sTicks;
-static volatile int sTicking;
+/* Polls `ready` until it holds: an exact condition another thread sets,
+   read every millisecond (no deadline: the runner's timeout ends a hang). */
+#define WAIT_UNTIL(ready) do { while (!(ready)) snooze(1000); } while (0)
 
-static void
-on_usr1_tick(int sig)
+/* Whether `thread` sleeps in the host (its state from /proc). */
+static int
+asleep(thread_id thread)
 {
-	(void)sig;
-	sTicks++;
+	thread_info info;
+	return get_thread_info(thread, &info) == B_OK && info.state == B_THREAD_ASLEEP;
 }
 
-/* Signals `target` every 100 ms, 30 times at most, while sTicking. */
+/* Whether a thread waits on `sem` (its count is below 0). */
+static int
+sem_waited_on(sem_id sem)
+{
+	int32 count = 0;
+	return get_sem_count(sem, &count) == B_OK && count < 0;
+}
+
+static volatile int sInCall;
+static volatile int sRestarts;
+static volatile bigtime_t sLastRestart;
+static volatile int sTicking;
+static sem_id sTickSem;
+static thread_id sTickTarget;
+
+/* A handler that interrupted the call under test: it restarts it. */
+static void
+on_usr1_restart(int sig)
+{
+	(void)sig;
+	if (sInCall) {
+		sRestarts++;
+		sLastRestart = system_time();
+	}
+}
+
+/* Signals sTickTarget every 100 ms, each time once it is seen waiting
+   (on sTickSem when that is a semaphore, else asleep with sInCall set),
+   for at most 3 s. */
 static status_t
 ticker(void* data)
 {
-	thread_id target = *(thread_id*)data;
-	for (int i = 0; i < 30 && sTicking; i++) {
+	(void)data;
+	bigtime_t end = system_time() + 3000000;
+	while (sTicking && system_time() < end) {
+		if (sTickSem >= 0)
+			WAIT_UNTIL(!sTicking || sem_waited_on(sTickSem));
+		else
+			WAIT_UNTIL(!sTicking || (sInCall && asleep(sTickTarget)));
+		if (!sTicking)
+			break;
+		send_signal(sTickTarget, SIGUSR1);
 		snooze(100000);
-		if (sTicking)
-			send_signal(target, SIGUSR1);
 	}
 	return 0;
 }
 
-/* An SA_RESTART handler every 100 ms during a 1 s relative timeout: the
-   restarted call keeps what is left of the timeout
-   (syscall_restart.h:syscall_restart_handle_timeout_pre makes it an
-   absolute one), so it times out after 1 s, not 1 s after the last
-   signal. */
+/* Runs `wait` (which returns its status) under SA_RESTART handlers every
+   100 ms. The kernel keeps the deadline of a relative timeout across
+   restarts (syscall_restart.h:syscall_restart_handle_timeout_pre), so the
+   call ends 1 s after it started, and less than 1 s after the last
+   restart: a restart with the whole timeout again would end 1 s after
+   that restart or later. */
+static void
+check_restart(const char* what, sem_id sem, status_t (*wait)(void*), void* data)
+{
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_usr1_restart;
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGUSR1, &action, NULL);
+	sRestarts = 0;
+	sLastRestart = 0;
+	sTicking = 1;
+	sTickSem = sem;
+	sTickTarget = find_thread(NULL);
+	thread_id helper = spawn_thread(ticker, "ticker", B_NORMAL_PRIORITY, NULL);
+	resume_thread(helper);
+	bigtime_t start = system_time();
+	sInCall = 1;
+	status_t result = wait(data);
+	sInCall = 0;
+	bigtime_t end = system_time();
+	sTicking = 0;
+	status_t ignored;
+	wait_for_thread(helper, &ignored);
+	int restarts = sRestarts;
+	bigtime_t sinceRestart = end - sLastRestart;
+	int ok = result == B_TIMED_OUT && end - start >= 1000000 && restarts >= 1
+		&& sinceRestart < 1000000;
+	if (!ok)
+		printf("     %s after %lld us, %d restarts, the last %lld us before the end\n",
+			strerror(result), (long long)(end - start), restarts, (long long)sinceRestart);
+	char line[160];
+	snprintf(line, sizeof(line), "a restarted %s keeps what is left of its relative timeout", what);
+	CHECK(line, ok);
+	action.sa_handler = SIG_DFL;
+	action.sa_flags = 0;
+	sigaction(SIGUSR1, &action, NULL);
+}
+
+static status_t
+acquire_for_a_second(void* data)
+{
+	return acquire_sem_etc(*(sem_id*)data, 1, B_RELATIVE_TIMEOUT, 1000000);
+}
+
 static void
 check_restart_keeps_timeout(void)
 {
 	sem_id sem = create_sem(0, "loader_checks timeout");
-	struct sigaction action;
-	memset(&action, 0, sizeof(action));
-	action.sa_handler = on_usr1_tick;
-	action.sa_flags = SA_RESTART;
-	sigaction(SIGUSR1, &action, NULL);
-	sTicks = 0;
-	sTicking = 1;
-	thread_id self = find_thread(NULL);
-	thread_id helper = spawn_thread(ticker, "ticker", B_NORMAL_PRIORITY, &self);
-	resume_thread(helper);
-	bigtime_t start = system_time();
-	status_t result = acquire_sem_etc(sem, 1, B_RELATIVE_TIMEOUT, 1000000);
-	bigtime_t took = system_time() - start;
-	int ticks = sTicks;
-	sTicking = 0;
-	status_t ignored;
-	wait_for_thread(helper, &ignored);
-	int ok = result == B_TIMED_OUT && took >= 1000000 && took < 2000000 && ticks >= 5;
-	if (!ok)
-		printf("     acquire_sem_etc: %s after %lld us, %d handlers\n", strerror(result),
-			(long long)took, ticks);
-	CHECK("a restarted call keeps what is left of its relative timeout", ok);
-	action.sa_handler = SIG_DFL;
-	action.sa_flags = 0;
-	sigaction(SIGUSR1, &action, NULL);
+	check_restart("acquire_sem_etc", sem, acquire_for_a_second, &sem);
 	delete_sem(sem);
+
 }
 
-/* Signals `target` once, 100 ms after it starts. */
+/* Signals `target` once it waits on sSem. */
 static status_t
 alt_poker(void* data)
 {
 	thread_id target = *(thread_id*)data;
-	snooze(100000);
+	WAIT_UNTIL(sem_waited_on(sSem));
 	send_signal(target, SIGUSR1);
 	return 0;
+}
+
+static sigjmp_buf sAltJump;
+
+static void
+on_usr1_alt_jump(int sig)
+{
+	(void)sig;
+	siglongjmp(sAltJump, 1);
 }
 
 /* Ten times, a handler on the alternate signal stack jumps out of a wait
@@ -552,23 +619,25 @@ check_altstack_jumps(void)
 	sSem = create_sem(0, "loader_checks altstack");
 	struct sigaction action;
 	memset(&action, 0, sizeof(action));
-	action.sa_handler = on_usr1_jump;
+	action.sa_handler = on_usr1_alt_jump;
 	action.sa_flags = SA_ONSTACK;
 	sigaction(SIGUSR1, &action, NULL);
 	thread_id self = find_thread(NULL);
 	volatile int jumped = 0;
 	volatile status_t waited = B_OK;
 	for (volatile int round = 0; round < 10; round++) {
-		thread_id helper = spawn_thread(alt_poker, "alt poker", B_NORMAL_PRIORITY, &self);
-		status_t resumed = helper >= 0 ? resume_thread(helper) : helper;
-		if (resumed != B_OK) {
-			/* The thread's servercalls fail: no helper to wait for. */
-			waited = resumed;
-			break;
-		}
-		if (sigsetjmp(sJump, 1) == 0)
+		volatile thread_id helper = -1;
+		/* The jump buffer is set before the helper that signals exists. */
+		if (sigsetjmp(sAltJump, 1) == 0) {
+			helper = spawn_thread(alt_poker, "alt poker", B_NORMAL_PRIORITY, &self);
+			status_t resumed = helper >= 0 ? resume_thread(helper) : helper;
+			if (resumed != B_OK) {
+				/* The thread's servercalls fail: no helper to wait for. */
+				waited = resumed;
+				break;
+			}
 			waited = acquire_sem_etc(sSem, 1, B_RELATIVE_TIMEOUT, 5000000);
-		else
+		} else
 			jumped++;
 		status_t ignored;
 		wait_for_thread(helper, &ignored);
@@ -597,6 +666,7 @@ check_altstack_jumps(void)
 
 static char sReceived[8];
 static volatile int sReceiverJumped;
+static volatile int sReceiverReady;
 static sigjmp_buf sReceiverJump;
 static port_id sReport;
 
@@ -613,9 +683,10 @@ receiver(void* data)
 {
 	(void)data;
 	thread_id sender = -1;
-	if (sigsetjmp(sReceiverJump, 1) == 0)
+	if (sigsetjmp(sReceiverJump, 1) == 0) {
+		sReceiverReady = 1;
 		receive_data(&sender, sReceived, sizeof(sReceived));
-	else
+	} else
 		sReceiverJumped = 1;
 	write_port(sReport, sReceiverJumped, sReceived, sizeof(sReceived));
 	return 0;
@@ -625,12 +696,14 @@ receiver(void* data)
    B_KILL_CAN_INTERRUPT, thread.cpp:_user_receive_data) does not end it
    (thread.h:thread_is_interrupted); signal.cpp:handle_signals runs the
    handler once the call returns. A handler that jumps out then finds the
-   message received; none runs before the message comes. */
+   message received; none runs before the message comes. The signal comes
+   once the receiver is past its sigsetjmp and asleep, in receive_data. */
 static void
 check_handler_after_uninterruptible_wait(void)
 {
 	memset(sReceived, 0, sizeof(sReceived));
 	sReceiverJumped = 0;
+	sReceiverReady = 0;
 	sReport = create_port(2, "loader_checks report");
 	struct sigaction action;
 	memset(&action, 0, sizeof(action));
@@ -638,7 +711,7 @@ check_handler_after_uninterruptible_wait(void)
 	sigaction(SIGUSR2, &action, NULL);
 	thread_id thread = spawn_thread(receiver, "receiver", B_NORMAL_PRIORITY, NULL);
 	resume_thread(thread);
-	snooze(150000);
+	WAIT_UNTIL(sReceiverReady && asleep(thread));
 	send_signal(thread, SIGUSR2);
 	int32 code = -1;
 	char buf[8];
