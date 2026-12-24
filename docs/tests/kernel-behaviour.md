@@ -78,6 +78,16 @@ faults, a hang after the last line, a crash while blocked, out-of-order or
 failing waits, a skipped case, a failing part), with no guest; on the
 harness before that change it judged 17 broken cases wrongly.
 
+A known timing dependence of the system's test: `wait_for_objects_test`'s
+check requires the events in the kernel's order (port 2 writable,
+semaphore 1, semaphore 2, port 1's message, port 2 writable again, the
+notifier's end). The test spaces them by its notifier's `snooze(1000000)`
+calls, so the order holds only while the test thread does not stall for
+more than a second: a longer stall can merge the first write event with
+semaphore 1's into one wait, or let later events overtake one another.
+The check is not loosened for it; a failure there is first checked for
+such a stall.
+
 ## Triage
 
 Every test in `src/tests/system/kernel/` (files and subdirectories). R:
