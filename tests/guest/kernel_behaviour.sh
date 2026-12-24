@@ -191,7 +191,7 @@ define() {
     mmap_resize_test)
         expect="SIGSEGV (or debugger) past the file's end" ;;
     set_area_protection_test1)
-        expect="own clone; child: B_NOT_ALLOWED" ;;
+        expect="child: B_NOT_ALLOWED; parent faults" ;;
     transfer_area_test)
         cmd="$B/$1 & sleep 2; $B/$1 hello; wait"
         expect="receiver reads the area" ;;
@@ -366,11 +366,29 @@ check_mmap_resize_test() {
 # vm/vm.cpp:vm_clone_area: a team clones any of its own areas, but another
 # team's only when it is B_CLONEABLE_AREA. The test's areas are not, so the
 # forked child's clone of the parent's area fails with B_NOT_ALLOWED and it
-# exits (the test's own expected values assume an older kernel).
+# exits (set_area_protection_test1.cpp:36-41, exit(1); the test's own
+# expected values assume an older kernel), before it prints what the areas
+# contain (lines 119-122). The parent's set_area_protection calls succeed
+# (no "parent: Error" line, lines 130-137), but areas[3] is the area of
+# test_function (line 59), the program's text, which holds main too: setting
+# it to B_READ_AREA | B_WRITE_AREA drops B_EXECUTE_AREA (vm.cpp:
+# fix_protection adds only kernel bits; runtime_loader maps the text
+# REGION_PRIVATE_MAP, images.cpp:389-391, which gets no protection_max,
+# vm.cpp:vm_map_cache), and on
+# x86_64 the pages become no-execute (X86PagingMethod64Bit.cpp: no
+# B_EXECUTE_AREA, X86_64_PTE_NOT_EXECUTABLE). The parent's next instruction
+# fetch in main faults (vm_page_fault): SIGSEGV, or the team stops when a
+# debugger (debug_server) takes the fault, as in mmap_resize_test. It never
+# reaches wait_for_thread or its return 0 (lines 141-144).
 check_set_area_protection_test1() {
     need "own-team clone failed" hasnt "Failed to clone area area2clone"
     need "parent lines" [ "$(count "^parent: areas\[[0-9]\]")" -eq 4 ]
+    need "child lines" [ "$(count "^child: areas\[[0-9]\]")" -eq 4 ]
     need "child's clone not refused with B_NOT_ALLOWED" has "Failed to clone area child:area1: Operation not allowed"
+    need "child went on after its refused clone" hasnt "^child: area\[[0-9]\] contains"
+    need "a parent set_area_protection failed" hasnt "^parent: Error"
+    need "exit $rc: the parent did not fault on its own text (SIGSEGV, 139, or stopped for the debugger)" \
+        eval '[ "$rc" = 139 ] || grep -q "Stopped .*set_area_protection_test1" "$out"'
 }
 check_transfer_area_test() {
     need "area not received" has "contents: Oh my god - it's working! \(hello\)"

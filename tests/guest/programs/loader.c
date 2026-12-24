@@ -467,6 +467,31 @@ check_jump_out_of_wait(void)
 	delete_port(sHandlerPort);
 }
 
+/* set_area_protection_test1's child (vm/vm.cpp:vm_clone_area): a forked
+ * child's clone of its parent's area that is not B_CLONEABLE_AREA fails
+ * with B_NOT_ALLOWED, and its exit(1) after that ends it cleanly: the
+ * parent's wait_for_thread gets status 1, and the parent goes on. */
+static void
+check_child_exit_after_refused_clone(void)
+{
+	int* address;
+	area_id area = create_area("loader_checks private", (void**)&address,
+		B_ANY_ADDRESS, B_PAGE_SIZE, B_NO_LOCK, B_READ_AREA);
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		int* clone;
+		area_id cloned = clone_area("child clone", (void**)&clone,
+			B_ANY_ADDRESS, B_READ_AREA, area);
+		exit(cloned == B_NOT_ALLOWED ? 1 : 2);
+	}
+	status_t status = -1;
+	status_t waited = child > 0 ? wait_for_thread(child, &status) : B_ERROR;
+	CHECK("a forked child's refused clone of a private area, then exit(1)",
+		area >= 0 && waited == B_OK && status == 1);
+	delete_area(area);
+}
+
 int
 main(void)
 {
@@ -480,6 +505,7 @@ main(void)
 	check_jump_then_deeper_call();
 	check_handler_servercall_on_altstack();
 	check_realtime_signal();
+	check_child_exit_after_refused_clone();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }
