@@ -18,7 +18,7 @@ The binaries, crates and paths keep the `hyclone` name (`hyclone_server`,
 
 1. **Cross-OS HPKG compatibility:** Enable applications and packages built for Haiku, RenkuOS and air/OS to run across compatible environments, leveraging VitruvianOS's Linux-based distributions and compatibility runtime infrastructure.
 
-2. **AI-assisted code quality:** AI-generated code must be independently reviewed by subagents and verified against official documentation, upstream implementations, static analysis and actual tests.
+2. **AI-assisted code quality:** AI-generated code must be independently reviewed by subagents and verified against official documentation, upstream implementations, static analysis and actual tests. Bugs are fixed by finding and proving their cause first, never by trial and error ([docs/bug-fixing.md](docs/bug-fixing.md)).
 
 3. **Rust memory safety:** Prefer safe Rust wherever practical, minimize `unsafe`, isolate unavoidable low-level operations and document their safety invariants.
 

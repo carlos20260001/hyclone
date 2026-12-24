@@ -14,7 +14,9 @@ both the **Don't** and the **Do instead** example, then **Why** and
 **Sources**. Examples are minimal sketches: `lock(&m)` stands for taking a
 mutex with the project's poison handling, and error handling is elided
 where it is not the point. Where a rule states design guidance rather than
-a fact of the language, its file says so.
+a fact of the language, its file says so. How a bug is fixed (a loop and a
+confirmed cause first, never trial and error or weakened tests) is in
+[../bug-fixing.md](../bug-fixing.md).
 
 | Rule | File | Passes |
 |---|---|---|

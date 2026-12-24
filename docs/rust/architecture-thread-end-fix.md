@@ -1,6 +1,7 @@
 # Architecture fix: a guest thread's end and identity
 
-Status: design (2026-12-24). This document is the plan for fixing the bug
+Status: design (2026-12-24). Written by the procedure in
+[../bug-fixing.md](../bug-fixing.md). This document is the plan for fixing the bug
 below. It defines the milestones. Subagents write the code and other
 subagents review it; see "How the work is done".
 
