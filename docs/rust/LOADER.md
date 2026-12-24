@@ -342,7 +342,7 @@ started and the shared areas mapped again from their files.
 
 ## 4. The `unsafe` inventory
 
-**Total: 111 sites** (2026-12-23, after the profiler's sampling timers, the secondary connections and aarch64; 104 before this work), all in `crates/haiku-loader/src/sys/`;
+**Total: 111 sites** (2026-12-24, after the fix round; 104 before the R3 rest), all in `crates/haiku-loader/src/sys/`;
 `hyclone-loader-core` has none (`forbid(unsafe_code)`), and the rest of
 `haiku-loader` denies `unsafe_code`. A site is an `unsafe` block, an
 `unsafe impl`, an `#[unsafe(...)]` attribute, an `unsafe extern "C" fn`
@@ -408,9 +408,9 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/guest.rs:90` | `copies_work` | plain integers and raw pointers, and an `Option` of a function |
 | `crates/haiku-loader/src/sys/guest.rs:102` | `read` | all size_of::<T>() bytes were written by the read, and |
 | `crates/haiku-loader/src/sys/guest.rs:206` | `atomic` | non-null, aligned and mapped (checked by `new`, see there |
-| `crates/haiku-loader/src/sys/jump.rs:193` | `-` | both functions are defined by the global_asm! above for this |
-| `crates/haiku-loader/src/sys/jump.rs:225` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
-| `crates/haiku-loader/src/sys/jump.rs:248` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
+| `crates/haiku-loader/src/sys/jump.rs:224` | `-` | both functions are defined by the global_asm! above for this |
+| `crates/haiku-loader/src/sys/jump.rs:261` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
+| `crates/haiku-loader/src/sys/jump.rs:288` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
 | `crates/haiku-loader/src/sys/mem.rs:26` | `anonymous` | a new mapping at an address the kernel chooses; it cannot |
 | `crates/haiku-loader/src/sys/mem.rs:56` | `protect` | a range of this mapping (checked); mprotect changes page |
 | `crates/haiku-loader/src/sys/mem.rs:67` | `fill` | a range of this mapping (checked), which only the loader |

@@ -73,11 +73,26 @@ std::arch::global_asm!(
     ".globl hyclone_loader_leave",
     ".type hyclone_loader_leave,@function",
     "hyclone_loader_leave:",
-    // rdi = the saved stack pointer, rsi = the value enter returns. The
-    // guest may have changed MXCSR and the x87 control word: both are
+    // rdi = the saved stack pointer, rsi = the value enter returns,
+    // rdx = &context, rcx = &the loader's blocked mask. As enter's own
+    // return: signals blocked, then the context cleared, while still on
+    // the current stack (the mask is read from it), so a kill can never
+    // find the frame enter's epilogue is leaving. The registers taken are
+    // restored from enter's frame below.
+    "mov r12, rdi",
+    "mov r13, rsi",
+    "mov r14, rdx",
+    "mov eax, 14",
+    "mov edi, 2",
+    "mov rsi, rcx",
+    "xor edx, edx",
+    "mov r10d, 8",
+    "syscall",
+    "mov qword ptr [r14], 0",
+    "mov rax, r13",
+    "mov rsp, r12",
+    // The guest may have changed MXCSR and the x87 control word: both are
     // callee-saved in the C ABI, so they come back as enter found them.
-    "mov rax, rsi",
-    "mov rsp, rdi",
     "ldmxcsr [rsp]",
     "fldcw [rsp + 4]",
     "add rsp, 8",
@@ -163,13 +178,29 @@ std::arch::global_asm!(
     ".globl hyclone_loader_leave",
     ".type hyclone_loader_leave,%function",
     "hyclone_loader_leave:",
-    // x0 = the saved stack pointer, x1 = the value enter returns. The
-    // guest may have changed FPCR: it comes back as enter found it, with
-    // the callee-saved registers.
-    "mov sp, x0",
+    // x0 = the saved stack pointer, x1 = the value enter returns,
+    // x2 = &context, x3 = &the loader's blocked mask. As enter's own
+    // return: signals blocked, then the context cleared, while still on
+    // the current stack (the mask is read from it; aarch64 has no red zone
+    // to keep a signal frame off it), so a kill can never find the frame
+    // enter's epilogue is leaving. The registers taken are restored from
+    // enter's frame below.
+    "mov x19, x0",
+    "mov x20, x1",
+    "mov x21, x2",
+    "mov x8, #135",
+    "mov x0, #2",
+    "mov x1, x3",
+    "mov x2, #0",
+    "mov x3, #8",
+    "svc #0",
+    "str xzr, [x21]",
+    "mov sp, x19",
+    // The guest may have changed FPCR: it comes back as enter found it,
+    // with the callee-saved registers.
     "ldr x9, [sp, #160]",
     "msr fpcr, x9",
-    "mov x0, x1",
+    "mov x0, x20",
     "ldp x19, x20, [sp, #16]",
     "ldp x21, x22, [sp, #32]",
     "ldp x23, x24, [sp, #48]",
@@ -199,7 +230,12 @@ unsafe extern "C" {
         mask: *const libc::sigset_t,
         blocked: *const libc::sigset_t,
     ) -> i64;
-    fn hyclone_loader_leave(stack: usize, value: i64) -> !;
+    fn hyclone_loader_leave(
+        stack: usize,
+        value: i64,
+        ctx: *mut usize,
+        blocked: *const libc::sigset_t,
+    ) -> !;
 }
 
 thread_local! {
@@ -241,9 +277,13 @@ pub fn leave(value: i32) {
     if stack == 0 {
         return;
     }
+    let ctx = CONTEXT.with(Cell::as_ptr);
+    let blocked = super::signals::blocked_set();
     // SAFETY: `stack` was saved by `enter` on this thread, whose frame is
     // still live below every frame now running (guest frames, this
     // hostcall's, a signal frame). Jumping back abandons them: they are
     // guest frames or loader frames with nothing to drop, as documented.
-    unsafe { hyclone_loader_leave(stack, i64::from(value)) }
+    // `ctx` is this thread's context cell; `blocked` is a local the
+    // assembly reads before it leaves this frame.
+    unsafe { hyclone_loader_leave(stack, i64::from(value), ctx, &raw const blocked) }
 }
