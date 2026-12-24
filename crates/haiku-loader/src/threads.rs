@@ -289,16 +289,15 @@ fn wait_for_child_team(team: i32, flags: u32, timeout: i64, status: *mut c_int) 
     let timed = timeout != haiku_abi::B_INFINITE_TIMEOUT
         && flags & (B_ABSOLUTE_TIMEOUT | B_RELATIVE_TIMEOUT) != 0;
     if timed {
+        let now = proc::monotonic_us();
         let mut remaining = timeout;
         if flags & B_ABSOLUTE_TIMEOUT != 0 {
-            remaining = remaining.saturating_sub(proc::monotonic_us());
+            remaining = remaining.saturating_sub(now);
         }
-        let ms = if remaining <= 0 {
-            0
-        } else {
-            i32::try_from(remaining.saturating_add(999) / 1000).unwrap_or(i32::MAX)
-        };
-        match signals::wait(|| proc::wait_end(team, ms)) {
+        // The end is fixed now, so a retry after a handler waits only for
+        // what is left (`syscall_restart_handle_timeout_pre`).
+        let end = now.saturating_add(remaining.max(0));
+        match signals::wait(|| proc::wait_end(team, Some(end))) {
             Ok(true) => {}
             Ok(false) => {
                 return if remaining <= 0 {

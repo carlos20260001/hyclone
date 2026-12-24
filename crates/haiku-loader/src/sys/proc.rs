@@ -168,9 +168,19 @@ pub fn reap(pid: i32) -> Result<Ended, i32> {
     }
 }
 
-/// Waits up to `ms` milliseconds for process `pid` to end (a pidfd and
-/// `poll`, retrying after interruptions): whether it did, or an errno.
-pub fn wait_end(pid: i32, ms: i32) -> Result<bool, i32> {
+/// Waits until `end` (a `monotonic_us` time; `None`: no limit) for process
+/// `pid` to end (a pidfd and `poll`, retrying after interruptions with what
+/// is left until `end`, as the kernel restarts a wait with what is left of
+/// its timeout, `syscall_restart_handle_timeout_pre`): whether it did, or
+/// an errno.
+pub fn wait_end(pid: i32, end: Option<i64>) -> Result<bool, i32> {
+    // Milliseconds until `end`, rounded up; 0 once it passed.
+    let left = || {
+        end.map_or(-1, |end| {
+            let us = end.saturating_sub(monotonic_us()).max(0);
+            i32::try_from(us.saturating_add(999) / 1000).unwrap_or(i32::MAX)
+        })
+    };
     // SAFETY: pidfd_open returns a new descriptor this function owns and
     // closes; poll reads a local pollfd.
     unsafe {
@@ -187,7 +197,7 @@ pub fn wait_end(pid: i32, ms: i32) -> Result<bool, i32> {
             revents: 0,
         };
         let ready = loop {
-            let r = libc::poll(&raw mut pfd, 1, ms);
+            let r = libc::poll(&raw mut pfd, 1, left());
             if r >= 0 || super::errno() != libc::EINTR {
                 break r;
             }

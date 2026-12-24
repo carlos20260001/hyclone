@@ -576,6 +576,13 @@ acquire_for_a_second(void* data)
 	return acquire_sem_etc(*(sem_id*)data, 1, B_RELATIVE_TIMEOUT, 1000000);
 }
 
+static status_t
+wait_for_team_for_a_second(void* data)
+{
+	status_t value;
+	return wait_for_thread_etc(*(thread_id*)data, B_RELATIVE_TIMEOUT, 1000000, &value);
+}
+
 static void
 check_restart_keeps_timeout(void)
 {
@@ -583,6 +590,18 @@ check_restart_keeps_timeout(void)
 	check_restart("acquire_sem_etc", sem, acquire_for_a_second, &sem);
 	delete_sem(sem);
 
+	/* wait_for_thread_etc on a child team's main thread (a pidfd wait in
+	   the loader), the child ending after 5 s. */
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		snooze(5000000);
+		_exit(0);
+	}
+	thread_id team = child;
+	check_restart("wait_for_thread_etc of a team", -1, wait_for_team_for_a_second, &team);
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
 }
 
 /* Signals `target` once it waits on sSem. */

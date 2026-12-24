@@ -282,7 +282,21 @@ connection (the two would read each other's replies), so:
   it, keeping what is left of a relative timeout: the restart sends the
   time the timeout ends at as an absolute one, as
   `syscall_restart_handle_timeout_pre` gives it to a restarted call
-  (`hyclone_loader_core::timeout::restarted`). Without `SA_RESTART` the
+  (`hyclone_loader_core::timeout::restarted`). The kernel's other users of
+  `syscall_restart_handle_timeout_pre`: `_user_mutex_lock`,
+  `_user_mutex_switch_lock` and `_user_mutex_sem_acquire` are the loader's
+  mutex hostcalls and monika's futex, and `_user_wait_for_thread_etc` of a
+  thread the loader's futex wait: each fixes an absolute end at entry
+  (`Deadline`, or monika's absolute `FUTEX_WAIT_BITSET`), and the host
+  restarts a futex wait with its expiry. `wait_for_thread_etc` of a child
+  team waits on a pidfd with `poll`, which the host never restarts: it
+  used to retry with the whole timeout, and now retries with what is left
+  until an end fixed at entry. `_user_snooze_etc` and `_user_sigwait` are
+  monika's host `clock_nanosleep` and `rt_sigtimedwait`, which end with
+  `B_INTERRUPTED` after any handler instead of restarting (§7 item 7,
+  `syscall_restart_test`). `_user_switch_sem_etc`, `_user_writev_port_etc`
+  and `_user_event_queue_wait` are neither servercalls nor hostcalls.
+  Without `SA_RESTART` the
   call answers `B_INTERRUPTED`. `interrupt_call`'s fourth word names the
   connection: bit 0 a kill, bits 8 to 15 the level.
 - **A handler's call, or a call after a jump.** The loader counts the
@@ -468,21 +482,21 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/proc.rs:107` | `spawn` | the attributes are initialised and destroyed here; the path |
 | `crates/haiku-loader/src/sys/proc.rs:146` | `reap` | a zeroed siginfo_t is valid; waitid fills it. |
 | `crates/haiku-loader/src/sys/proc.rs:157` | `reap` | waitid succeeded for an exited child, so si_status is |
-| `crates/haiku-loader/src/sys/proc.rs:176` | `wait_end` | pidfd_open returns a new descriptor this function owns and |
-| `crates/haiku-loader/src/sys/proc.rs:206` | `clock` | clock_gettime writes the local timespec. |
-| `crates/haiku-loader/src/sys/proc.rs:232` | `local_zone` | time and localtime_r write locals; tm_zone, when set, points |
-| `crates/haiku-loader/src/sys/proc.rs:254` | `usage` | getrusage fills the zeroed local. |
-| `crates/haiku-loader/src/sys/proc.rs:267` | `sysconf` | sysconf has no preconditions. |
-| `crates/haiku-loader/src/sys/proc.rs:281` | `machine` | uname fills the zeroed local; the field is terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:310` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
-| `crates/haiku-loader/src/sys/proc.rs:321` | `openpt` | returns a new descriptor or -1. |
-| `crates/haiku-loader/src/sys/proc.rs:327` | `grantpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:333` | `unlockpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:340` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:353` | `exit` | _exit ends the process; nothing of it runs again. |
-| `crates/haiku-loader/src/sys/proc.rs:358` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
-| `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | an unsafe function: its contract is the # Safety section above, |
-| `crates/haiku-loader/src/sys/proc.rs:380` | `printf` | the caller's printf contract (above); vdprintf only formats |
+| `crates/haiku-loader/src/sys/proc.rs:186` | `wait_end` | pidfd_open returns a new descriptor this function owns and |
+| `crates/haiku-loader/src/sys/proc.rs:216` | `clock` | clock_gettime writes the local timespec. |
+| `crates/haiku-loader/src/sys/proc.rs:242` | `local_zone` | time and localtime_r write locals; tm_zone, when set, points |
+| `crates/haiku-loader/src/sys/proc.rs:264` | `usage` | getrusage fills the zeroed local. |
+| `crates/haiku-loader/src/sys/proc.rs:277` | `sysconf` | sysconf has no preconditions. |
+| `crates/haiku-loader/src/sys/proc.rs:291` | `machine` | uname fills the zeroed local; the field is terminated. |
+| `crates/haiku-loader/src/sys/proc.rs:320` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
+| `crates/haiku-loader/src/sys/proc.rs:331` | `openpt` | returns a new descriptor or -1. |
+| `crates/haiku-loader/src/sys/proc.rs:337` | `grantpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:343` | `unlockpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:350` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
+| `crates/haiku-loader/src/sys/proc.rs:363` | `exit` | _exit ends the process; nothing of it runs again. |
+| `crates/haiku-loader/src/sys/proc.rs:368` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
+| `crates/haiku-loader/src/sys/proc.rs:382` | `printf` | an unsafe function: its contract is the # Safety section above, |
+| `crates/haiku-loader/src/sys/proc.rs:390` | `printf` | the caller's printf contract (above); vdprintf only formats |
 | `crates/haiku-loader/src/sys/profile.rs:39` | `thread_cpu_clock` | a timer_t is the host kernel's timer id, which any thread of |
 | `crates/haiku-loader/src/sys/profile.rs:48` | `start` | an all-zero sigevent is a valid value (integers and a |
 | `crates/haiku-loader/src/sys/profile.rs:55` | `start` | both pointers are to live locals for the call; |
