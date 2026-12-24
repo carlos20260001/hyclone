@@ -43,12 +43,18 @@ jobs:
         # The differential tests (crates/hyclone-server/tests/differential*.rs),
         # requests.rs and extraction.rs compare with the C++ server only when
         # HYCLONE_CXX_SERVER names it; without it they return early and pass.
-        # This job builds the C++ server (build-host/hyclone_server), the
-        # rust job does not, so they run here with it.
+        # The reference is a C++ server built with HYCLONE_RUST_HPKG=OFF: the
+        # default (ON) one reads packages with the Rust reader, so
+        # extraction.rs would compare that reader with itself.
         env:
-          HYCLONE_CXX_SERVER: ${{ github.workspace }}/build-host/hyclone_server/hyclone_server
+          HYCLONE_CXX_SERVER: ${{ github.workspace }}/build-host-libhpkg/hyclone_server/hyclone_server
         run: |
-          test -x "$HYCLONE_CXX_SERVER"
+          cmake -S . -B build-host-libhpkg -G Ninja -DHYCLONE_BUILD_GUEST=OFF \
+            -DHYCLONE_RUST_HPKG=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          ninja -C build-host-libhpkg hyclone_server
+          # libhpkg's parser, not the Rust one.
+          nm -C "$HYCLONE_CXX_SERVER" > cxx-server-symbols.txt
+          if grep -q hyclone_hpkg_open cxx-server-symbols.txt; then echo "::error::the reference server reads packages with the Rust reader"; exit 1; fi
           TMPDIR=/tmp cargo test --locked --offline --no-fail-fast -p hyclone-server --test 'differential*'
           TMPDIR=/tmp cargo test --locked --offline --no-fail-fast -p hyclone-server-core --test requests
           TMPDIR=/tmp cargo test --locked --offline --no-fail-fast -p hyclone-vfs --test extraction
@@ -137,8 +143,11 @@ jobs:
       - name: Install cargo-deny and the advisory database at the image's pins
         run: |
           pin() { v=$(sed -n "s/^ARG $1=//p" tools/airos-objects/Containerfile.checks); [ -n "$v" ] || { echo "::error::no pin $1"; exit 1; }; echo "$v"; }
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-          cargo install --locked --version "$(pin CARGO_DENY_VERSION)" --root "$RUNNER_TEMP/checks" cargo-deny
+          # The toolchain the image builds cargo-deny with ("cargo +<version> install").
+          toolchain=$(sed -n 's/.*cargo +\([0-9.]*\) install .*CARGO_DENY_VERSION.*/\1/p' tools/airos-objects/Containerfile.checks)
+          [ -n "$toolchain" ] || { echo "::error::no cargo-deny toolchain in Containerfile.checks"; exit 1; }
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo +"$toolchain" install --locked --version "$(pin CARGO_DENY_VERSION)" --root "$RUNNER_TEMP/checks" cargo-deny
           echo "$RUNNER_TEMP/checks/bin" >> "$GITHUB_PATH"
           # deny.toml's db-path; cargo-deny names the directory after the URL.
           db=$(pin ADVISORY_DB_DIR)
@@ -230,7 +239,13 @@ jobs:
           grep -q "hello from bash" out.txt
           # A negated command does not stop a bash -e script: test explicitly.
           if grep "fatal stub" server.log; then echo "::error::a fatal stub was hit (server.log)"; exit 1; fi
-          kill $! || true
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server.log)"; exit 1; fi
 
       - name: The system servers start and keep running (G1)
         run: |
@@ -264,7 +279,13 @@ jobs:
           grep -q "hello from bash" out-rs.txt
           # A negated command does not stop a bash -e script: test explicitly.
           if grep "fatal stub" server-rs.log; then echo "::error::a fatal stub was hit (server-rs.log)"; exit 1; fi
-          kill $! || true
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server-rs.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server-rs.log)"; exit 1; fi
           cp -a hprefix-rust hprefix-rs-g1
           DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-server $PWD/hprefix-rs-g1
           # A restart with nothing changed writes nothing.
@@ -295,7 +316,13 @@ jobs:
           grep -q "pipe 141 0" out-rl.txt
           # A negated command does not stop a bash -e script: test explicitly.
           if grep "fatal stub" server-rl.log; then echo "::error::a fatal stub was hit (server-rl.log)"; exit 1; fi
-          kill $! || true
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server-rl.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server-rl.log)"; exit 1; fi
           cp -a hprefix-rust hprefix-rl-g1
           DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-loader $PWD/hprefix-rl-g1
 
@@ -333,7 +360,13 @@ jobs:
           grep -q "hello from bash" out-rust.txt
           # A negated command does not stop a bash -e script: test explicitly.
           if grep "fatal stub" server-rust.log; then echo "::error::a fatal stub was hit (server-rust.log)"; exit 1; fi
-          kill $! || true
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server-rust.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server-rust.log)"; exit 1; fi
           # Same paths, types, modes, link targets and file contents. The one
           # file that differs is boot/system/lib/libroot.so: each server copies
           # in its own build's libroot, so each must match its own build.
