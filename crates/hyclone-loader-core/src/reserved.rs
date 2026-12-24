@@ -333,6 +333,26 @@ mod tests {
         assert_eq!(all(&r), [(base, 4 * P), (base + 6 * P, 6 * P)]);
     }
 
+    /// The old `unregistering_the_middle_keeps_both_sides` expected the
+    /// middle of a reservation to be cut out. The kernel removes only
+    /// whole reservations inside the range (`vm/VMUserAddressSpace.cpp:
+    /// UnreserveAddressRange`, called by `vm/vm.cpp:
+    /// vm_unreserve_address_range`): the reservation stays whole, and
+    /// `next_reserved_range` answers as before the call.
+    #[test]
+    fn unregistering_the_middle_keeps_the_reservation_whole() {
+        let mut r = Reservations::default();
+        r.register(10 * P, 10 * P);
+        r.unregister(13 * P, 2 * P);
+        assert_eq!(r.next_range(0), Some((10 * P, 10 * P)));
+        assert_eq!(r.next_range(10 * P), Some((10 * P, 10 * P)));
+        assert_eq!(r.next_range(15 * P), Some((10 * P, 10 * P)));
+        assert_eq!(r.next_range(20 * P), None);
+        assert!(r.collides(13 * P, 2 * P));
+        r.unregister(10 * P, 10 * P);
+        assert!(r.is_empty());
+    }
+
     #[test]
     fn overlapping_registrations_are_not_recorded() {
         let mut r = Reservations::default();
