@@ -1,7 +1,7 @@
 # Rust coding rules
 
 These rules are an add-on to the C++-to-Rust porting skill this project
-uses (`RealAdarsh/cpp-to-rust-skill`, cloned at the repository root and
+uses (`RealAdarsh/cpp-to-rust-skill`, pinned in [../SKILLS.md](../SKILLS.md), cloned at the repository root and
 git-ignored): the skill gives the general porting checklists, and these
 rules record what the antipattern hunt in [ANTIPATTERNS.md](ANTIPATTERNS.md)
 actually found in this repository, plus the project's standing rules from

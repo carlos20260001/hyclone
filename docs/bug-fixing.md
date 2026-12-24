@@ -6,7 +6,7 @@ exists because brute-force fixing does more harm than good. Trying changes
 until a test turns green hides the cause and weakens the tests. It also
 moves the bug somewhere harder to find.
 
-The method is the `diagnosing-bugs` skill (a loop first, then ranked
+The method is the `diagnosing-bugs` skill (pinned in [SKILLS.md](SKILLS.md)) (a loop first, then ranked
 hypotheses, a probe, a regression test, the fix, cleanup), applied to this
 project as below. The source of truth for behaviour is the kernel sources
 (`hyclone-deps/airos/src/system/kernel/`), not the C++ server or loader.

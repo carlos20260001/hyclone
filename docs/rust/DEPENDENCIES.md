@@ -1,7 +1,9 @@
 # Dependencies of the Rust workspace
 
 Every crate the workspace or `xtask` uses, and why (docs/rust/ARCHITECTURE.md
-§7.2). Add a line here in the same change that adds a dependency.
+§7.2). Add a line here in the same change that adds a dependency. The AI-agent
+skills the work follows (not code dependencies) are pinned in
+[../SKILLS.md](../SKILLS.md).
 
 ## Workspace (vendored in `vendor/`, offline builds)
 
