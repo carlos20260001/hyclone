@@ -201,13 +201,13 @@ unsafe impl Plain for TeamInfoAbi {}
 
 impl TeamInfoAbi {
     /// What a team reports: what it registered, with the server's own id
-    /// and counts of its threads and images.
-    fn of(team: &Team) -> Self {
+    /// and counts of its threads that have not ended and of its images.
+    fn of(teams: &Teams, team: &Team) -> Self {
         let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         let info = &team.info;
         Self {
             team: team.id().0,
-            thread_count: count(team.threads().len()),
+            thread_count: count(teams.live_thread_count(team.id())),
             image_count: count(team.images.len()),
             area_count: info.area_count,
             debugger_nub_thread: info.debugger_nub_thread,
@@ -401,7 +401,8 @@ fn get_team_info(server: &Server, pid: i32, team: i32, address: i64) -> Result<(
         TeamInfoAbi::system()
     } else {
         let teams = server.teams();
-        TeamInfoAbi::of(teams.team(team_id(pid, team)).ok_or(Status::BAD_TEAM_ID)?)
+        let found = teams.team(team_id(pid, team)).ok_or(Status::BAD_TEAM_ID)?;
+        TeamInfoAbi::of(&teams, found)
     };
     // /proc is read with no lock held.
     info.fill_from_proc(&server.users);
@@ -423,10 +424,10 @@ fn get_next_team_info(server: &Server, pid: i32, cookie: i64, address: i64) -> R
     let found = if last == 0 {
         Some((-2, TeamInfoAbi::system()))
     } else {
-        server
-            .teams()
+        let teams = server.teams();
+        teams
             .next_team_after(TeamId(last))
-            .map(|team| (team.id().0, TeamInfoAbi::of(team)))
+            .map(|team| (team.id().0, TeamInfoAbi::of(&teams, team)))
     };
     let Some((next, mut info)) = found else {
         write(&process, cookie, &-1i32)?;

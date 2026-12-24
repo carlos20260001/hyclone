@@ -19,7 +19,7 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
-        Arc, Once,
+        Arc, Mutex, MutexGuard, Once, PoisonError,
         atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering},
         mpsc,
     },
@@ -29,6 +29,7 @@ use std::{
 
 use haiku_abi::{
     B_BAD_THREAD_ID, B_BAD_VALUE, B_CLONEABLE_AREA, B_READ_AREA, B_WRITE_AREA, haiku_area_info,
+    haiku_team_info,
 };
 use hyclone_auth::{Peer, ThreadHandle};
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
@@ -46,6 +47,13 @@ const END_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An id no thread has.
 const UNKNOWN: i64 = 0x7fff_fff0;
+
+/// The tests here run one at a time: they are threads of one team (this
+/// process), and one counts the team's threads.
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 // ---------------------------------------------------------------------------
 // The signals a thread that reuses a tid gets.
@@ -307,6 +315,7 @@ fn answers(guest: &mut Client, areas: (i64, i64), thread: i64) -> Vec<(&'static 
 /// (`signal.cpp:send_signal_to_thread_id`).
 #[test]
 fn an_ended_thread_answers_as_an_unknown_one() {
+    let _serial = serial();
     install_handler();
     let harness = Harness::new();
     let mut guest = harness.client();
@@ -418,6 +427,7 @@ fn report(commands: &mpsc::Sender<Command>) -> (u32, u32) {
 #[test]
 fn a_reused_tid_is_not_signalled_through_a_stale_record() {
     const RESERVED_PIDS: i32 = 300;
+    let _serial = serial();
     install_handler();
     let harness = Harness::new();
     let mut guest = harness.client();
@@ -465,4 +475,36 @@ fn a_reused_tid_is_not_signalled_through_a_stale_record() {
         spawner.join().unwrap();
     }
     drop(old_connection);
+}
+
+/// The team's thread count, as `get_team_info` reports it.
+fn thread_count(guest: &mut Client) -> i32 {
+    // SAFETY: integers and a byte array: all zeros is a valid value.
+    let mut info: haiku_team_info = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        guest.call(Call::GetTeamInfo, &[pid(), address_mut(&mut info)]),
+        0
+    );
+    info.thread_count
+}
+
+/// An ended thread no longer counts in its team, though the server has not
+/// seen its exit: the kernel takes it out of the team's count
+/// (`thread.cpp:remove_thread_from_team`, `num_threads--`) before
+/// `thread_exit` makes it invisible, so `get_team_info` after
+/// `wait_for_thread` counts the threads that are left.
+#[test]
+fn an_ended_thread_is_not_counted_in_its_team() {
+    let _serial = serial();
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let me = this_process();
+    let alone = thread_count(&mut guest);
+    let (ended, _connection, _handle) = ended_thread(&harness, &me, 1);
+    let after = thread_count(&mut guest);
+    assert_eq!(
+        (alone, after),
+        (1, 1),
+        "the team's count with thread {ended} ended"
+    );
 }

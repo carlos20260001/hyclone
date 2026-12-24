@@ -355,6 +355,19 @@ impl Teams {
         Some(team.threads.len())
     }
 
+    /// How many of team `team`'s threads have not ended (0 for no such
+    /// team): the kernel takes a thread out of its team's count
+    /// (`thread.cpp:remove_thread_from_team`) before it becomes invisible.
+    #[must_use]
+    pub fn live_thread_count(&self, team: TeamId) -> usize {
+        self.teams.get(&team).map_or(0, |team| {
+            team.threads
+                .iter()
+                .filter(|id| self.threads.get(id).is_some_and(|t| !t.ended()))
+                .count()
+        })
+    }
+
     /// The number of teams.
     #[must_use]
     pub fn team_count(&self) -> usize {
