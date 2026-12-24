@@ -675,6 +675,9 @@ mod tests {
     const THREAD_INFO: usize = 512;
     const AREA_INFO: usize = 1024;
     const OTHER_AREA: usize = 1280;
+    /// An area of 1000's inside its simulated memory, at [`SAMPLES`].
+    const SAMPLE_AREA: usize = 1536;
+    const SAMPLES: usize = 8192;
     const IMAGE_INFO: usize = 2048;
     const PAIRS: usize = 3072;
     const WANTED: usize = 3200;
@@ -730,6 +733,7 @@ mod tests {
         for (at, team, address) in [
             (AREA_INFO, 1000, 0x2000_0000),
             (OTHER_AREA, 3000, 0x3000_0000),
+            (SAMPLE_AREA, 1000, base(SAMPLES)),
         ] {
             put(&mut image, at + offset_of!(haiku_area_info, name), b"area");
             put_u64(&mut image, at + offset_of!(haiku_area_info, size), 4096);
@@ -1295,6 +1299,43 @@ mod tests {
             .call(0, C::ConnectSecondary, &[PARENT, PARENT_SECOND, Small(16)])
     }
 
+    /// The profiler's write that succeeds: the debugger (1000) names an
+    /// area of its own inside its memory in its start message, the
+    /// debugged team (3000) writes 8 bytes of its memory into it
+    /// (`write_debugger_area`), and the debugger finds a port by the name
+    /// those bytes spell there (not found before the write).
+    fn samples() -> Seed {
+        let start = [
+            Recent(4),
+            Wide(2000),
+            At(DATA),
+            Small(32),
+            RELATIVE,
+            Small(0),
+        ];
+        Seed::new()
+            .call(0, C::CreatePort, &[Small(4), At(NAME), Small(4)])
+            .call(4, C::CreatePort, &[Small(4), At(NAME), Small(4)])
+            .call(4, C::CreateSem, &[Small(1), At(NAME), Small(3)])
+            .op(&[0xf5, 3, 1])
+            .call(0, C::InstallTeamDebugger, &[OTHER, Recent(2)])
+            .call(4, C::RegisterNub, &[Recent(2), OTHER, Recent(1)])
+            .call(0, C::RegisterArea, &[At(SAMPLE_AREA), Small(0)])
+            // The start message names area 1 (the first area's id).
+            .op(&[0xf0, 0, 32, 0, 4, 1, 0, 0, 0])
+            .call(0, C::WritePortEtc, &start)
+            // "hello, w": a port by that name, not yet in the area.
+            .call(0, C::CreatePort, &[Small(4), At(DATA), Small(8)])
+            .call(0, C::FindPort, &[At(SAMPLES), Small(8)])
+            .call(
+                4,
+                C::WriteDebuggerArea,
+                &[Recent(3), Small(0), At(DATA), Small(8)],
+            )
+            .call(0, C::FindPort, &[At(SAMPLES), Small(8)])
+            .call(0, C::RemoveTeamDebugger, &[OTHER])
+    }
+
     /// Interruptions (ARCHITECTURE.md §25): one claimed for another
     /// process, one for the caller's own call in progress and one for a
     /// later call, then `kill_thread` of a thread of the same process (its
@@ -1340,6 +1381,7 @@ mod tests {
             ("nodes", nodes()),
             ("debugger", debugger()),
             ("profiles", profiles()),
+            ("samples", samples()),
             ("ports", ports()),
             ("semaphores", semaphores()),
             ("areas", areas()),
@@ -1382,6 +1424,25 @@ mod tests {
         assert_eq!(replies[17], 0, "connect_secondary: {replies:?}");
         assert!(replies[18] > 0, "a call on it: {replies:?}");
         assert_eq!(replies[20], bad_value, "level 16: {replies:?}");
+    }
+
+    /// The sample area seed's write succeeds: the area the debugger named,
+    /// inside its memory, gets the debugged team's bytes.
+    #[test]
+    fn a_write_into_the_named_sample_area_succeeds() {
+        let replies = Servercalls::new().run(&samples().0);
+        let port = replies[11];
+        assert_eq!(replies[9], 1, "register_area: {replies:?}");
+        assert_eq!(replies[10], 0, "the start message: {replies:?}");
+        assert!(port > 0, "create_port: {replies:?}");
+        assert_eq!(
+            replies[12],
+            i64::from(hyclone_kernel::Status::NAME_NOT_FOUND.code()),
+            "before the write: {replies:?}"
+        );
+        assert_eq!(replies[13], 0, "write_debugger_area: {replies:?}");
+        assert_eq!(replies[14], port, "the bytes in the area: {replies:?}");
+        assert_eq!(replies[15], 0, "remove_team_debugger: {replies:?}");
     }
 
     /// The driver really reaches the handlers: the slots connect, a port
