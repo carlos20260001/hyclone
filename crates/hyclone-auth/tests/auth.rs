@@ -469,3 +469,52 @@ fn a_thread_handle_never_reaches_a_thread_that_reuses_its_tid() {
         "tid {tid} after {tries} tries: {failures:?}"
     );
 }
+
+/// A thread handle opens only on a live thread of its own process, signals
+/// that thread while it lives, and refuses everything once it has ended.
+#[test]
+fn thread_handles_open_only_on_live_threads_of_the_process() {
+    let registry = Registry::new();
+    let peer = this_process(&registry);
+    let process = registry.handle(peer.pid()).unwrap();
+
+    for tid in [0, -1, i32::MIN] {
+        assert!(
+            matches!(process.thread(tid), Err(AuthError::Refused(_))),
+            "tid {tid}"
+        );
+        assert!(
+            matches!(peer.thread(tid), Err(AuthError::Refused(_))),
+            "tid {tid}"
+        );
+    }
+
+    // Another process's (main) thread.
+    let child = Child::fork();
+    assert!(matches!(
+        process.thread(child.pid),
+        Err(AuthError::Refused(_))
+    ));
+    assert!(matches!(peer.thread(child.pid), Err(AuthError::Refused(_))));
+    child.finish();
+
+    // This thread, and another live thread, then that thread once ended.
+    let me = peer.thread(gettid()).unwrap();
+    assert_eq!((me.tid(), me.pid()), (gettid(), peer.pid()));
+    me.send_signal(0).unwrap();
+    assert!(!me.ended().unwrap());
+
+    let (tid, done_tx, thread) = parked_thread();
+    let other = process.thread(tid).unwrap();
+    other.send_signal(0).unwrap();
+    assert!(!other.ended().unwrap());
+    assert!(!other.wait_ended(Duration::from_millis(1)).unwrap());
+    done_tx.send(()).unwrap();
+    thread.join().unwrap();
+    assert!(other.wait_ended(END_TIMEOUT).unwrap());
+    assert!(other.ended().unwrap());
+    assert!(matches!(other.send_signal(0), Err(AuthError::Refused(_))));
+    // Its tid, if it is still around, cannot be opened again.
+    assert!(process.thread(tid).is_err());
+    assert!(peer.thread(tid).is_err());
+}

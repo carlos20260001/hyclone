@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::{AuthError, Ids, PidFd, procfs};
+use crate::{AuthError, Ids, PidFd, ThreadHandle, pidfd, procfs};
 
 /// The option lengths `getsockopt` takes, checked at compile time to fit a
 /// `socklen_t`.
@@ -162,11 +162,31 @@ impl Peer {
     }
 
     /// Whether `tid` is a live thread of the peer's process. A claimed TID is
-    /// only accepted if this holds.
+    /// only accepted if this holds. A thread that has ended (its thread
+    /// pidfd is readable) is refused, though `/proc` may still list it
+    /// ([`ThreadHandle`]).
     #[must_use]
     pub fn owns_thread(&self, tid: i32) -> bool {
-        // The task directory belonged to the peer if the peer is still alive
-        // afterwards: its PID cannot have been reused in between.
-        procfs::has_thread(self.pid, tid) && self.pidfd.is_alive()
+        match ThreadHandle::open(&self.pidfd, tid) {
+            Ok(_) => true,
+            // Kernels before 6.9. The task directory belonged to the peer if
+            // the peer is still alive afterwards: its PID cannot have been
+            // reused in between.
+            Err(error) if pidfd::is_unsupported(&error) => {
+                procfs::has_thread(self.pid, tid) && self.pidfd.is_alive()
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// A handle on `tid`, a live thread of the peer's process, to keep for
+    /// the thread's life ([`ThreadHandle`]).
+    ///
+    /// # Errors
+    ///
+    /// `tid` is not a live thread of the peer, or the kernel has no thread
+    /// pidfds (before 6.9).
+    pub fn thread(&self, tid: i32) -> Result<ThreadHandle, AuthError> {
+        ThreadHandle::open(&self.pidfd, tid)
     }
 }

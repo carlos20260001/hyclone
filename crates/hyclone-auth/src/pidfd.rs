@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{AuthError, procfs};
+use crate::{AuthError, ThreadHandle, procfs};
 
 /// `pidfd_open(2)`: a new pidfd for `id`, owned.
 fn pidfd_open(id: i32, flags: u32) -> Result<OwnedFd, AuthError> {
@@ -19,7 +19,11 @@ fn pidfd_open(id: i32, flags: u32) -> Result<OwnedFd, AuthError> {
 }
 
 /// `pidfd_send_signal(2)` with no siginfo.
-fn pidfd_send_signal(fd: BorrowedFd<'_>, signal: i32, flags: u32) -> Result<(), AuthError> {
+pub(crate) fn pidfd_send_signal(
+    fd: BorrowedFd<'_>,
+    signal: i32,
+    flags: u32,
+) -> Result<(), AuthError> {
     // SAFETY: pidfd_send_signal takes a descriptor, open for the borrow, a
     // signal number, a null siginfo (allowed) and flags; no memory is
     // passed.
@@ -87,12 +91,19 @@ pub(crate) fn wait_readable(fd: BorrowedFd<'_>, timeout: Duration) -> Result<boo
 const PIDFD_THREAD: u32 = libc::O_EXCL.cast_unsigned();
 
 /// `PIDFD_SIGNAL_THREAD`: `pidfd_send_signal` delivers to the thread itself.
-const PIDFD_SIGNAL_THREAD: u32 = 1;
+pub(crate) const PIDFD_SIGNAL_THREAD: u32 = 1;
 
 /// A thread pidfd (`PIDFD_THREAD`) for `tid`. On kernels before 6.9 this
 /// fails with `EINVAL`.
 pub(crate) fn open_thread(tid: i32) -> Result<OwnedFd, AuthError> {
     pidfd_open(tid, PIDFD_THREAD)
+}
+
+/// Whether `error` says the kernel has no thread pidfds (before 6.9): an
+/// unknown `pidfd_open` flag is `EINVAL`.
+pub(crate) fn is_unsupported(error: &AuthError) -> bool {
+    matches!(error, AuthError::Os { call: "pidfd_open", source }
+        if source.raw_os_error() == Some(libc::EINVAL))
 }
 
 /// A pidfd: a reference to one process that stays valid, and keeps naming
@@ -141,68 +152,37 @@ impl PidFd {
     /// other thread: the server's requests go to the thread they name
     /// (`SIGREQUEST`, R2d).
     ///
-    /// The thread is taken as a thread pidfd first, then checked to be one
-    /// of this process's while the process is alive. A thread pidfd keeps
-    /// naming its thread, so if that thread has died (and its id was
-    /// reused) by the time of the signal, the signal fails instead of
-    /// reaching another thread. Kernels without thread pidfds (before 6.9)
-    /// get `tgkill` after the same check: the kernel then checks that `tid`
-    /// is in this pid's thread group, which can only be another process's
-    /// if this one died and its pid was reused between the check and the
-    /// call.
+    /// The signal goes through a [`ThreadHandle`] opened for the call, so
+    /// it is refused for a thread that is not this process's or that has
+    /// ended (its pidfd is readable), and cannot reach a later thread that
+    /// reused the tid. Kernels without thread pidfds (before 6.9) get
+    /// `tgkill` after the `/proc` check alone: the kernel then checks that
+    /// `tid` is in this pid's thread group, which can only be another
+    /// process's if this one died and its pid was reused between the check
+    /// and the call. They cannot tell an ended thread from a live one
+    /// before it is reaped.
     ///
     /// # Errors
     ///
     /// `tid` is not a live thread of this live process, or the signal is
     /// not permitted.
     pub fn send_thread_signal(&self, tid: i32, signal: i32) -> Result<(), AuthError> {
-        if tid <= 0 {
-            return Err(AuthError::Refused("not a thread id"));
+        match ThreadHandle::open(self, tid) {
+            Ok(thread) => thread.send_signal(signal),
+            Err(error) if is_unsupported(&error) => {
+                if !procfs::has_thread(self.pid, tid) || !self.is_alive() {
+                    return Err(AuthError::Refused("not a thread of the process"));
+                }
+                // SAFETY: tgkill takes two ids and a signal number; no
+                // memory is passed.
+                let result = unsafe { libc::syscall(libc::SYS_tgkill, self.pid, tid, signal) };
+                if result != 0 {
+                    return Err(AuthError::last_os("tgkill"));
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
         }
-        // SAFETY: pidfd_open takes a thread id and flags and returns a new
-        // file descriptor or -1; no memory is passed.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, tid, PIDFD_THREAD) };
-        let unsupported =
-            fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL);
-        if fd < 0 && !unsupported {
-            return Err(AuthError::last_os("pidfd_open"));
-        }
-        let thread = if unsupported {
-            None
-        } else {
-            let fd = i32::try_from(fd)
-                .map_err(|_| AuthError::Refused("file descriptor out of range"))?;
-            // SAFETY: `fd` is a new descriptor this function now owns.
-            Some(unsafe { OwnedFd::from_raw_fd(fd) })
-        };
-        // After the thread pidfd was taken: see above.
-        if !procfs::has_thread(self.pid, tid) || !self.is_alive() {
-            return Err(AuthError::Refused("not a thread of the process"));
-        }
-        let result = match &thread {
-            // SAFETY: pidfd_send_signal takes a descriptor owned here, a
-            // signal number, a null siginfo (allowed) and flags.
-            Some(thread) => unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    thread.as_raw_fd(),
-                    signal,
-                    std::ptr::null::<libc::siginfo_t>(),
-                    PIDFD_SIGNAL_THREAD,
-                )
-            },
-            // SAFETY: tgkill takes two ids and a signal number; no memory
-            // is passed.
-            None => unsafe { libc::syscall(libc::SYS_tgkill, self.pid, tid, signal) },
-        };
-        if result != 0 {
-            return Err(AuthError::last_os(if thread.is_some() {
-                "pidfd_send_signal"
-            } else {
-                "tgkill"
-            }));
-        }
-        Ok(())
     }
 
     /// A copy of the process's descriptor `fd` (`pidfd_getfd`), close-on-exec.
