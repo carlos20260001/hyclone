@@ -1,8 +1,9 @@
 #!/bin/sh
 # Compares the C++ and Rust package readers on every .hpkg file given (or in
 # the directories given): both must print the same canonical dump
-# (crates/hpkg/tests/common/mod.rs, xtask/cpp/hpkg_dump.cpp), or fail on the
-# same files.
+# (crates/hpkg/tests/common/mod.rs, xtask/cpp/hpkg_dump.cpp). A package
+# both fail to read is a failure too: the readers agree, but the package
+# was not compared. No package at all is a failure.
 #
 # usage: parity.sh <C++ hpkg_dump> <Rust hpkg-dump> <file or directory>...
 set -u
@@ -31,4 +32,8 @@ while read -r package; do
     fi
 done <"$work/list"
 echo "$same same, $different different, $both_fail failing in both"
-[ $different -eq 0 ]
+if [ $((same + different + both_fail)) -eq 0 ]; then
+    echo "FAIL: no package to compare" >&2
+    exit 1
+fi
+[ $different -eq 0 ] && [ $both_fail -eq 0 ]
