@@ -456,6 +456,10 @@ check_mmap_resize_test() {
 # fetch in main faults (vm_page_fault): SIGSEGV, or the team stops when a
 # debugger (debug_server) takes the fault, as in mmap_resize_test. It never
 # reaches wait_for_thread or its return 0 (lines 141-144).
+# The guest output names no fault address, so this check cannot tell that
+# fault from one on areas 0-2; the loader checks (tests/guest/programs/
+# loader.c, check_set_area_protection_on_data_areas) run the same steps on
+# areas 0-2 alone and must not fault.
 check_set_area_protection_test1() {
     need "own-team clone failed" hasnt "Failed to clone area area2clone"
     need "parent lines" [ "$(count "^parent: areas\[[0-9]\]")" -eq 4 ]

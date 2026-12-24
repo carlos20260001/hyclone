@@ -127,6 +127,21 @@ echo "$w1" | case_ fail wait_test_1 "" 137 "the right lines, then a hang"
 printf '%s\n[1]+  Stopped                    %s/wait_test_1\n' "$w1" "$B" | case_ fail wait_test_1 129 0 "a stop for the debugger"
 printf 'passed\n' | case_ fail illegal_instruction_test 1 0 "passed, then exit 1"
 
+# set_area_protection_test1: the child refused, the parent faults on its
+# own text (B_EXECUTE_AREA dropped); a clean exit is not the kernel's.
+sap='parent: areas[0]: 1, 0x1 (0x00000000)
+parent: areas[1]: 2, 0x2 (0x00000000)
+parent: areas[2]: 3, 0x3 (0x00000000)
+parent: areas[3]: 4, 0x4 (0x66c3c031)
+child: areas[0]: 5, 0x1
+child: areas[1]: 6, 0x2
+child: areas[2]: 7, 0x3
+child: areas[3]: 8, 0x4
+Error: Failed to clone area child:area1: Operation not allowed'
+printf '%s\n[1]+  Stopped                    %s/set_area_protection_test1\n' "$sap" "$B" \
+    | case_ pass set_area_protection_test1 129 0 "the parent stopped for the debugger"
+echo "$sap" | case_ fail set_area_protection_test1 0 0 "a clean exit"
+
 # A fault only where the kernel source expects one.
 printf 'touched\n[1]+  Stopped                    %s/mmap_resize_test\n' "$B" | case_ pass mmap_resize_test 129 0 "stopped for the debugger"
 printf 'touched\n' | case_ fail mmap_resize_test 0 0 "no fault"

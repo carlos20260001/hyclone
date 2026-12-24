@@ -492,6 +492,54 @@ check_child_exit_after_refused_clone(void)
 	delete_area(area);
 }
 
+/* set_area_protection_test1's steps on its data areas only (areas 0-2,
+ * not the text area whose loss of B_EXECUTE_AREA makes the system's test
+ * fault): read-only areas, a writable clone of one in the parent, a fork,
+ * the child's refused clone of a parent's area and exit(1), then the
+ * parent's set_area_protection(B_READ_AREA | B_WRITE_AREA) and a store into
+ * each area, which must succeed (vm/vm.cpp:vm_set_area_protection; the
+ * cloned area's cache gets a copy, vm_copy_on_write_area). The parent then
+ * reaps the child (status 1) and goes on: no fault anywhere. */
+static void
+check_set_area_protection_on_data_areas(void)
+{
+	enum { kCount = 3 };
+	area_id areas[kCount];
+	int* addresses[kCount];
+	int created = 1;
+	for (int i = 0; i < kCount; i++) {
+		areas[i] = create_area("loader_checks protection", (void**)&addresses[i],
+			B_ANY_ADDRESS, B_PAGE_SIZE, B_NO_LOCK, B_READ_AREA);
+		created &= areas[i] >= 0;
+	}
+	int* cloneAddress;
+	area_id clone = clone_area("loader_checks protection clone", (void**)&cloneAddress,
+		B_ANY_ADDRESS, B_READ_AREA | B_WRITE_AREA, areas[2]);
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		int* address;
+		delete_area(area_for(addresses[1]));
+		area_id cloned = clone_area("child clone", (void**)&address,
+			B_ANY_ADDRESS, B_READ_AREA, areas[1]);
+		exit(cloned == B_NOT_ALLOWED ? 1 : 2);
+	}
+	snooze(200000);
+	int set = 1;
+	for (int i = 0; i < kCount; i++) {
+		set &= set_area_protection(areas[i], B_READ_AREA | B_WRITE_AREA) == B_OK;
+		*addresses[i] = child;
+	}
+	status_t status = -1;
+	status_t waited = child > 0 ? wait_for_thread(child, &status) : B_ERROR;
+	CHECK("set_area_protection on the data areas, a store into each, the child's exit(1)",
+		created && clone >= 0 && set && *addresses[0] == child && *addresses[2] == child
+			&& waited == B_OK && status == 1);
+	delete_area(clone);
+	for (int i = 0; i < kCount; i++)
+		delete_area(areas[i]);
+}
+
 int
 main(void)
 {
@@ -506,6 +554,7 @@ main(void)
 	check_handler_servercall_on_altstack();
 	check_realtime_signal();
 	check_child_exit_after_refused_clone();
+	check_set_area_protection_on_data_areas();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }
