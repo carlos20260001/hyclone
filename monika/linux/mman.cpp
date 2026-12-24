@@ -343,7 +343,11 @@ int _moni_delete_area(int area)
 
     // An area is never part of a reservation (it took its space out when it
     // was created), and its space is free once it is deleted: the system's
-    // kernel removes the area only (vm/vm.cpp:delete_area).
+    // kernel removes the area only (vm/vm.cpp:delete_area). The server
+    // forgets the area before its pages go, so nothing it writes into the
+    // area for another team (the profiler's samples, write_debugger_area)
+    // can land in memory mapped there afterwards.
+    GET_SERVERCALLS()->unregister_area(area);
     status = LINUX_SYSCALL2(__NR_munmap, info.address, info.size);
 
     if (status < 0)
@@ -351,12 +355,7 @@ int _moni_delete_area(int area)
         return LinuxToB(-status);
     }
 
-    if (status == B_OK)
-    {
-        GET_SERVERCALLS()->unregister_area(area);
-    }
-
-    return status;
+    return B_OK;
 }
 
 area_id _moni_transfer_area(area_id area, void **_address,
@@ -665,6 +664,11 @@ int _moni_unmap_memory(void *address, size_t size)
         return HAIKU_POSIX_EINVAL;
     }
 
+    // Better do this in the server, where all area info is kept; first, so
+    // that nothing the server writes into an area (write_debugger_area)
+    // lands in the range after it is unmapped.
+    GET_SERVERCALLS()->unmap_memory(beginAddress, size);
+
     // Do the actual unmapping.
     while (currentAddress < endAddress)
     {
@@ -711,11 +715,6 @@ int _moni_unmap_memory(void *address, size_t size)
             currentAddress = nextReservedAddress + nextReservedAddressSize;
         }
     }
-
-    currentAddress = beginAddress;
-
-    // Better do this in the server, where all area info is kept.
-    GET_SERVERCALLS()->unmap_memory(currentAddress, size);
 
     return B_OK;
 }

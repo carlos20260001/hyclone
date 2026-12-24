@@ -119,6 +119,21 @@ pub(crate) struct Debug {
     /// The port of the default debugger (`install_default_debugger`), -1
     /// for none. Recorded only, as in the C++ server.
     default_port: Mutex<i32>,
+    /// The sample areas the debuggers named in their
+    /// `B_DEBUG_MESSAGE_START_PROFILER` messages, by debugged team and
+    /// thread: the only memory of a debugger its debugged team may write
+    /// (`write_debugger_area`). A leaf, taken alone.
+    profiles: Mutex<HashMap<(i32, i32), SampleArea>>,
+}
+
+/// A profiled thread's sample area, as the debugger named it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SampleArea {
+    /// The debugger's area.
+    area: i32,
+    /// `false` once the debugger sent `B_DEBUG_MESSAGE_STOP_PROFILER`: the
+    /// nub may still write the profile's samples once.
+    active: bool,
 }
 
 impl Default for Debug {
@@ -126,6 +141,7 @@ impl Default for Debug {
         Self {
             teams: Mutex::new(HashMap::new()),
             default_port: Mutex::new(-1),
+            profiles: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -133,6 +149,16 @@ impl Default for Debug {
 impl Debug {
     fn teams(&self) -> MutexGuard<'_, HashMap<i32, Debugger>> {
         self.teams.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn profiles(&self) -> MutexGuard<'_, HashMap<(i32, i32), SampleArea>> {
+        self.profiles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The profiles of debugged team `team` end (its debugger went, or it
+    /// did).
+    fn end_profiles(&self, team: i32) {
+        self.profiles().retain(|&(t, _), _| t != team);
     }
 
     /// Whether no team is recorded as debugged (for the fuzz driver's
@@ -155,9 +181,18 @@ impl Server {
     ) -> (Option<Event>, Option<std::sync::Arc<hyclone_kernel::Port>>) {
         let debugger = {
             let mut teams = self.debug.teams();
+            let freed: Vec<i32> = teams
+                .iter()
+                .filter(|(_, d)| d.team == pid)
+                .map(|(&t, _)| t)
+                .collect();
             teams.retain(|_, d| d.team != pid);
+            for team in freed {
+                self.debug.end_profiles(team);
+            }
             teams.remove(&pid)
         };
+        self.debug.end_profiles(pid);
         let Some(debugger) = debugger.filter(|d| d.installed) else {
             return (None, None);
         };
@@ -385,6 +420,7 @@ pub(crate) fn remove_team_debugger(server: &Server, pid: i32, team: i32) -> Resu
             return Err(PERMISSION_DENIED);
         }
         debugged.remove(&team);
+        server.debug.end_profiles(team);
         let nub = (
             target.info.debugger_nub_port,
             target.info.debugger_nub_thread,
@@ -421,17 +457,108 @@ pub(crate) fn remove_team_debugger(server: &Server, pid: i32, team: i32) -> Resu
     Ok(())
 }
 
-/// The most bytes one `write_debugger_area` copies.
-pub const MAX_AREA_WRITE: usize = 1 << 20;
+/// The most bytes one `write_debugger_area` copies: more than the loader's
+/// largest batch of samples (4096 entries).
+pub const MAX_AREA_WRITE: usize = 64 * 1024;
+
+/// `B_DEBUG_MESSAGE_START_PROFILER` and `B_DEBUG_MESSAGE_STOP_PROFILER`.
+const NUB_START_PROFILER: i32 = 2000;
+const NUB_STOP_PROFILER: i32 = 2001;
+
+fn i32_at(data: &[u8], at: usize) -> Option<i32> {
+    let bytes = data.get(at..at.checked_add(4)?)?;
+    Some(i32::from_ne_bytes(bytes.try_into().ok()?))
+}
+
+/// A message team `pid` writes to port `port` (`write_port_etc`, before it
+/// is queued). When `pid` is the installed debugger of the team whose nub
+/// port `port` is, a `B_DEBUG_MESSAGE_START_PROFILER` (`debug_nub_start_
+/// profiler`: the thread at 4, the sample area at 16) records the sample
+/// area for that thread, if it is one of the debugger's own areas, and a
+/// `B_DEBUG_MESSAGE_STOP_PROFILER` (the thread at 4) marks it stopped. As
+/// in the kernel, the area the debugger named is the only one the profile
+/// writes (`debug/user_debugger.cpp`: the nub clones exactly that area).
+/// A start for a thread with a live profile changes nothing (the nub
+/// answers `B_BAD_VALUE`).
+pub(crate) fn note_nub_message(server: &Server, pid: i32, port: i32, code: i32, data: &[u8]) {
+    if code != NUB_START_PROFILER && code != NUB_STOP_PROFILER {
+        return;
+    }
+    let Some(thread) = i32_at(data, 4) else {
+        return;
+    };
+    let debugged = {
+        let teams = server.teams();
+        let debug = server.debug.teams();
+        debug
+            .iter()
+            .filter(|(_, d)| d.installed && d.team == pid)
+            .map(|(&t, _)| t)
+            .find(|&t| {
+                teams
+                    .team(TeamId(t))
+                    .is_some_and(|team| team.info.debugger_nub_port == port)
+            })
+    };
+    let Some(debugged) = debugged else {
+        return;
+    };
+    if code == NUB_STOP_PROFILER {
+        if let Some(profile) = server.debug.profiles().get_mut(&(debugged, thread)) {
+            profile.active = false;
+        }
+        return;
+    }
+    let Some(area) = i32_at(data, 16) else {
+        return;
+    };
+    let own = server.areas().get(area).is_some_and(|a| a.info.team == pid);
+    if !own {
+        return;
+    }
+    let mut profiles = server.debug.profiles();
+    if !profiles.get(&(debugged, thread)).is_some_and(|p| p.active) {
+        profiles.insert((debugged, thread), SampleArea { area, active: true });
+    }
+}
+
+/// Where `length` bytes at `offset` in `debugger`'s area `area` begin:
+/// `B_BAD_VALUE` for no such area or a range that does not lie inside it,
+/// `B_NOT_ALLOWED` for another team's area.
+fn target_address(
+    areas: &crate::area::AreaTable,
+    (area, debugger): (i32, i32),
+    offset: usize,
+    length: usize,
+) -> Result<usize, Status> {
+    let found = areas.get(area).ok_or(Status::BAD_VALUE)?;
+    if found.info.team != debugger {
+        return Err(Status::NOT_ALLOWED);
+    }
+    offset
+        .checked_add(length)
+        .filter(|&end| end <= found.info.size)
+        .ok_or(Status::BAD_VALUE)?;
+    found
+        .info
+        .address
+        .checked_add(offset)
+        .ok_or(Status::BAD_VALUE)
+}
 
 /// `write_debugger_area(area, offset, buffer, size)`: the profiler's samples
 /// (`debug/user_debugger.cpp:profiling_do_sample` writes them into the
 /// debugger's sample area, which the kernel clones into itself). The loader
 /// of a debugged team cannot map its debugger's memory, so the server copies
-/// `size` bytes from the caller's `buffer` to `offset` in `area`. Only a team
-/// whose debugger is installed may write, and only into an area of that
-/// debugger (`B_NOT_ALLOWED` otherwise); the range must lie inside the area
-/// and be at most [`MAX_AREA_WRITE`] bytes (`B_BAD_VALUE`).
+/// `size` bytes from the caller's `buffer` to `offset` in `area`.
+///
+/// Only into a sample area the caller's installed debugger named for one of
+/// the caller's threads (`note_nub_message`), while that profile is live or
+/// once after its stop (the nub writes the samples when it handles the
+/// stop): `B_NOT_ALLOWED` otherwise. Only inside the area and at most
+/// [`MAX_AREA_WRITE`] bytes (`B_BAD_VALUE`). The area registry stays locked
+/// across the copy, so the area cannot be deleted or resized between the
+/// check and the write (monika unregisters an area before it unmaps it).
 pub(crate) fn write_debugger_area(
     server: &Server,
     pid: i32,
@@ -449,29 +576,36 @@ pub(crate) fn write_debugger_area(
     if length > MAX_AREA_WRITE {
         return Err(Status::BAD_VALUE);
     }
-    let address = {
-        let areas = server.areas();
-        let found = areas.get(area).ok_or(Status::BAD_VALUE)?;
-        if found.info.team != debugger {
-            return Err(Status::NOT_ALLOWED);
-        }
-        offset
-            .checked_add(length)
-            .filter(|&end| end <= found.info.size)
-            .ok_or(Status::BAD_VALUE)?;
-        found
-            .info
-            .address
-            .checked_add(offset)
-            .ok_or(Status::BAD_VALUE)?
-    };
+    let profile = server
+        .debug
+        .profiles()
+        .iter()
+        .find(|((team, _), p)| *team == pid && p.area == area)
+        .map(|(&key, &p)| (key, p))
+        .ok_or(Status::NOT_ALLOWED)?;
+    // Checked before the caller's memory is read, and again, with the
+    // registry held, for the write.
+    target_address(&server.areas(), (area, debugger), offset, length)?;
     let mut data = vec![0u8; length];
     caller(server, pid)?
         .read_bytes(size(buffer), &mut data)
         .map_err(|_| Status::BAD_ADDRESS)?;
-    caller(server, debugger)?
-        .write_bytes(address, &data)
-        .map_err(|_| Status::BAD_ADDRESS)
+    let target = caller(server, debugger)?;
+    {
+        let areas = server.areas();
+        let address = target_address(&areas, (area, debugger), offset, length)?;
+        target
+            .write_bytes(address, &data)
+            .map_err(|_| Status::BAD_ADDRESS)?;
+    }
+    // The samples of a stopped profile are written once.
+    if !profile.1.active {
+        let mut profiles = server.debug.profiles();
+        if profiles.get(&profile.0) == Some(&profile.1) {
+            profiles.remove(&profile.0);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -482,7 +616,7 @@ mod tests {
 
     use super::{
         DEBUGGER_MESSAGE_SIZE, Debugger, PERMISSION_DENIED, TEAM_DELETED, install_request,
-        register_nub, remove_team_debugger, team_deleted, write_debugger_area,
+        note_nub_message, register_nub, remove_team_debugger, team_deleted, write_debugger_area,
     };
     use crate::server::Server;
     use hyclone_kernel::Status;
@@ -579,25 +713,99 @@ mod tests {
         server.debug.teams().clear();
     }
 
+    /// An area of `team`, `pages` pages at `address`.
+    fn area(server: &Server, team: i32, address: usize, pages: usize) -> i32 {
+        let info = hyclone_kernel::AreaInfo {
+            name: [0; hyclone_kernel::AREA_NAME_LENGTH],
+            size: pages * 4096,
+            lock: 0,
+            protection: 3,
+            team,
+            ram_size: 0,
+            copy_count: 0,
+            in_count: 0,
+            out_count: 0,
+            address,
+        };
+        server.areas().register(team, info, 0).unwrap()
+    }
+
+    /// `debug_nub_start_profiler` / `debug_nub_stop_profiler` bytes.
+    fn nub_message(thread: i32, area: i32) -> Vec<u8> {
+        let mut data = vec![0u8; 32];
+        data[4..8].copy_from_slice(&thread.to_ne_bytes());
+        data[16..20].copy_from_slice(&area.to_ne_bytes());
+        data
+    }
+
     #[test]
-    fn only_a_debugged_team_writes_into_its_debuggers_area() {
+    fn a_debugged_team_writes_only_the_sample_area_its_debugger_named() {
         let server = Server::new(1);
         file_team(&server, 4);
         assert_eq!(
             write_debugger_area(&server, 4, 1, 0, (0x1000, 8)),
-            Err(Status::NOT_ALLOWED)
+            Err(Status::NOT_ALLOWED),
+            "not debugged"
         );
         debugging(&server);
-        // Debugged, but the area is no one's: no such area.
+        file_team(&server, 3);
+        let nub = server
+            .teams()
+            .team(TeamId(2))
+            .unwrap()
+            .info
+            .debugger_nub_port;
+        let samples = area(&server, 1, 0x10_0000, 2);
+        let stack = area(&server, 1, 0x20_0000, 2);
+        let theirs = area(&server, 3, 0x30_0000, 2);
+        // Nothing named yet.
         assert_eq!(
-            write_debugger_area(&server, 2, 12345, 0, (0x1000, 8)),
+            write_debugger_area(&server, 2, samples, 0, (0x1000, 8)),
+            Err(Status::NOT_ALLOWED)
+        );
+        // Named by someone who is not the debugger, or on another port,
+        // or another team's area: nothing recorded.
+        note_nub_message(&server, 3, nub, 2000, &nub_message(2, samples));
+        note_nub_message(&server, 1, nub + 1, 2000, &nub_message(2, samples));
+        note_nub_message(&server, 1, nub, 2000, &nub_message(2, theirs));
+        note_nub_message(&server, 1, nub, 2000, &[0; 8]);
+        assert!(server.debug.profiles().is_empty());
+        // The debugger names its sample area for thread 2.
+        note_nub_message(&server, 1, nub, 2000, &nub_message(2, samples));
+        assert_eq!(server.debug.profiles().len(), 1);
+        // Any other area of the debugger is refused.
+        for other in [stack, theirs] {
+            assert_eq!(
+                write_debugger_area(&server, 2, other, 0, (0x1000, 8)),
+                Err(Status::NOT_ALLOWED)
+            );
+        }
+        // Inside the area only, and no overflow.
+        for (offset, length) in [(usize::MAX, 8), (8192, 1), (8190, 4)] {
+            assert_eq!(
+                write_debugger_area(&server, 2, samples, offset, (0x1000, length)),
+                Err(Status::BAD_VALUE)
+            );
+        }
+        assert_eq!(
+            write_debugger_area(&server, 2, samples, 0, (0x1000, super::MAX_AREA_WRITE + 1)),
             Err(Status::BAD_VALUE)
         );
+        // A stop from someone else changes nothing; the debugger's leaves
+        // the profile for its one last write.
+        note_nub_message(&server, 3, nub, 2001, &nub_message(2, 0));
+        assert!(server.debug.profiles().values().all(|p| p.active));
+        note_nub_message(&server, 1, nub, 2001, &nub_message(2, 0));
+        assert!(server.debug.profiles().values().all(|p| !p.active));
+        // A deleted area is refused.
+        drop(server.areas().unregister(1, samples));
         assert_eq!(
-            write_debugger_area(&server, 2, 12345, 0, (0x1000, super::MAX_AREA_WRITE + 1)),
+            write_debugger_area(&server, 2, samples, 0, (0x1000, 8)),
             Err(Status::BAD_VALUE)
         );
-        server.debug.teams().clear();
+        // The debugger's removal ends the profiles.
+        assert_eq!(remove_team_debugger(&server, 1, 2), Ok(()));
+        assert!(server.debug.profiles().is_empty());
     }
 
     #[test]

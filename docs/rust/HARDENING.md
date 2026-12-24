@@ -872,8 +872,13 @@ lock taken in a signal handler that the interrupted code may hold.
 - [x] **The profiler's signal handler** (2026-12-23, LOADER.md §7, 2):
       touches only static slots through atomics and copies the stack with
       `process_vm_readv`; the nub claims a slot only between two samples.
-      `write_debugger_area` lets a debugged team write only into an area
-      of its installed debugger, inside the area, at most 1 MiB a call.
+      `write_debugger_area` lets a debugged team write only into the
+      sample area its installed debugger named in a
+      `B_DEBUG_MESSAGE_START_PROFILER` to the team's nub port (the server
+      reads it as the message is written), while that profile is live or
+      once after its stop, inside the area, at most 64 KiB a call, with the
+      area registry held across the copy; monika unregisters an area
+      before it unmaps it (fix round after the review of `6e9b1fc`).
 - [ ] **Second reader** of the SAFETY comments added in the R3 rest
       (`sys/profile.rs`, `signals::on_altstack`, the aarch64 assembly of
       `sys/jump.rs`).

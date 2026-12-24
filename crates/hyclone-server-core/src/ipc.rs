@@ -729,6 +729,7 @@ fn write_port_etc(
     caller(server, pid)?
         .read_bytes(size(buffer), &mut data)
         .map_err(|_| Status::BAD_ADDRESS)?;
+    crate::debug::note_nub_message(server, pid, id, code, &data);
     let message = Message {
         code,
         data,

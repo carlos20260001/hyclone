@@ -650,6 +650,10 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
    realtime signal) into a slot of 4096 entries; `STOP_PROFILER` copies
    them into the debugger's sample area with the servercall
    `write_debugger_area` and reports their count and the dropped ticks.
+   The server accepts that write only into the area the debugger itself
+   named in its `START_PROFILER` message to the nub port, which it reads
+   as the message passes through `write_port`, while the profile is live
+   or once after its stop, with the area registry held across the copy.
    Left: the kernel's `B_DEBUGGER_MESSAGE_PROFILER_UPDATE` when the buffer
    reaches its flush threshold (it stops the thread until the debugger
    continues it, `profiling_flush`), image events, and the final update
