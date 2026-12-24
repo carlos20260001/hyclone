@@ -49,6 +49,8 @@ impl HostThread for KernelThread {
             // A pidfd that cannot be polled says nothing of the thread: it
             // is taken as ended, so that nothing reaches it.
             Self::Handle(handle) => handle.ended().unwrap_or(true),
+            // By tid: a thread of the peer that got this tid after the
+            // claimed one ended passes this check (no thread pidfds).
             Self::ByTid { peer, tid } => !peer.owns_thread(*tid),
         }
     }
@@ -56,6 +58,8 @@ impl HostThread for KernelThread {
     fn signal(&self, signal: i32) -> Result<(), Status> {
         match self {
             Self::Handle(handle) => handle.send_signal(signal),
+            // By tid (`tgkill`): this can reach a later thread of the peer
+            // that reused the tid, which only thread pidfds rule out.
             Self::ByTid { peer, tid } => peer.pidfd().send_thread_signal(*tid, signal),
         }
         .map_err(|_| Status::BAD_THREAD_ID)
