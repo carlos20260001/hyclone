@@ -14,10 +14,25 @@
 //! call goes on waiting on its own connection (docs/rust/LOADER.md §1.3,
 //! rule 4): when the handler returns, the wait restarts (`SA_RESTART`) or
 //! ends as interrupted, as the kernel restarts or ends an interrupted call
-//! (`signal.cpp:handle_signals`). A call is a handler's when it runs below
-//! the waiting call's frame on the stack, or on the alternate signal
-//! stack; one above it comes after a handler jumped out of the wait, which
-//! is abandoned (interrupted, and its connection replaced).
+//! (`signal.cpp:handle_signals`).
+//!
+//! monika's signal trampolines report each guest handler as it starts
+//! (`signal_handler_enter`, with an address in the trampoline's frame) and
+//! as it returns (`signal_handler_leave`), so the loader knows how many
+//! handlers run on top of each other. A handler that starts while the
+//! thread's innermost call waits interrupts that call at once, as the
+//! kernel ends an interrupted call before the handler runs; when the
+//! handler has `SA_RESTART` and the call comes back interrupted, it is made
+//! again. A call made with more handlers running than when the innermost
+//! call in progress started is a handler's, on the next level. A handler
+//! that jumps out never reports its return: its record is dropped once the
+//! thread runs above its trampoline's frame on the same stack (the
+//! thread's own, or the alternate signal stack); a call in progress with no
+//! handler above it any more was left by that jump, and is abandoned (its
+//! connection replaced; it was interrupted when the handler started).
+//! When the stack cannot tell (a handler that switched to a stack of its
+//! own), the record stays: the thread's calls then go one level up, and no
+//! connection a live frame may still read is ever closed.
 
 use std::{
     cell::Cell,
@@ -41,11 +56,115 @@ const LEVELS: usize = sock::secondary::LEVELS;
 thread_local! {
     /// Each level's call count, which an interruption names.
     static CALLS: [Cell<u64>; LEVELS] = const { [const { Cell::new(0) }; LEVELS] };
-    /// Each level's call in progress: the stack address of its frame, 0
-    /// for none.
+    /// Each level's call in progress: one more than the number of guest
+    /// handlers that ran when it started, 0 for none.
     static WAITING: [Cell<usize>; LEVELS] = const { [const { Cell::new(0) }; LEVELS] };
+    /// Each level's call, interrupted by a handler that started during its
+    /// wait: 0 not, 1 by one without `SA_RESTART`, 2 by one with it.
+    static RESTART: [Cell<u8>; LEVELS] = const { [const { Cell::new(0) }; LEVELS] };
     /// The level of the innermost call in progress.
     static LEVEL: Cell<usize> = const { Cell::new(0) };
+    /// How many guest handlers run on top of each other.
+    static HANDLERS: Cell<usize> = const { Cell::new(0) };
+    /// The first [`HANDLER_RECORDS`] handlers' trampoline frames, and
+    /// whether each runs on the alternate signal stack.
+    static HANDLER_FRAMES: [Cell<usize>; HANDLER_RECORDS] =
+        const { [const { Cell::new(0) }; HANDLER_RECORDS] };
+    static HANDLER_ALT: [Cell<bool>; HANDLER_RECORDS] =
+        const { [const { Cell::new(false) }; HANDLER_RECORDS] };
+    /// The thread's own stack (start, end), 0s when unknown.
+    static STACK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+/// How many nested handlers' frames are kept (deeper ones are counted
+/// only, and never dropped by the stack test).
+const HANDLER_RECORDS: usize = 8;
+
+/// The thread's stack, for telling a handler's frame left by a jump
+/// (`register_thread`).
+pub fn set_stack(base: usize, size: usize) {
+    STACK.set((base, base.saturating_add(size)));
+}
+
+fn on_thread_stack(address: usize) -> bool {
+    let (start, end) = STACK.get();
+    start <= address && address < end
+}
+
+/// Drops the records of handlers that jumped out: while the innermost
+/// recorded handler's trampoline frame lies below `here` on the same stack,
+/// that frame is gone. Async-signal-safe.
+fn prune(here: usize) {
+    let mut alt = None;
+    loop {
+        let depth = HANDLERS.get();
+        let Some(top) = depth.checked_sub(1).filter(|&t| t < HANDLER_RECORDS) else {
+            return;
+        };
+        let frame = HANDLER_FRAMES.with(|f| f.get(top).map_or(0, Cell::get));
+        let frame_alt = HANDLER_ALT.with(|f| f.get(top).is_some_and(Cell::get));
+        let here_alt = *alt.get_or_insert_with(signals::on_altstack);
+        let same_stack = if frame_alt {
+            here_alt
+        } else {
+            !here_alt && on_thread_stack(frame) && on_thread_stack(here)
+        };
+        if !(same_stack && here > frame) {
+            return;
+        }
+        HANDLERS.set(top);
+    }
+}
+
+/// Hostcall `signal_handler_enter`: a guest handler starts, with
+/// `SA_RESTART` or not, its trampoline's frame at `frame`. The innermost
+/// call in progress, when this handler interrupts its wait, is interrupted
+/// now (`signal.cpp:handle_signals` ends an interrupted call before the
+/// handler runs). Async-signal-safe: thread-locals and system calls.
+pub extern "C" fn signal_handler_enter(restart: bool, frame: *mut std::ffi::c_void) {
+    let frame = frame.addr();
+    prune(frame);
+    let depth = HANDLERS.get();
+    if let Some(top) = innermost()
+        && waiting(top) == depth.saturating_add(1)
+        && RESTART.with(|r| r.get(top).is_some_and(|c| c.get() == 0))
+    {
+        RESTART.with(|r| {
+            if let Some(cell) = r.get(top) {
+                cell.set(if restart { 2 } else { 1 });
+            }
+        });
+        interrupt(top, cell_get(&CALLS, top), false);
+    }
+    if depth < HANDLER_RECORDS {
+        let alt = signals::on_altstack();
+        HANDLER_FRAMES.with(|f| f.get(depth).map(|c| c.set(frame)));
+        HANDLER_ALT.with(|f| f.get(depth).map(|c| c.set(alt)));
+    }
+    HANDLERS.set(depth.saturating_add(1));
+}
+
+/// Hostcall `signal_handler_leave`: the innermost guest handler returned.
+/// Async-signal-safe.
+pub extern "C" fn signal_handler_leave() {
+    HANDLERS.set(HANDLERS.get().saturating_sub(1));
+}
+
+/// The innermost level with a call in progress.
+fn innermost() -> Option<usize> {
+    (0..LEVELS).rev().find(|&l| waiting(l) != 0)
+}
+
+fn restart_of(level: usize) -> u8 {
+    RESTART.with(|r| r.get(level).map_or(0, Cell::get))
+}
+
+fn set_restart(level: usize, value: u8) {
+    RESTART.with(|r| {
+        if let Some(cell) = r.get(level) {
+            cell.set(value);
+        }
+    });
 }
 
 fn cell_get(cells: &'static std::thread::LocalKey<[Cell<u64>; LEVELS]>, level: usize) -> u64 {
@@ -173,19 +292,20 @@ fn raw_call(level: usize, id: ServercallId, args: &[i64]) -> Option<i64> {
     )
 }
 
-/// Which level a call made at stack address `frame` runs at: the primary
+/// Which level a call made at stack address `here` runs at: the primary
 /// connection's when no call is in progress; one above the innermost call
-/// in progress when this call is a signal handler's on top of it (below
-/// its frame on the stack, or on the alternate signal stack). A call in
-/// progress whose frame is at or below `frame` was left by a handler's
-/// jump out of its wait: it is abandoned, and the next one down is looked
-/// at. `None` when every level is taken.
-fn level_for(frame: usize) -> Option<usize> {
+/// in progress when more handlers run than when that call started (this
+/// call is a handler's, on top of it). A call in progress with no handler
+/// above it any more was left by a handler's jump out of its wait (the
+/// handler's record was dropped by [`prune`]): it is abandoned, and the
+/// next one down is looked at. `None` when every level is taken.
+fn level_for(here: usize) -> Option<usize> {
+    prune(here);
     loop {
-        let Some(top) = (0..LEVELS).rev().find(|&l| waiting(l) != 0) else {
+        let Some(top) = innermost() else {
             return Some(0);
         };
-        if frame < waiting(top) || signals::on_altstack() {
+        if HANDLERS.get().saturating_add(1) > waiting(top) {
             let next = top.saturating_add(1);
             return (next < LEVELS).then_some(next);
         }
@@ -193,13 +313,15 @@ fn level_for(frame: usize) -> Option<usize> {
     }
 }
 
-/// The call at `level` was left by a handler's jump out of its wait: it is
-/// interrupted (its wait ends, as the kernel's did before the handler
-/// ran), and its connection, which still has its reply to come, is
+/// The call at `level` was left by a handler's jump out of its wait: no
+/// frame of it is live (the handler that ran on top of it is gone, so it
+/// is too). It was interrupted when that handler started (again here, in
+/// case), and its connection, which still has its reply to come, is
 /// replaced: a secondary one is closed (the next handler opens another),
 /// the primary one reconnected.
 fn abandon_level(level: usize) {
     set_waiting(level, 0);
+    set_restart(level, 0);
     interrupt(level, cell_get(&CALLS, level), false);
     if level == 0 {
         reconnect();
@@ -380,8 +502,18 @@ pub fn call(id: ServercallId, args: &[i64]) -> i64 {
         return NO_SERVER;
     }
     let outer = LEVEL.replace(level);
-    set_waiting(level, frame);
-    let result = raw_call(level, id, args);
+    set_waiting(level, HANDLERS.get().saturating_add(1));
+    let result = loop {
+        set_restart(level, 0);
+        let result = raw_call(level, id, args);
+        // Interrupted for a handler with SA_RESTART that returned: the
+        // call is made again, as the kernel restarts it.
+        if restart_of(level) == 2 && result == Some(i64::from(haiku_abi::B_INTERRUPTED)) {
+            continue;
+        }
+        break result;
+    };
+    set_restart(level, 0);
     set_waiting(level, 0);
     LEVEL.set(outer);
     result.unwrap_or_else(|| {

@@ -259,24 +259,40 @@ connection (the two would read each other's replies), so:
   claimed thread must be the peer's) and files as a connection that is
   not primary: its calls run as the thread's, its end ends nothing. A call
   runs one level above the innermost call in progress.
-- **The waiting call goes on.** Nothing is done to it: when the handler
-  returns, the host restarts the read (`SA_RESTART`), so the call goes on
-  waiting as the kernel's restarted call would; without `SA_RESTART` the
-  read fails with `EINTR` and the call is interrupted as before
-  (`interrupt_call`, ARCHITECTURE.md §25). `interrupt_call`'s fourth word
-  names the connection: bit 0 a kill, bits 8 to 15 the level.
-- **A handler's call, or a call after a jump.** A call while a call is in
-  progress is either a handler's on top of it, or one made after a
-  handler jumped out of the wait (`siglongjmp`). The stack tells them
-  apart: each call in progress records its frame's address; a handler's
-  call runs below that frame (the signal frame is pushed under it) or on
-  the alternate signal stack (`sigaltstack` says `SS_ONSTACK`); a call
-  after a jump runs at or above it, since the frames below were left. A
-  call left that way is abandoned: it is interrupted, and its connection,
-  which still has that call's reply to come, is replaced (a secondary one
-  closed; the primary one reconnected with `connect` before the old one
-  is closed, which the server takes as the thread's new connection, as
-  after `exec`, so the old one's end does not end the thread).
+- **The waiting call is interrupted when the handler starts.** monika's
+  signal trampolines report each guest handler as it starts
+  (`signal_handler_enter(restart, frame)`, two hostcalls new in the R3
+  fix round; the C++ loader leaves them null) and as it returns
+  (`signal_handler_leave`). A handler that starts while the thread's
+  innermost call waits interrupts that call at once (`interrupt_call`),
+  as the kernel ends an interrupted call before the handler runs; when
+  the handler has `SA_RESTART`, returns, and the call comes back
+  `B_INTERRUPTED`, the call is made again, as `handle_signals` restarts
+  it (with its whole relative timeout: the kernel restarts with what is
+  left, `syscall_restart_handle_timeout_pre`). Without `SA_RESTART` the
+  call answers `B_INTERRUPTED`. `interrupt_call`'s fourth word names the
+  connection: bit 0 a kill, bits 8 to 15 the level.
+- **A handler's call, or a call after a jump.** The loader counts the
+  handlers running. A call made with more handlers running than when the
+  innermost call in progress started is a handler's, on the next level. A
+  handler that jumps out (`siglongjmp`) never reports its return: its
+  record (the trampoline's frame, and whether it ran on the alternate
+  stack) is dropped once a later call or handler runs above that frame on
+  the same stack, the thread's own (bounds recorded at
+  `register_thread`) or the alternate one. A call in progress with no
+  handler above it any more was left by that jump: it was interrupted
+  when the handler started (so it can take nothing, a semaphore count
+  for example, meant for a later wait), and its connection, which still
+  has that call's reply to come, is replaced (a secondary one closed; the
+  primary one reconnected with `connect` before the old one is closed,
+  which the server takes as the thread's new connection, as after
+  `exec`). When the stack cannot tell (a handler that switched to a
+  stack of its own with `swapcontext`, or a jump from deep below the
+  trampoline's frame), the record stays: the thread's calls go one level
+  up, and the connection of a call that may still be live is never
+  closed. (A first version told the cases apart by comparing stack
+  addresses alone, which misjudged both, and could close a connection a
+  live waiter then read.)
 - **A kill** interrupts every call in progress, at every level, as killed
   and shuts every connection of the thread down; the thread closes them.
   At a thread's end and in a forked child the secondary connections are
@@ -290,7 +306,10 @@ a handler interrupts the wait and writes a port; with `SA_RESTART` the
 wait goes on and gets the message written after the handler, without it
 the wait ends with `B_INTERRUPTED`, and in both the handler's call
 succeeded; a handler that jumps out of the wait leaves the thread's later
-calls working, and the message written after the jump queued.
+calls working, and the message written after the jump queued; a
+handler that jumps out of `acquire_sem` leaves the next wait, from a
+deeper frame, the release that follows; and a handler on an alternate
+signal stack makes its call while the wait goes on.
 
 ### 3.2 Threads end without unwinding
 

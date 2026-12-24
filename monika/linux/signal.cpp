@@ -297,6 +297,29 @@ status_t _moni_set_signal_stack(const haiku_stack_t *newStack, haiku_stack_t *ol
 
 }
 
+// The loader counts the guest handlers running on the thread, to serve a
+// handler's servercalls while the thread's own call waits and to restart
+// that call as signal.cpp:handle_signals does (docs/rust/LOADER.md §3.1b).
+// `frame` is an address in the trampoline's frame: every frame of the
+// handler lies below it. A handler that jumps out never reaches
+// HandlerReturned. The C++ loader has neither hostcall.
+static void HandlerEntered(int signal, void* frame)
+{
+    if (GET_HOSTCALLS()->signal_handler_enter != NULL)
+    {
+        bool restart = (sHaikuSignalHandlers[signal].sa_flags & HAIKU_SA_RESTART) != 0;
+        GET_HOSTCALLS()->signal_handler_enter(restart, frame);
+    }
+}
+
+static void HandlerReturned()
+{
+    if (GET_HOSTCALLS()->signal_handler_leave != NULL)
+    {
+        GET_HOSTCALLS()->signal_handler_leave();
+    }
+}
+
 void SigHandlerTrampoline(int signal)
 {
     typedef void (haiku_internal_sighandler_t)(int, void*, vregs*);
@@ -311,7 +334,9 @@ void SigHandlerTrampoline(int signal)
 
     //trace("SigHandlerTrampoline: Passing control to Haiku signal handler...");
 
+    HandlerEntered(signal, &regs);
     handler(signal, sHaikuSignalHandlers[signal].sa_userdata, &regs);
+    HandlerReturned();
 }
 
 void SigActionTrampoline(int signal, siginfo_t* siginfo, void* context)
@@ -347,5 +372,7 @@ void SigActionTrampoline(int signal, siginfo_t* siginfo, void* context)
         linuxCurrentContext = linuxCurrentContext->uc_link;
     }
 
+    HandlerEntered(signal, &haikuContext);
     handler(signal, &haikuSiginfo, &haikuContext);
+    HandlerReturned();
 }

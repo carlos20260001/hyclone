@@ -873,6 +873,8 @@ pub fn table() -> hostcalls {
         at_exit: Some(at_exit),
         printf: Some(crate::sys::proc::printf),
         snprintf: Some(libc::snprintf),
+        signal_handler_enter: Some(servercalls::signal_handler_enter),
+        signal_handler_leave: Some(servercalls::signal_handler_leave),
     }
 }
 

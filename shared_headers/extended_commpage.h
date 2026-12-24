@@ -123,6 +123,13 @@ struct hostcalls
     void (*at_exit)(int value);
     int (*printf)(const char* format, ...);
     int (*snprintf)(char* buffer, size_t size, const char* format, ...);
+
+    // Guest signal handlers (monika's trampolines call these around the
+    // guest's handler, with whether it has SA_RESTART and an address in the
+    // trampoline's frame; a handler that jumps out never calls the second).
+    // The Rust loader's only: the C++ loader leaves them null.
+    void (*signal_handler_enter)(bool restart, void* frame);
+    void (*signal_handler_leave)();
 };
 
 // After the real Haiku commpage, we put a page

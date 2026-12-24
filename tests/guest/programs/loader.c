@@ -314,6 +314,80 @@ check_handler_servercall(int flags, const char* what)
 	delete_port(sHandlerPort);
 }
 
+static sem_id sSem;
+
+/* Signals `target` while it waits, then releases sSem once. */
+static status_t
+releaser(void* data)
+{
+	thread_id target = *(thread_id*)data;
+	snooze(150000);
+	send_signal(target, SIGUSR1);
+	snooze(150000);
+	release_sem(sSem);
+	return 0;
+}
+
+static status_t
+deeper_acquire(int depth)
+{
+	volatile char pad[256];
+	pad[0] = (char)depth;
+	if (depth > 0)
+		return deeper_acquire(depth - 1) + pad[0] - (char)depth;
+	return acquire_sem_etc(sSem, 1, B_RELATIVE_TIMEOUT, 3000000);
+}
+
+/* A handler jumps out of a wait in acquire_sem; the thread then waits for
+   the semaphore again from a deeper frame. The release that comes after
+   must reach that wait: the first one ended when the handler started
+   (signal.cpp:handle_signals), so it cannot take the count. */
+static void
+check_jump_then_deeper_call(void)
+{
+	sSem = create_sem(0, "loader_checks jump");
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_usr1_jump;
+	sigaction(SIGUSR1, &action, NULL);
+	thread_id self = find_thread(NULL);
+	thread_id helper = spawn_thread(releaser, "releaser", B_NORMAL_PRIORITY, &self);
+	resume_thread(helper);
+	volatile int jumped = 0;
+	if (sigsetjmp(sJump, 1) == 0)
+		acquire_sem(sSem);
+	else
+		jumped = 1;
+	status_t acquired = deeper_acquire(50);
+	status_t ignored;
+	wait_for_thread(helper, &ignored);
+	if (!jumped || acquired != B_OK)
+		printf("     jumped %d, acquire: %s\n", jumped, strerror(acquired));
+	CHECK("a release after a handler jumped out of acquire_sem reaches the next wait",
+		jumped && acquired == B_OK);
+	action.sa_handler = SIG_DFL;
+	sigaction(SIGUSR1, &action, NULL);
+	delete_sem(sSem);
+}
+
+/* The handler of check_handler_servercall on an alternate signal stack. */
+static void
+check_handler_servercall_on_altstack(void)
+{
+	stack_t stack;
+	memset(&stack, 0, sizeof(stack));
+	stack.ss_size = 64 * 1024;
+	stack.ss_sp = malloc(stack.ss_size);
+	int set = stack.ss_sp != NULL ? sigaltstack(&stack, NULL) : -1;
+	if (set != 0)
+		printf("     sigaltstack: %d, %s\n", set, strerror(errno));
+	CHECK("an alternate signal stack", set == 0);
+	check_handler_servercall(SA_RESTART | SA_ONSTACK, "SA_RESTART, on the alternate stack");
+	stack.ss_flags = SS_DISABLE;
+	sigaltstack(&stack, NULL);
+	free(stack.ss_sp);
+}
+
 /* A handler that jumps out of the wait: the thread's later calls work. */
 static void
 check_jump_out_of_wait(void)
@@ -360,6 +434,8 @@ main(void)
 	check_handler_servercall(SA_RESTART, "SA_RESTART");
 	check_handler_servercall(0, "no SA_RESTART");
 	check_jump_out_of_wait();
+	check_jump_then_deeper_call();
+	check_handler_servercall_on_altstack();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }

@@ -350,6 +350,9 @@ void StackBToLinux(const haiku_stack_t& stack, stack_t& linuxStack)
 {
     linuxStack.ss_sp = stack.ss_sp;
     linuxStack.ss_size = stack.ss_size;
+    // The caller's storage is uninitialised: the host refuses unknown flags
+    // with EINVAL.
+    linuxStack.ss_flags = 0;
     if (stack.ss_flags & HAIKU_SS_ONSTACK)
     {
         linuxStack.ss_flags |= SS_ONSTACK;
