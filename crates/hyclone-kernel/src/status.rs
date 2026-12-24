@@ -35,6 +35,8 @@ impl Status {
     pub const BAD_THREAD_ID: Self = Self::from_code(haiku_abi::B_BAD_THREAD_ID);
     /// `B_NO_MEMORY`.
     pub const NO_MEMORY: Self = Self::from_code(haiku_abi::B_NO_MEMORY);
+    /// `B_NO_MORE_FDS`.
+    pub const NO_MORE_FDS: Self = Self::from_code(haiku_abi::B_NO_MORE_FDS);
     /// `ESRCH`, as the guest sees it.
     pub const NO_SUCH_PROCESS: Self = Self::from_code(haiku_abi::HAIKU_POSIX_ESRCH);
     /// `ENOSYS`, as the guest sees it.

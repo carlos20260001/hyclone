@@ -29,7 +29,7 @@ use std::{
     thread,
 };
 
-use hyclone_server_core::{RuntimeDir, SHM, Server, default_path};
+use hyclone_server_core::{RuntimeDir, SHM, Server, default_path, raise_open_files_limit};
 use hyclone_vfs::{HostDb, UserMap, Vfs, write_user_files};
 
 // The server core's simulated guests (its fuzz driver's processes, whose
@@ -181,6 +181,12 @@ fn main() -> ExitCode {
     let server = Arc::new(server);
     if has_prefix && let Some(bin) = bin {
         start_launch_daemon(&bin);
+    }
+    // Raised after launch_daemon started, so that it and the guests it
+    // starts keep the usual limit (select() takes descriptors below 1024).
+    match raise_open_files_limit() {
+        Ok(limit) => eprintln!("hyclone_server: open files limit {limit}"),
+        Err(e) => eprintln!("hyclone_server: open files limit not raised: {e}"),
     }
     server.serve(&listener);
     ExitCode::SUCCESS

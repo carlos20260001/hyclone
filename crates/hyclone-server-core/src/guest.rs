@@ -20,7 +20,7 @@
 
 use std::{io, sync::Arc, time::Duration};
 
-use hyclone_auth::ThreadHandle;
+use hyclone_auth::{AuthError, ThreadHandle};
 use hyclone_kernel::{HostThread, Status, Timeout};
 
 use crate::{server::Server, sys::Policy};
@@ -62,34 +62,51 @@ impl HostThread for KernelThread {
     }
 }
 
+/// Why a claimed thread got no handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The thread is not a live thread of the peer.
+    NotPeers,
+    /// The server has no file descriptor left for the thread's pidfd
+    /// (`EMFILE`, `ENFILE`).
+    NoDescriptors,
+}
+
+/// Whether `error` is the system's want of file descriptors.
+fn out_of_descriptors(error: &AuthError) -> bool {
+    matches!(error, AuthError::Os { source, .. }
+        if matches!(source.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)))
+}
+
 /// The host's handle on `tid`, if it is a live thread of the authenticated
 /// `peer`: taken by the claim check itself, to keep for the thread's life.
 pub(crate) fn claim_kernel_thread(
     peer: &hyclone_auth::Peer,
     tid: i32,
-) -> Option<Arc<dyn HostThread>> {
+) -> Result<Arc<dyn HostThread>, Refusal> {
     let thread = match peer.thread(tid) {
         Ok(handle) => KernelThread::Handle(handle),
+        Err(error) if out_of_descriptors(&error) => return Err(Refusal::NoDescriptors),
         Err(error) if error.is_unsupported() && peer.owns_thread(tid) => KernelThread::ByTid {
             peer: peer.clone(),
             tid,
         },
-        Err(_) => return None,
+        Err(_) => return Err(Refusal::NotPeers),
     };
-    Some(Arc::new(thread))
+    Ok(Arc::new(thread))
 }
 
 /// The host's handle on `tid`, if it is a live thread of `peer`'s process
 /// (the claim check of `connect` and the calls like it).
 #[cfg(not(any(test, fuzzing)))]
-pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Option<Arc<dyn HostThread>> {
+pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>, Refusal> {
     claim_kernel_thread(peer, tid)
 }
 
 /// The host's handle on `tid`, if it is a live thread of `peer`'s process
 /// (real or simulated).
 #[cfg(any(test, fuzzing))]
-pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Option<Arc<dyn HostThread>> {
+pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>, Refusal> {
     peer.claim_thread(tid)
 }
 

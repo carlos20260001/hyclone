@@ -477,15 +477,21 @@ impl Peer {
 
     /// The handle on `tid`, if it is a live thread of the peer's process
     /// (`guest::claim_thread`).
-    pub(crate) fn claim_thread(&self, tid: i32) -> Option<Arc<dyn HostThread>> {
+    pub(crate) fn claim_thread(
+        &self,
+        tid: i32,
+    ) -> Result<Arc<dyn HostThread>, crate::guest::Refusal> {
         match self {
             Self::Kernel(peer) => crate::guest::claim_kernel_thread(peer, tid),
-            Self::Simulated(process) => process.claim(tid).map(|thread| {
-                Arc::new(SimulatedHost {
-                    process: Arc::clone(process),
-                    thread,
-                }) as Arc<dyn HostThread>
-            }),
+            Self::Simulated(process) => process
+                .claim(tid)
+                .map(|thread| {
+                    Arc::new(SimulatedHost {
+                        process: Arc::clone(process),
+                        thread,
+                    }) as Arc<dyn HostThread>
+                })
+                .ok_or(crate::guest::Refusal::NotPeers),
         }
     }
 
@@ -646,11 +652,11 @@ mod tests {
         // A dead holder is replaced, and swept.
         parent.kill();
         assert!(guests.handle(10).is_err());
-        assert!(peer.claim_thread(10).is_none());
+        assert!(peer.claim_thread(10).is_err());
         let again = process(10, None);
         world.spawn(Arc::clone(&again));
         let peer = Peer::Simulated(again);
-        assert!(peer.claim_thread(10).is_some() && peer.claim_thread(11).is_none());
+        assert!(peer.claim_thread(10).is_ok() && peer.claim_thread(11).is_err());
         assert_eq!(guests.attach(&peer).unwrap(), AttachResult::Replaced);
         child.kill();
         assert_eq!(guests.sweep(), vec![11]);

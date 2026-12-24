@@ -30,6 +30,15 @@ use crate::{
 static REFUSED_CLAIMS: RateLimit =
     RateLimit::new("refused claims", 32, 10, std::time::Duration::from_secs(60));
 
+/// Claims refused because the server had no file descriptor left for the
+/// thread's pidfd: any number of threads can connect at once.
+static NO_DESCRIPTORS: RateLimit = RateLimit::new(
+    "claims without descriptors",
+    4,
+    1,
+    std::time::Duration::from_secs(60),
+);
+
 /// The context of a call on an established connection. (The calling
 /// thread joins it when a servercall first needs it.)
 struct Context {
@@ -64,11 +73,8 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
             let (Ok(pid), Ok(tid)) = (i32::try_from(a1), i32::try_from(a2)) else {
                 return i64::from(B_NOT_ALLOWED);
             };
-            if claim(peer, a1, a2).is_none() {
-                REFUSED_CLAIMS.log(format_args!(
-                    "Connection {connection} claimed pid {pid} tid {tid}: refused"
-                ));
-                return i64::from(B_NOT_ALLOWED);
+            if let Err(status) = claim(connection, peer, a1, a2) {
+                return i64::from(status.code());
             }
             value(requests::acknowledge(server, connection, (pid, tid)))
         }
@@ -203,17 +209,39 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
     }
 }
 
-/// The host's handle on the thread, if `pid` and `tid` as claimed are the
-/// peer and one of its live threads. The handle is taken by the check
-/// itself, so a thread that ends right after it is still the one checked.
-fn claim(peer: &Peer, pid: i64, tid: i64) -> Option<Arc<dyn HostThread>> {
-    let (Ok(pid), Ok(tid)) = (i32::try_from(pid), i32::try_from(tid)) else {
-        return None;
+/// The host's handle on the thread, if `pid` and `tid` as claimed by
+/// `connection` are the peer and one of its live threads. The handle is
+/// taken by the check itself, so a thread that ends right after it is
+/// still the one checked.
+///
+/// # Errors
+///
+/// `B_NOT_ALLOWED` for a claim that is not the peer's own live thread;
+/// `B_NO_MORE_FDS` when the server has no file descriptor left for the
+/// thread's handle. Both are logged, bounded.
+fn claim(connection: u64, peer: &Peer, pid: i64, tid: i64) -> Result<Arc<dyn HostThread>, Status> {
+    let refused = || {
+        REFUSED_CLAIMS.log(format_args!(
+            "Connection {connection} claimed pid {pid} tid {tid}: refused"
+        ));
+        Status::NOT_ALLOWED
     };
-    if pid != peer.pid() {
-        return None;
+    let (Ok(pid32), Ok(tid32)) = (i32::try_from(pid), i32::try_from(tid)) else {
+        return Err(refused());
+    };
+    if pid32 != peer.pid() {
+        return Err(refused());
     }
-    guest::claim_thread(peer, tid)
+    guest::claim_thread(peer, tid32).map_err(|refusal| match refusal {
+        guest::Refusal::NotPeers => refused(),
+        guest::Refusal::NoDescriptors => {
+            NO_DESCRIPTORS.log(format_args!(
+                "Connection {connection} (pid {pid} tid {tid}): no file descriptor \
+                 left for the thread's handle (RLIMIT_NOFILE)"
+            ));
+            Status::NO_MORE_FDS
+        }
+    })
 }
 
 /// The established connection's process and thread, if its process is still
@@ -245,12 +273,7 @@ fn connect_secondary(
     (pid, tid): (i64, i64),
     level: i64,
 ) -> CallResult {
-    if claim(peer, pid, tid).is_none() {
-        REFUSED_CLAIMS.log(format_args!(
-            "Connection {connection} claimed pid {pid} tid {tid}: refused"
-        ));
-        return Err(Status::NOT_ALLOWED);
-    }
+    claim(connection, peer, pid, tid)?;
     let level = u8::try_from(level)
         .ok()
         .filter(|&l| l >= 1 && i64::from(l) <= MAX_SECONDARY_LEVEL)
@@ -310,12 +333,7 @@ fn interrupt_call(
     call: i64,
     kill: i64,
 ) -> CallResult {
-    if claim(peer, pid, tid).is_none() {
-        REFUSED_CLAIMS.log(format_args!(
-            "Connection {connection} claimed pid {pid} tid {tid}: refused"
-        ));
-        return Err(Status::NOT_ALLOWED);
-    }
+    claim(connection, peer, pid, tid)?;
     let call = u64::try_from(call).map_err(|_| Status::BAD_VALUE)?;
     let level = (kill >> 8) & 0xff;
     let tid = i32::try_from(tid).map_err(|_| Status::BAD_THREAD_ID)?;
@@ -347,12 +365,7 @@ fn interrupt_call(
 
 fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) -> CallResult {
     // The handle the check takes is the thread's record from now on.
-    let Some(host) = claim(peer, pid, tid) else {
-        REFUSED_CLAIMS.log(format_args!(
-            "Connection {connection} claimed pid {pid} tid {tid}: refused"
-        ));
-        return Err(Status::NOT_ALLOWED);
-    };
+    let host = claim(connection, peer, pid, tid)?;
     // The claim matched the peer's own thread, so it fits.
     let tid = i32::try_from(tid).map_err(|_| Status::NOT_ALLOWED)?;
     let pid = peer.pid();
