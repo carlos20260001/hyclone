@@ -173,6 +173,7 @@ impl Simulated {
 
     /// A new thread starts with id `tid` (reusing an ended thread's tid,
     /// as Linux does once the old one is reaped).
+    #[cfg(test)]
     pub(crate) fn start_thread(&self, tid: i32) {
         let mut threads = lock(&self.threads);
         if threads.live.iter().all(|thread| thread.tid != tid) {
@@ -182,6 +183,7 @@ impl Simulated {
 
     /// Thread `tid` ends right after the next check of a claim that names
     /// it succeeds: the gap between the check and the use of the claim.
+    #[cfg(test)]
     pub(crate) fn end_after_claim(&self, tid: i32) {
         lock(&self.threads).end_after_claim = Some(tid);
     }
