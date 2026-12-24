@@ -13,7 +13,8 @@
 # A mismatch fails, unless the exceptions file lists it as
 # "<name> <table count> <monika count>  # reason". An exception that no longer
 # mismatches fails too, so the list can only shrink. Checking no syscall at
-# all (an empty table, the wrong directory, a changed definition style) fails.
+# all (an empty table, the wrong directory, a changed definition style) fails,
+# and so does a name defined twice.
 
 import os
 import re
@@ -57,7 +58,8 @@ def definitions(source_dir):
             count, end = parameter_count(text, match.end() - 1)
             rest = text[end:].lstrip()
             if rest.startswith("{"):
-                found[match.group(1)] = (count, f"{name}:{text.count(chr(10), 0, match.start()) + 1}")
+                where = f"{name}:{text.count(chr(10), 0, match.start()) + 1}"
+                found.setdefault(match.group(1), []).append((count, where))
     return found
 
 
@@ -82,8 +84,14 @@ def main():
                 name, expected, actual = line.split()
                 exceptions[name] = (int(expected), int(actual))
 
-    implemented = definitions(source_dir)
+    found = definitions(source_dir)
     failures = 0
+    # Two definitions of one name: only one of them could be checked.
+    for name, places in sorted(found.items()):
+        if len(places) > 1:
+            print(f"FAIL: {name} is defined {len(places)} times ({', '.join(w for _, w in places)})")
+            failures += 1
+    implemented = {name: places[0] for name, places in found.items()}
     checked = 0
     for name, (count, where) in sorted(implemented.items()):
         if name not in table:
