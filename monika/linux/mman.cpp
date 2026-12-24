@@ -23,6 +23,9 @@ const addr_t kMaxRandomize = 0x8000000000ul;
 #else
 const addr_t kMaxRandomize = 0x800000ul;
 #endif
+// The bottom of the user space where the kernel looks for room for an
+// address that is not given (USER_BASE_ANY, arch/x86/arch_kernel.h).
+const addr_t kUserBaseAny = 0x100000;
 
 #define HAIKU_MS_ASYNC      0x01
 #define HAIKU_MS_SYNC       0x02
@@ -338,28 +341,21 @@ int _moni_delete_area(int area)
 
     MmanLock mmanLock;
 
-    if (GET_HOSTCALLS()->is_in_reserved_range(info.address, info.size))
-    {
-        // Return the memory to the reserved ranges.
-        status = LINUX_SYSCALL3(__NR_mprotect, info.address, info.size, PROT_NONE);
-        GET_HOSTCALLS()->unmap_reserved_range(info.address, info.size);
-    }
-    else
-    {
-        status = LINUX_SYSCALL2(__NR_munmap, info.address, info.size);
+    // An area is never part of a reservation (it took its space out when it
+    // was created), and its space is free once it is deleted: the system's
+    // kernel removes the area only (vm/vm.cpp:delete_area). The server
+    // forgets the area before its pages go, so nothing it writes into the
+    // area for another team (the profiler's samples, write_debugger_area)
+    // can land in memory mapped there afterwards.
+    GET_SERVERCALLS()->unregister_area(area);
+    status = LINUX_SYSCALL2(__NR_munmap, info.address, info.size);
 
-        if (status < 0)
-        {
-            return LinuxToB(-status);
-        }
+    if (status < 0)
+    {
+        return LinuxToB(-status);
     }
 
-    if (status == B_OK)
-    {
-        GET_SERVERCALLS()->unregister_area(area);
-    }
-
-    return status;
+    return B_OK;
 }
 
 area_id _moni_transfer_area(area_id area, void **_address,
@@ -456,94 +452,18 @@ status_t _moni_set_memory_protection(void *address, size_t size, uint32 protecti
     if (protection & B_EXECUTE_AREA)
         mprotect_prot |= PROT_EXEC;
 
-    char* beginAddress = (char*)address;
-    char* endAddress = beginAddress + size;
-
-    char* currentAddress = beginAddress;
-
     if (size == 0)
     {
         return HAIKU_POSIX_EINVAL;
     }
 
     {
+        // A reserved page belongs to no area, and the system's kernel
+        // answers B_NO_MEMORY for a page without an area
+        // (vm/vm.cpp:_user_set_memory_protection). Pages that are neither
+        // reserved nor mapped fail in the host's mprotect with ENOMEM.
         MmanLock mmanLock;
-        bool validMemoryRange = true;
-
-        while (currentAddress < endAddress)
-        {
-            char* nextReservedAddress;
-            size_t nextReservedAddressSize = GET_HOSTCALLS()->next_reserved_range(currentAddress, (void**)&nextReservedAddress);
-
-            if (nextReservedAddressSize != 0)
-            {
-                if (nextReservedAddress >= endAddress)
-                {
-                    nextReservedAddress = endAddress;
-                    nextReservedAddressSize = 0;
-                }
-
-                if (nextReservedAddress + nextReservedAddressSize > endAddress)
-                {
-                    nextReservedAddressSize = endAddress - nextReservedAddress;
-                }
-            }
-            else
-            {
-                nextReservedAddress = endAddress;
-                nextReservedAddressSize = 0;
-            }
-
-            // Ignore non-reserved addresses.
-            if (currentAddress < nextReservedAddress)
-            {
-                currentAddress = nextReservedAddress;
-            }
-
-            // Checks all reserved addresses to see if they are mapped.
-            if (nextReservedAddressSize != 0)
-            {
-                char* nextReservedAddressRangeEnd = nextReservedAddress + nextReservedAddressSize;
-                while (currentAddress < nextReservedAddressRangeEnd)
-                {
-                    char* nextReservedRangeMappedAddress;
-                    size_t nextReservedRangeMappedAddressSize = GET_HOSTCALLS()
-                        ->next_reserved_range_mapping(currentAddress, (void**)&nextReservedRangeMappedAddress);
-
-                    if (nextReservedRangeMappedAddressSize != 0)
-                    {
-                        if (nextReservedRangeMappedAddress >= nextReservedAddressRangeEnd)
-                        {
-                            nextReservedRangeMappedAddress = nextReservedAddressRangeEnd;
-                            nextReservedRangeMappedAddressSize = 0;
-                        }
-
-                        if (nextReservedRangeMappedAddress + nextReservedRangeMappedAddressSize > nextReservedAddressRangeEnd)
-                        {
-                            nextReservedRangeMappedAddressSize = nextReservedAddressRangeEnd - nextReservedRangeMappedAddress;
-                        }
-                    }
-                    else
-                    {
-                        nextReservedRangeMappedAddress = nextReservedAddressRangeEnd;
-                        nextReservedRangeMappedAddressSize = 0;
-                    }
-
-                    // If the next mapped address is larger, the current address should collide
-                    // with a reserved range, and that page hasn't been mapped.
-                    if (nextReservedRangeMappedAddress > currentAddress)
-                    {
-                        validMemoryRange = false;
-                        goto check_done;
-                    }
-
-                    currentAddress = nextReservedRangeMappedAddress + nextReservedRangeMappedAddressSize;
-                }
-            }
-        }
-
-    check_done:
-        if (!validMemoryRange)
+        if (GET_HOSTCALLS()->collides_with_reserved_range(address, size))
         {
             // Very weird, ENOMEM for a mprotect. But that's what Haiku does.
             return HAIKU_POSIX_ENOMEM;
@@ -578,12 +498,15 @@ status_t _moni_set_memory_protection(void *address, size_t size, uint32 protecti
 // reserve_address_range will fail if the area is already mapped
 // or if the range is already reserved.
 //
-// Any resize_area attempts will fail if it grows into a reserved range.
-// A resize_area attempt will succeed if the base is from a reserved ranged,
-// and it grows in the range of the reserved range. If it grows outside of the reserved
-// range, the behavior may vary.
+// The reservations follow the system's kernel (vm/VMUserAddressSpace.cpp,
+// kept by the loader's table): an area created inside a reservation takes
+// its space out of it; resize_area grows an area into and over the
+// reservations that follow it (and over free space, never over another
+// area), and a shrinking area gives its tail back to the reservation right
+// after it, at most down to that reservation's first base.
 //
-// unreserve_address_range does not unmap any area.
+// unreserve_address_range removes only the whole reservations inside the
+// range and never unmaps an area (vm/vm.cpp:vm_unreserve_address_range).
 int _moni_reserve_address_range(void **address, uint32_t addressSpec, size_t size)
 {
     // The function requires hostcalls.
@@ -600,8 +523,24 @@ int _moni_reserve_address_range(void **address, uint32_t addressSpec, size_t siz
         case B_ANY_KERNEL_ADDRESS:
             return B_BAD_VALUE;
         case B_ANY_ADDRESS:
-        case B_RANDOMIZED_ANY_ADDRESS:
             hintAddr = NULL;
+        break;
+        case B_RANDOMIZED_ANY_ADDRESS:
+        {
+            // The system's kernel puts a randomized reservation at a random
+            // offset (below kMaxRandomize) into the first hole from the
+            // bottom of the user space (vm/VMUserAddressSpace.cpp:
+            // _InsertAreaSlot, _RandomizeAddress), so the pages around it
+            // are almost always free; the host would place it next to the
+            // last mapping it made. The random address is only a hint: the
+            // host places the range elsewhere when it is taken.
+            addr_t randnum;
+            hintAddr = NULL;
+            if (LINUX_SYSCALL3(__NR_getrandom, &randnum, sizeof(addr_t), 0) == sizeof(addr_t))
+            {
+                hintAddr = (void*)((kUserBaseAny + randnum % kMaxRandomize) & ~(addr_t)(B_PAGE_SIZE - 1));
+            }
+        }
         break;
         case B_EXACT_ADDRESS:
         {
@@ -678,15 +617,32 @@ int _moni_unreserve_address_range(void* address, size_t size)
 
     MmanLock mmanLock;
 
-    if (!GET_HOSTCALLS()->is_in_reserved_range(address, size))
+    // Only the reservations that lie wholly inside the range go; areas and
+    // reservations the range covers in part stay, and the call succeeds
+    // whatever it finds (vm/VMUserAddressSpace.cpp:UnreserveAddressRange).
+    char* beginAddress = (char*)address;
+    char* endAddress = beginAddress + size;
+    if (endAddress < beginAddress)
     {
-        return B_BAD_VALUE;
+        endAddress = (char*)UINTPTR_MAX;
     }
 
-    long result = LINUX_SYSCALL2(__NR_munmap, address, size);
-    if (result < 0)
+    char* currentAddress = beginAddress;
+    while (currentAddress < endAddress)
     {
-        return LinuxToB(-result);
+        char* nextReservedAddress;
+        size_t nextReservedAddressSize = GET_HOSTCALLS()->next_reserved_range(currentAddress, (void**)&nextReservedAddress);
+        if (nextReservedAddressSize == 0 || nextReservedAddress >= endAddress)
+        {
+            break;
+        }
+
+        char* nextReservedAddressEnd = nextReservedAddress + nextReservedAddressSize;
+        if (nextReservedAddress >= beginAddress && nextReservedAddressEnd <= endAddress)
+        {
+            LINUX_SYSCALL2(__NR_munmap, nextReservedAddress, nextReservedAddressSize);
+        }
+        currentAddress = nextReservedAddressEnd;
     }
 
     GET_HOSTCALLS()->unregister_reserved_range(address, size);
@@ -707,6 +663,11 @@ int _moni_unmap_memory(void *address, size_t size)
     {
         return HAIKU_POSIX_EINVAL;
     }
+
+    // Better do this in the server, where all area info is kept; first, so
+    // that nothing the server writes into an area (write_debugger_area)
+    // lands in the range after it is unmapped.
+    GET_SERVERCALLS()->unmap_memory(beginAddress, size);
 
     // Do the actual unmapping.
     while (currentAddress < endAddress)
@@ -747,19 +708,13 @@ int _moni_unmap_memory(void *address, size_t size)
             nextReservedAddress = currentAddress;
         }
 
-        // Return reserved addresses.
+        // Leave reserved addresses alone: they hold no area, and unmapping
+        // a range removes areas only (vm/vm.cpp:vm_unmap_address_range).
         if (nextReservedAddressSize != 0)
         {
-            LINUX_SYSCALL3(__NR_mprotect, nextReservedAddress, nextReservedAddressSize, PROT_NONE);
-            GET_HOSTCALLS()->unmap_reserved_range(nextReservedAddress, nextReservedAddressSize);
             currentAddress = nextReservedAddress + nextReservedAddressSize;
         }
     }
-
-    currentAddress = beginAddress;
-
-    // Better do this in the server, where all area info is kept.
-    GET_SERVERCALLS()->unmap_memory(currentAddress, size);
 
     return B_OK;
 }
@@ -918,6 +873,36 @@ int _moni_map_file(const char *name, void **address,
     return areaId;
 }
 
+// Calls `action` for each part of [begin, end) that is reserved.
+static void ForEachReservedPart(char* begin, char* end, void (*action)(char* part, size_t partSize))
+{
+    char* currentAddress = begin;
+    while (currentAddress < end)
+    {
+        char* nextReservedAddress;
+        size_t nextReservedAddressSize = GET_HOSTCALLS()->next_reserved_range(currentAddress, (void**)&nextReservedAddress);
+        if (nextReservedAddressSize == 0 || nextReservedAddress >= end)
+        {
+            break;
+        }
+
+        char* partBegin = nextReservedAddress < currentAddress ? currentAddress : nextReservedAddress;
+        char* partEnd = nextReservedAddress + nextReservedAddressSize;
+        if (partEnd > end)
+        {
+            partEnd = end;
+        }
+        action(partBegin, (size_t)(partEnd - partBegin));
+        currentAddress = partEnd;
+    }
+}
+
+// As the system's kernel (vm/vm.cpp:vm_resize_area,
+// vm/VMUserAddressSpace.cpp:CanResizeArea, ResizeArea): a growing area takes
+// the space of the reservations that follow it, and free space, but never
+// another area's; a shrinking one gives its tail back to the reservation
+// right after it (at most down to that reservation's first base), and the
+// rest of the tail is free.
 int _moni_resize_area(int32_t area, size_t newSize)
 {
     struct haiku_area_info info;
@@ -941,66 +926,81 @@ int _moni_resize_area(int32_t area, size_t newSize)
         return status;
     }
 
+    char* tail = (char*)info.address + (newSize < info.size ? newSize : info.size);
+    size_t tailSize = newSize < info.size ? info.size - newSize : newSize - info.size;
+
     if (newSize < info.size)
     {
-        if (GET_HOSTCALLS()->is_in_reserved_range(info.address, info.size))
+        // Hold the whole tail PROT_NONE first, so that no part of it is
+        // ever free while the table changes, then free what no reservation
+        // takes back.
+        status = LINUX_SYSCALL6(__NR_mmap, tail, tailSize, PROT_NONE,
+            MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (status < 0)
         {
-            status = LINUX_SYSCALL6(__NR_mmap, (uint8_t*)info.address + newSize, info.size - newSize, PROT_NONE,
-                MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
-            if (status < 0)
-            {
-                GET_SERVERCALLS()->resize_area(area, info.size);
-                return LinuxToB(-status);
-            }
-
-            GET_HOSTCALLS()->unmap_reserved_range((uint8_t*)info.address + newSize, info.size - newSize);
+            GET_SERVERCALLS()->resize_area(area, info.size);
+            return LinuxToB(-status);
         }
-        else
-        {
-            // Quite impossible for this area to be in a reserved range.
-            // Reserved ranges cannot be created memory where there's already
-            // an area. Furthermore, areas cannot grow into reserved ranges.
-            status = LINUX_SYSCALL2(__NR_munmap, (uint8_t*)info.address + newSize, info.size - newSize);
 
-            if (status < 0)
-            {
-                GET_SERVERCALLS()->resize_area(area, info.size);
-                return LinuxToB(-status);
-            }
+        GET_HOSTCALLS()->unmap_reserved_range(tail, tailSize);
+
+        char* reservedBegin = tail + tailSize;
+        char* nextReservedAddress;
+        size_t nextReservedAddressSize = GET_HOSTCALLS()->next_reserved_range(tail, (void**)&nextReservedAddress);
+        if (nextReservedAddressSize != 0 && nextReservedAddress < reservedBegin)
+        {
+            reservedBegin = nextReservedAddress < tail ? tail : nextReservedAddress;
+        }
+
+        if (reservedBegin > tail)
+        {
+            LINUX_SYSCALL2(__NR_munmap, tail, reservedBegin - tail);
         }
     }
-    else // if (newSize > info.size)
+    else
     {
-        bool isInReservedRange = GET_HOSTCALLS()->is_in_reserved_range(info.address, info.size);
-        size_t mappableSize;
-        if (isInReservedRange)
+        // The reservations' placeholders in the way are unmapped for the
+        // area's mapping to grow over them; anything else there (another
+        // area, or a host mapping) makes mremap fail, as CanResizeArea
+        // fails over another area.
+        char* tailEnd = tail + tailSize;
+        if (tailEnd < tail)
         {
-            mappableSize =
-                GET_HOSTCALLS()->reserved_range_longest_mappable_from((uint8_t*)info.address + info.size, newSize - info.size);
-
-            status = LINUX_SYSCALL2(__NR_munmap, (uint8_t*)info.address + info.size, mappableSize);
-            GET_HOSTCALLS()->map_reserved_range((uint8_t*)info.address + info.size, mappableSize);
-
-            if (status < 0)
-            {
-                GET_SERVERCALLS()->resize_area(area, info.size);
-                return LinuxToB(-status);
-            }
+            GET_SERVERCALLS()->resize_area(area, info.size);
+            return B_ERROR;
         }
+
+        ForEachReservedPart(tail, tailEnd, [](char* part, size_t partSize)
+        {
+            LINUX_SYSCALL2(__NR_munmap, part, partSize);
+        });
+
         status = LINUX_SYSCALL3(__NR_mremap, info.address, info.size, newSize);
 
         if (status < 0)
         {
-            if (isInReservedRange)
+            // Put the placeholders back. One that cannot come back (the
+            // space was taken meanwhile) is no longer reserved.
+            ForEachReservedPart(tail, tailEnd, [](char* part, size_t partSize)
             {
-                LINUX_SYSCALL6(__NR_mmap, (uint8_t*)info.address + info.size, mappableSize, PROT_NONE,
-                    MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                GET_HOSTCALLS()->unmap_reserved_range((uint8_t*)info.address + info.size, newSize - info.size);
-            }
+                long restored = LINUX_SYSCALL6(__NR_mmap, part, partSize, PROT_NONE,
+                    MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+                if (restored < 0 || (char*)restored != part)
+                {
+                    if (restored >= 0)
+                    {
+                        LINUX_SYSCALL2(__NR_munmap, restored, partSize);
+                    }
+                    GET_HOSTCALLS()->map_reserved_range(part, partSize);
+                }
+            });
             GET_SERVERCALLS()->resize_area(area, info.size);
-            return LinuxToB(-status);
+            // The kernel's answer when the area cannot grow there
+            // (vm_resize_area: CanResizeArea fails with B_ERROR).
+            return status == -ENOMEM ? B_ERROR : LinuxToB(-status);
         }
+
+        GET_HOSTCALLS()->map_reserved_range(tail, tailSize);
     }
 
     return B_OK;

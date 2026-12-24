@@ -289,8 +289,16 @@ pub fn machine() -> Option<Vec<u8>> {
 
 /// `cpuid` leaf 1's `eax` (the processor signature), as the C++ loader
 /// reported a core's model.
+#[cfg(target_arch = "x86_64")]
 pub fn cpu_signature() -> u32 {
     std::arch::x86_64::__cpuid(1).eax
+}
+
+/// The processor signature: aarch64 has no `cpuid`, and the main ID
+/// register is the kernel's to read; 0, as for an unknown model.
+#[cfg(not(target_arch = "x86_64"))]
+pub fn cpu_signature() -> u32 {
+    0
 }
 
 /// `sem_open(name, flags, mode, count)`: the semaphore's address or an

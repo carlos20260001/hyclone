@@ -160,6 +160,18 @@ pub fn guest_mask() -> libc::sigset_t {
     old
 }
 
+/// Whether the calling thread runs on its alternate signal stack (in a
+/// handler installed with `SA_ONSTACK`). Async-signal-safe.
+pub fn on_altstack() -> bool {
+    // SAFETY: a zeroed stack_t is a valid value; sigaltstack with no new
+    // stack only writes the current one into the local.
+    unsafe {
+        let mut current: libc::stack_t = std::mem::zeroed();
+        libc::sigaltstack(std::ptr::null(), &raw mut current) == 0
+            && current.ss_flags & libc::SS_ONSTACK != 0
+    }
+}
+
 /// A `SA_SIGINFO` handler.
 pub type Handler = extern "C" fn(c_int, *mut libc::siginfo_t, *mut libc::c_void);
 

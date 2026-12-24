@@ -16,6 +16,7 @@ pub mod guest;
 pub mod jump;
 pub mod mem;
 pub mod proc;
+pub mod profile;
 pub mod signals;
 pub mod sock;
 pub mod thread;

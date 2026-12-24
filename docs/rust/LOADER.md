@@ -109,11 +109,11 @@ interrupted thread may hold.
 3. **Hot hostcalls that touch nothing shared** (`tls_*`,
    `system_time*`, `get_sigrt*`, `is_protected_fd`) skip the mask: they
    are async-signal-safe as written (no lock, no allocation).
-4. **A handler's servercall while its thread waits for a reply** finds
-   the connection busy (a per-thread flag) and fails with
-   `B_WOULD_BLOCK`, reported once per process, instead of corrupting
-   both calls. Doing it properly needs a server-side secondary connection
-   for a thread (ARCHITECTURE.md §25, "What is left").
+4. **A handler's servercall while its thread waits for a reply** goes on
+   a secondary connection of the thread, one level above the waiting
+   call, which goes on waiting on its own connection (§3.1b). Up to three
+   handlers' calls can wait on top of each other; a fourth is refused
+   with `B_WOULD_BLOCK`, reported once per process.
 5. **The loader's own handlers are async-signal-safe.** `SIGREQUEST`
    writes the target thread's id into a pipe and returns; a request
    thread created at start-up (and again after `fork`) reads it and
@@ -192,13 +192,8 @@ outside `sys` (§4).
   by a guest handler, are handled alike, without telling them apart (which
   would need the handler's own help): the kernel ends an interrupted call
   before the handler runs, so a call on top of a wait ends the wait.
-  A servercall made while another waits for its reply interrupts that
-  call, reads its reply and puts it in a pipe that takes the connection's
-  number, while the socket moves to a number of its own
-  (`sys::sock::slot::steal`); a waiting call that comes back reads its
-  reply there and puts the socket back, one that never comes back costs
-  nothing more. A third call on top of two is refused (`B_WOULD_BLOCK`,
-  reported once). A user mutex wait is recorded in a thread slot that owns
+  (Servercalls: replaced by the secondary connections of §3.1b, which
+  tell the two cases apart by the stack.) A user mutex wait is recorded in a thread slot that owns
   a reference to the waiter (`sys::futex::wait_slot`); the thread's next
   mutex call takes it out of the queue and wakes it (a wait still asleep
   ends with `B_INTERRUPTED`, which libroot retries); one handed the mutex
@@ -246,6 +241,75 @@ outside `sys` (§4).
   top, or frees the stack before the thread ends, corrupts the loader's
   data for that thread, as it would corrupt its own libroot's on the
   system.
+
+### 3.1b A handler's servercalls during a servercall
+
+The kernel ends an interruptible wait before a handler runs and, when the
+handler has `SA_RESTART`, restarts the call after it
+(`signal.cpp:handle_signals`); the handler's own calls are ordinary
+calls. Here the call's wait is a read of its reply on the thread's
+connection, during which the guest's signals are open (§1.3, rule 2), so
+a handler runs on top of the read. Its calls cannot go on that
+connection (the two would read each other's replies), so:
+
+- **Levels.** Each thread has its primary connection (level 0) and up to
+  three secondary ones (`sys::sock::secondary`), each opened the first
+  time a handler's call needs it with the servercall `connect_secondary
+  (pid, tid, level)`, which the server checks as it checks `connect` (the
+  claimed thread must be the peer's) and files as a connection that is
+  not primary: its calls run as the thread's, its end ends nothing. A call
+  runs one level above the innermost call in progress.
+- **The waiting call is interrupted when the handler starts.** monika's
+  signal trampolines report each guest handler as it starts
+  (`signal_handler_enter(restart, frame)`, two hostcalls new in the R3
+  fix round; the C++ loader leaves them null) and as it returns
+  (`signal_handler_leave`). A handler that starts while the thread's
+  innermost call waits interrupts that call at once (`interrupt_call`),
+  as the kernel ends an interrupted call before the handler runs; when
+  the handler has `SA_RESTART`, returns, and the call comes back
+  `B_INTERRUPTED`, the call is made again, as `handle_signals` restarts
+  it (with its whole relative timeout: the kernel restarts with what is
+  left, `syscall_restart_handle_timeout_pre`). Without `SA_RESTART` the
+  call answers `B_INTERRUPTED`. `interrupt_call`'s fourth word names the
+  connection: bit 0 a kill, bits 8 to 15 the level.
+- **A handler's call, or a call after a jump.** The loader counts the
+  handlers running. A call made with more handlers running than when the
+  innermost call in progress started is a handler's, on the next level. A
+  handler that jumps out (`siglongjmp`) never reports its return: its
+  record (the trampoline's frame, and whether it ran on the alternate
+  stack) is dropped once a later call or handler runs above that frame on
+  the same stack, the thread's own (bounds recorded at
+  `register_thread`) or the alternate one. A call in progress with no
+  handler above it any more was left by that jump: it was interrupted
+  when the handler started (so it can take nothing, a semaphore count
+  for example, meant for a later wait), and its connection, which still
+  has that call's reply to come, is replaced (a secondary one closed; the
+  primary one reconnected with `connect` before the old one is closed,
+  which the server takes as the thread's new connection, as after
+  `exec`). When the stack cannot tell (a handler that switched to a
+  stack of its own with `swapcontext`, or a jump from deep below the
+  trampoline's frame), the record stays: the thread's calls go one level
+  up, and the connection of a call that may still be live is never
+  closed. (A first version told the cases apart by comparing stack
+  addresses alone, which misjudged both, and could close a connection a
+  live waiter then read.)
+- **A kill** interrupts every call in progress, at every level, as killed
+  and shuts every connection of the thread down; the thread closes them.
+  At a thread's end and in a forked child the secondary connections are
+  closed.
+- The C++ server answers `connect_secondary` with `ENOSYS`; with it, a
+  handler's call during a call fails with `HAIKU_POSIX_ENOSYS` (the
+  connection is not made) and the waiting call is untouched.
+
+`tests/guest/programs/loader.c` checks it: a thread waits in `read_port`,
+a handler interrupts the wait and writes a port; with `SA_RESTART` the
+wait goes on and gets the message written after the handler, without it
+the wait ends with `B_INTERRUPTED`, and in both the handler's call
+succeeded; a handler that jumps out of the wait leaves the thread's later
+calls working, and the message written after the jump queued; a
+handler that jumps out of `acquire_sem` leaves the next wait, from a
+deeper frame, the release that follows; and a handler on an alternate
+signal stack makes its call while the wait goes on.
 
 ### 3.2 Threads end without unwinding
 
@@ -297,7 +361,7 @@ started and the shared areas mapped again from their files.
 
 ## 4. The `unsafe` inventory
 
-**Total: 104 sites** (2026-12-23, after the second review, of 6dd9687), all in `crates/haiku-loader/src/sys/`;
+**Total: 111 sites** (2026-12-24, after the fix round; 104 before the R3 rest), all in `crates/haiku-loader/src/sys/`;
 `hyclone-loader-core` has none (`forbid(unsafe_code)`), and the rest of
 `haiku-loader` denies `unsafe_code`. A site is an `unsafe` block, an
 `unsafe impl`, an `#[unsafe(...)]` attribute, an `unsafe extern "C" fn`
@@ -313,14 +377,15 @@ Why each kind cannot be safe:
 | `sys/proc.rs` | 25 | C library calls: ids, `fork`, `execve`, `posix_spawn`, `waitid`, pidfd `poll`, clocks, `localtime_r`, `getrusage`, `sysconf`, `uname`, `sem_open`, the pty calls, `_exit`, `prctl`; the variadic `printf` hostcall over `vdprintf` | foreign functions; `fork` duplicates the process with other threads' state |
 | `sys/dl.rs` | 12 | `dlopen`/`dlsym`/`dladdr` of runtime_loader, entering it, the `test_executable` hook and the original it keeps, calls of monika's `_moni_clone_area` and `_moni_set_area_protection` looked up by name inside the call | foreign code and transmuted symbol addresses; writing another image's data |
 | `sys/dir.rs` | 9 | a loader-owned duplicate of a guest descriptor (in the loader's range), `fdopendir`, `readdir`, `telldir`/`seekdir`/`rewinddir`, `closedir`, closing a guest descriptor on monika's request; `Send` for `DIR*` | foreign calls on a C stream pointer and descriptor numbers |
-| `sys/sock.rs` | 12 | `socket`/`connect`, `read`, `write`, owned `Conn` close, `F_DUPFD_CLOEXEC` into the loader's range, `pipe2`, the connection steal and restore (`dup3` of a pipe over the connection's number), `shutdown` of the thread's connection | foreign calls; async-signal-safe paths cannot use `std::net` |
+| `sys/sock.rs` | 10 | `socket`/`connect`, `read`, `write`, owned `Conn` close, `F_DUPFD_CLOEXEC` into the loader's range, `pipe2`, `shutdown` of the thread's connections (the primary one and the secondary ones of §3.1b) | foreign calls; async-signal-safe paths cannot use `std::net` |
 | `sys/guest.rs` | 9 | copies in and out of guest memory with `process_vm_readv`/`writev` on the process itself, the `Plain` marker for what may be copied in, the guest's mutex word as an `AtomicI32` | guest pointers (only the kernel can check them; it does here) |
 | `sys/thread.rs` | 8 | `pthread_create` on the guest's stack, a single `pthread_join` (the handle is consumed), names, the thread's own stack, the start hand-off on the creator's stack | foreign calls; a pointer to the creator's frame shared until the new thread signals |
-| `sys/signals.rs` | 9 | `pthread_sigmask`, `sigaction`, `tgkill`, the empty `sigset_t` constant, the kill-only mask, taking glibc's internal signals out of a raw mask | foreign calls; a zeroed C struct |
+| `sys/signals.rs` | 10 | `pthread_sigmask`, `sigaction`, `tgkill`, `sigaltstack` (whether a handler runs on the alternate stack), the empty `sigset_t` constant, the kill-only mask, taking glibc's internal signals out of a raw mask | foreign calls; a zeroed C struct |
 | `sys/mem.rs` | 6 | the loader's own `Mapping` (`mmap`, `mprotect`, writes, `munmap`, each checked against the mapping), `MAP_FIXED` of a shared area's file over pages `/proc/self/maps` shows mapped | raw memory |
 | `sys/tls.rs` | 4 | the guest's TLS slots and `user_thread` in the loader's TLS | raw pointers into thread-local storage handed to guest code |
 | `sys/futex.rs` | 6 | `FUTEX_WAIT`, `FUTEX_WAKE` (on a word, and on an address only), the thread's mutex wait slot (a reference to the waiter it owns, taken back once, and marked gone by the kill handler) | raw system calls; a reference kept by a thread-local slot |
-| `sys/jump.rs` | 3 | entering guest code (saving the context and the floating-point control state, then setting the guest's mask) and leaving it (`global_asm!`), and their declarations | assembly; leaving abandons frames |
+| `sys/profile.rs` | 8 | the profiler's sampling timers (`timer_create` on another thread's user-time clock (`CPUCLOCK_VIRT`) with `SIGEV_THREAD_ID`, `timer_settime`, `timer_delete`, `Send` for the timer id), the zeroed `sigevent`, the interrupted instruction and frame pointers read from the handler's `ucontext_t` (one block per architecture) | foreign calls; a C struct; the kernel's context of a running handler |
+| `sys/jump.rs` | 3 | entering guest code (saving the context and the floating-point control state, then setting the guest's mask) and leaving it (`global_asm!`, one for x86_64 and one for aarch64), and their declarations | assembly; leaving abandons frames |
 | `sys/entry.rs` | 1 | `#[unsafe(no_mangle)] main` | the C entry point of a `no_main` binary |
 
 | Site | In | SAFETY (first line) |
@@ -362,9 +427,9 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/guest.rs:90` | `copies_work` | plain integers and raw pointers, and an `Option` of a function |
 | `crates/haiku-loader/src/sys/guest.rs:102` | `read` | all size_of::<T>() bytes were written by the read, and |
 | `crates/haiku-loader/src/sys/guest.rs:206` | `atomic` | non-null, aligned and mapped (checked by `new`, see there |
-| `crates/haiku-loader/src/sys/jump.rs:96` | `-` | both functions are defined by the global_asm! above, with these |
-| `crates/haiku-loader/src/sys/jump.rs:128` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
-| `crates/haiku-loader/src/sys/jump.rs:151` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
+| `crates/haiku-loader/src/sys/jump.rs:224` | `-` | both functions are defined by the global_asm! above for this |
+| `crates/haiku-loader/src/sys/jump.rs:261` | `enter` | `ctx` is this thread's context cell, alive for the thread. |
+| `crates/haiku-loader/src/sys/jump.rs:288` | `leave` | `stack` was saved by `enter` on this thread, whose frame is |
 | `crates/haiku-loader/src/sys/mem.rs:26` | `anonymous` | a new mapping at an address the kernel chooses; it cannot |
 | `crates/haiku-loader/src/sys/mem.rs:56` | `protect` | a range of this mapping (checked); mprotect changes page |
 | `crates/haiku-loader/src/sys/mem.rs:67` | `fill` | a range of this mapping (checked), which only the loader |
@@ -387,15 +452,23 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/proc.rs:254` | `usage` | getrusage fills the zeroed local. |
 | `crates/haiku-loader/src/sys/proc.rs:267` | `sysconf` | sysconf has no preconditions. |
 | `crates/haiku-loader/src/sys/proc.rs:281` | `machine` | uname fills the zeroed local; the field is terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:302` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
-| `crates/haiku-loader/src/sys/proc.rs:313` | `openpt` | returns a new descriptor or -1. |
-| `crates/haiku-loader/src/sys/proc.rs:319` | `grantpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:325` | `unlockpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:332` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:345` | `exit` | _exit ends the process; nothing of it runs again. |
-| `crates/haiku-loader/src/sys/proc.rs:350` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
-| `crates/haiku-loader/src/sys/proc.rs:364` | `printf` | an unsafe function: its contract is the # Safety section above, |
-| `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | the caller's printf contract (above); vdprintf only formats |
+| `crates/haiku-loader/src/sys/proc.rs:310` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
+| `crates/haiku-loader/src/sys/proc.rs:321` | `openpt` | returns a new descriptor or -1. |
+| `crates/haiku-loader/src/sys/proc.rs:327` | `grantpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:333` | `unlockpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:340` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
+| `crates/haiku-loader/src/sys/proc.rs:353` | `exit` | _exit ends the process; nothing of it runs again. |
+| `crates/haiku-loader/src/sys/proc.rs:358` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
+| `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | an unsafe function: its contract is the # Safety section above, |
+| `crates/haiku-loader/src/sys/proc.rs:380` | `printf` | the caller's printf contract (above); vdprintf only formats |
+| `crates/haiku-loader/src/sys/profile.rs:39` | `thread_cpu_clock` | a timer_t is the host kernel's timer id, which any thread of |
+| `crates/haiku-loader/src/sys/profile.rs:48` | `start` | an all-zero sigevent is a valid value (integers and a |
+| `crates/haiku-loader/src/sys/profile.rs:55` | `start` | both pointers are to live locals for the call; |
+| `crates/haiku-loader/src/sys/profile.rs:70` | `start` | `timer.0` is the timer just created; `spec` is a live |
+| `crates/haiku-loader/src/sys/profile.rs:86` | `drop` | the timer is this value's own, deleted once here; a |
+| `crates/haiku-loader/src/sys/profile.rs:102` | `handler` | `context` is the ucontext_t the host kernel passed to |
+| `crates/haiku-loader/src/sys/profile.rs:131` | `interrupted` | the caller's contract: a live ucontext_t, whose gregs |
+| `crates/haiku-loader/src/sys/profile.rs:146` | `interrupted` | the caller's contract: a live ucontext_t, whose |
 | `crates/haiku-loader/src/sys/signals.rs:13` | `EMPTY` | sigset_t is an array of integers; all zero bits is the empty set |
 | `crates/haiku-loader/src/sys/signals.rs:35` | `blockable` | `set` is a local sigset_t; sigfillset and sigdelset only |
 | `crates/haiku-loader/src/sys/signals.rs:49` | `kill_only` | `set` is a local sigset_t; sigdelset only writes into it. |
@@ -403,8 +476,9 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/signals.rs:82` | `block` | both pointers are to live locals or the caller's set for the |
 | `crates/haiku-loader/src/sys/signals.rs:89` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
 | `crates/haiku-loader/src/sys/signals.rs:159` | `guest_mask` | a null set only reads the mask into the local `old`. |
-| `crates/haiku-loader/src/sys/signals.rs:172` | `install` | the action is fully initialised (zeroed, then the handler, a |
-| `crates/haiku-loader/src/sys/signals.rs:187` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
+| `crates/haiku-loader/src/sys/signals.rs:168` | `on_altstack` | a zeroed stack_t is a valid value; sigaltstack with no new |
+| `crates/haiku-loader/src/sys/signals.rs:184` | `install` | the action is fully initialised (zeroed, then the handler, a |
+| `crates/haiku-loader/src/sys/signals.rs:199` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
 | `crates/haiku-loader/src/sys/sock.rs:28` | `new` | sockaddr_un is plain integers; all zero is a valid value. |
 | `crates/haiku-loader/src/sys/sock.rs:55` | `close` | the loader's own descriptor, owned by `self`, which is |
 | `crates/haiku-loader/src/sys/sock.rs:75` | `floor` | sysconf has no preconditions. |
@@ -414,9 +488,7 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/sock.rs:134` | `send_all` | `rest` is a live buffer for the call. |
 | `crates/haiku-loader/src/sys/sock.rs:147` | `receive` | `buf` is a live, writable buffer for the call. |
 | `crates/haiku-loader/src/sys/sock.rs:160` | `pipe` | pipe2 writes two new descriptors, owned from here, into the |
-| `crates/haiku-loader/src/sys/sock.rs:239` | `steal` | pipe2 writes two new descriptors into the local array; |
-| `crates/haiku-loader/src/sys/sock.rs:268` | `restore` | dup3 puts the socket back over the pipe's number (closing |
-| `crates/haiku-loader/src/sys/sock.rs:282` | `shutdown` | shutdown acts on the slot's own socket and touches no |
+| `crates/haiku-loader/src/sys/sock.rs:171` | `shutdown` | shutdown acts on a socket number the caller's slot owns and |
 | `crates/haiku-loader/src/sys/thread.rs:30` | `spawn` | the attributes are initialised, used for the one create and |
 | `crates/haiku-loader/src/sys/thread.rs:58` | `spawn_loader_thread` | default attributes; `start` is a loader function and `arg` |
 | `crates/haiku-loader/src/sys/thread.rs:63` | `spawn_loader_thread` | a thread just created, never joined. |
@@ -438,8 +510,9 @@ Each is the system's behaviour where the loader emulates the kernel
 
 1. `SIGPIPE` and the fault handlers are left as the process got them (§1).
 2. Hostcalls block the guest's signals except at their waits; a handler's
-   servercall while its thread waits for a reply is refused with
-   `B_WOULD_BLOCK` (the C++ loader interleaved the two on one socket).
+   servercall while its thread waits for a reply goes on a secondary
+   connection, and the waiting call restarts or ends as the kernel's
+   would (§3.1b; the C++ loader interleaved the two on one socket).
 3. Requests are handled on a request thread, not in the signal handler.
 4. Threads end without unwinding; `exit_thread` on the main thread ends the
    team (`thread.cpp:thread_exit`); `at_exit` is `_exit` (the guest's exit
@@ -462,8 +535,15 @@ Each is the system's behaviour where the loader emulates the kernel
     only 64-bit little-endian images are guest images.
 11. Symbolic links in `vchroot_expandlink` are followed at most 16 times
     (`fs/vfs.cpp`'s `MAX_SYMLINKS`); the C++ loader looped on a cycle.
-12. Reservations: no assertion aborts the guest, an unmap affects every
-    mapping it touches, and splitting a reservation terminates.
+12. Reservations are the kernel's (`vm/VMUserAddressSpace.cpp`,
+    `core::reserved`): an area takes its space out of a reservation,
+    grows into and over the reservations that follow it and gives its
+    tail back to the next one, at most to its first base; unreserving
+    removes only whole reservations and never an area; a deleted area's
+    space is free; a randomized reservation goes at a random offset from
+    the bottom of the user space (`_RandomizeAddress`). The C++ loader
+    kept areas as "mappings" of one range per reservation, asserted its
+    preconditions and looped on a split.
 13. runtime_loader is registered as `B_LIBRARY_IMAGE`
     (`elf.cpp:elf_load_user_image`; the C++ field was uninitialised), with
     its data segments counted as data (the C++ code added them to the
@@ -477,9 +557,11 @@ Each is the system's behaviour where the loader emulates the kernel
     does (`debug/user_debugger.cpp`: interval at least
     `B_DEBUG_MIN_PROFILE_INTERVAL`, `B_BAD_VALUE` for a thread profiled
     already, `B_BAD_THREAD_ID` for another team's, the update `stopped`),
-    and the profiles end with the debugger. No samples are taken yet: the
-    sample area is the debugger's, which the kernel clones into itself and
-    the loader cannot map (§6).
+    and the profiles end with the debugger. Samples are taken by a timer
+    on the thread's user-time clock and copied into the debugger's area
+    through the server when the profile stops (§7, 2: no update is sent
+    while it runs). `_kern_remove_team_debugger` is served
+    (`_user_remove_team_debugger`).
 16. The process's own descriptors at start-up are registered except the
     loader's (its connection and request pipe).
 17. `get_process_usage` of another team and `get_cpu_info`'s active time
@@ -538,32 +620,118 @@ inside `localhost/hyclone-objects-env`.
   fuzzed 10 minutes (fuzz/README.md). Miri over `hyclone-loader-core`
   alone: 36 tests, no undefined behaviour.
 
+### 6.1 The R3 rest (2026-12-23, branch `r3-rest`)
+
+Built with the default options (Rust loader, server and package reader)
+into `hyclone-deps/install-r3b`, each check on a fresh copy of
+`hyclone-deps/prefix-fresh` inside `localhost/hyclone-objects-env`:
+
+- **Kernel-behaviour suite**: **49 of 52** (46 before). Now PASS:
+  `resize_area_tests`, `unreserve_area_tests` (§5 item 12) and
+  `profiler_detach_test` (`profiler_detach: 24 CPUs, 51 threads profiled`,
+  30 rounds). Left: `pipe_fd_table_full_test`,
+  `signal_suspend_resume_test` (TIMEOUT), `syscall_restart_test`
+  (TIMEOUT), §7 item 7.
+- **Loader checks** (`tests/guest/loader_checks.sh`): `0 failure(s)`,
+  with the new checks: the profiler's samples in the debugger's area
+  (300 samples at a 1 ms interval over 300 ms, none dropped),
+  `remove_team_debugger` (then `B_BAD_VALUE`, then a new debugger), a
+  handler's servercall during a wait with and without `SA_RESTART`, and
+  calls after a handler jumped out of a wait.
+- **Guest bash**: `id` and `yes | head -1`, `PIPESTATUS 141 0`.
+- **G1** (60 s): `0 failure(s)`, no unimplemented syscall seen.
+- **Restart**: `restart: 83707 entries, none changed`.
+- **Security suite**: `ALL SECURITY TESTS PASSED` (both).
+- **Gates**: `cargo fmt --check`, `cargo clippy --workspace --all-targets
+  -D warnings`, `cargo test --workspace` green; `cargo deny`: advisories,
+  bans, licenses, sources ok; loom (`tools/run-checks.sh loom`): 25
+  models ok; Miri over `hyclone-loader-core`, `hyclone-convert` and
+  `haiku-abi`: green (44 tests in the core crate). The full
+  `tools/run-checks.sh miri` stopped at its 40-minute limit inside
+  `hyclone-kernel`'s `log::tests::a_burst_then_a_few_per_window_and_the_dropped_count`
+  (a crate this work does not change); `loader_elf` fuzzed 2 minutes
+  (8 548 806 inputs, no crash). The `servercalls` fuzz target was not run
+  for the new calls (its unit-test seeds were).
+- **aarch64**: §7 item 5 (builds; not run).
+- **Fix round after the review of `6e9b1fc`** (2026-12-24): kernel suite
+  49 of 52; loader checks `0 failure(s)` (20 checks, with the jump out of
+  `acquire_sem`, the alternate stack and the realtime signal); bash,
+  G1 (`0 failure(s)`), restart (`83707 entries, none changed`) and the
+  security suite pass; loom 25 ok; deny ok; `servercalls` fuzzed 10
+  minutes with the new calls' seed (542 353 inputs, no crash);
+  `loader_elf` 2 minutes (9 116 474 inputs). Miri: `hyclone-loader-core`
+  44 tests ok; `hyclone-server-core` cannot run under Miri (its first
+  test calls `getgid`, a foreign function Miri does not support);
+  `hyclone-kernel`'s log test, unchanged here, exceeds the time limit.
+
 ## 7. What remains
 
-1. **The reservation model** (spec, "Kernel differences", first item):
-   `resize_area_tests` and `unreserve_area_tests` still fail. The kernel's
-   model (`vm/VMUserAddressSpace.cpp`: an area takes its space out of a
-   reservation, grows into and over following reservations and gives them
-   back when it shrinks, at most to their first base; `vm/vm.cpp:
-   vm_unreserve_address_range` removes only whole reservations and never
-   unmaps an area) cannot be reached by the loader's table alone: monika
-   (`_moni_unreserve_address_range`, `_moni_resize_area`) unmaps the whole
-   range and grows areas with `mremap` over the `PROT_NONE` reservation.
-   It needs monika's calls changed with it, which the C++ loader shares.
-2. **The profiler's samples**: the replies and life cycle are the kernel's
-   (§5, 15), but no sampling timer writes into the debugger's sample area,
-   and `_kern_remove_team_debugger` (a servercall, the server's part and
-   monika's syscall) does not exist, so `profiler_detach_test` cannot pass
-   yet.
-3. **A handler's servercall during a servercall** (§1.3, rule 4): refused,
-   not served, until the server can give a thread a secondary connection.
+1. **The reservation model**: done (2026-12-23, §5 item 12):
+   `resize_area_tests` and `unreserve_area_tests` pass. The hostcall
+   table is unchanged; monika's `_moni_unreserve_address_range`,
+   `_moni_resize_area`, `_moni_delete_area`, `_moni_unmap_memory` and
+   `_moni_set_memory_protection` follow the new model. The C++ loader
+   keeps its own table (`loader_reservedrange.cpp`), so with today's monika
+   it no longer matches; it is kept building only. A known break, accepted
+   (REMOVAL.md, "Known breaks"): under the C++ loader an area created
+   inside a reservation stays one of its mappings, and
+   `_moni_set_memory_protection` fails with `ENOMEM` for it.
+2. **The profiler's samples**: done except updates while a profile runs.
+   A timer on each profiled thread's user-time clock (`CPUCLOCK_VIRT`, so it never interrupts a call; one sample per tick at most) samples it
+   (`profiler.rs`, `sys/profile.rs`; `SIGRTMIN + 4`, a fifth reserved
+   realtime signal) into a slot of 4096 entries; `STOP_PROFILER` copies
+   them into the debugger's sample area with the servercall
+   `write_debugger_area` and reports their count and the dropped ticks.
+   The server accepts that write only into the area the debugger itself
+   named in its `START_PROFILER` message to the nub port, which it reads
+   as the message passes through `write_port`, while the profile is live
+   or once after its stop, with the area registry held across the copy.
+   Left: the kernel's `B_DEBUGGER_MESSAGE_PROFILER_UPDATE` when the buffer
+   reaches its flush threshold (it stops the thread until the debugger
+   continues it, `profiling_flush`), image events, and the final update
+   of a profiled thread that exits (`user_debug_thread_exiting`): a hit
+   that finds the slot full is a dropped tick, and samples reach the area
+   only at `STOP_PROFILER`. At most 64 threads are sampled at once; more
+   are profiled without samples. `_kern_remove_team_debugger` is a
+   servercall (the C++ server answers `ENOSYS`); `profiler_detach_test`
+   passes.
+3. **A handler's servercall during a servercall**: done (§3.1b), on
+   secondary connections, three levels deep.
 4. **An independent review** of the SAFETY comments and the lock graph
-   (HARDENING.md R3): done twice (2026-12-23); the findings are fixed in
-   6dd9687 and 80f28f3.
-5. **x86_64 only**: `sys/jump.rs` is assembly for x86_64; aarch64 needs its
-   own two functions.
+   (HARDENING.md R3): done twice (2026-12-23) for the code before this
+   work; the new sites (`sys/profile.rs`, `signals::on_altstack`, the
+   aarch64 assembly) have not had a second reader yet.
+5. **aarch64**: `sys/jump.rs` has both architectures' functions, and the
+   profiler reads either's registers. Checked to build only (`cargo check`
+   of `haiku-loader` and `hyclone-loader-core` for
+   `aarch64-unknown-linux-gnu` with `-Zbuild-std` in the checks image,
+   which has no aarch64 standard library, and the binary's object file
+   emitted; linking needs an aarch64 C toolchain the images lack). Never
+   run on aarch64.
 6. **The R1 → R2 gate**: passed over by the owner's decision (the Rust
    loader is the default since 2026-12-23); CI still has to run green
    on it. It was: ten green CI runs of both settings (the guest job
    builds `HYCLONE_RUST_LOADER` and runs bash, `yes | head` and G1 with it
    since this step; it has not run on CI yet).
+7. **Kernel differences left in the loader or monika** (C3):
+   - *The descriptor table size* (`pipe_fd_table_full_test`): not fixed.
+     The kernel's table has 256 entries (`headers/private/kernel/vfs.h`
+     `DEFAULT_FD_TABLE_SIZE`), grows to `MAX_FD_TABLE_SIZE` (8192) with
+     `setrlimit` and is inherited (`fs/vfs.cpp:vfs_new_io_context`); the
+     guest's is the host's soft `RLIMIT_NOFILE` below the loader's range.
+     Lowering the host limit is not enough: the host gives the lowest free
+     number, so a guest with a full table would get numbers in the
+     loader's range. It needs monika to refuse, with `EMFILE`, every new
+     descriptor at or above the guest's size (open, dup, `F_DUPFD`, pipe,
+     socket, socketpair, accept and the directory, attribute and query
+     opens) and to answer `RLIMIT_NOFILE` from that size.
+   - *Signal restart* (`syscall_restart_test`): not fixed. Calls that
+     wait in the server now restart or end as the kernel's (§3.1b,
+     ARCHITECTURE.md §25), but monika's own waits do not: `snooze` is a
+     host `clock_nanosleep`, which the host never restarts, and pipe
+     reads and writes are the host's. Restarting them needs monika to
+     know whether the handler that interrupted the call had `SA_RESTART`
+     (per-thread state set by its signal trampolines; monika has no
+     thread-local storage today) and to loop with the time left; a host
+     pipe's writer also waits for a page, not for its bytes
+     (`fs/fifo.cpp`).

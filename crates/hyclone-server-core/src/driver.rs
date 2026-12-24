@@ -1229,6 +1229,72 @@ mod tests {
             .call(0, C::InstallTeamDebugger, &[OTHER, Recent(6)])
     }
 
+    /// The R3 rest's calls: a debugger names a sample area in its
+    /// `B_DEBUG_MESSAGE_START_PROFILER` to the nub port, the debugged team
+    /// writes it (`write_debugger_area`), the profile stops, the debugger is
+    /// removed (`remove_team_debugger`, twice); then a secondary connection
+    /// (`connect_secondary`: level 1, then out of range) and an interruption
+    /// that names its level.
+    fn profiles() -> Seed {
+        let start = [
+            Recent(4),
+            Wide(2000),
+            At(DATA),
+            Small(32),
+            RELATIVE,
+            Small(0),
+        ];
+        let stop = [
+            Recent(6),
+            Wide(2001),
+            At(DATA),
+            Small(32),
+            RELATIVE,
+            Small(0),
+        ];
+        Seed::new()
+            .call(0, C::CreatePort, &[Small(4), At(NAME), Small(4)])
+            .call(4, C::CreatePort, &[Small(4), At(NAME), Small(4)])
+            .call(4, C::CreateSem, &[Small(1), At(NAME), Small(3)])
+            .op(&[0xf5, 3, 1])
+            .call(0, C::InstallTeamDebugger, &[OTHER, Recent(2)])
+            .call(4, C::RegisterNub, &[Recent(2), OTHER, Recent(1)])
+            .call(0, C::RegisterArea, &[At(AREA_INFO), Small(0)])
+            // The start message names area 1 (the first area's id).
+            .op(&[0xf0, 0, 32, 0, 4, 1, 0, 0, 0])
+            .call(0, C::WritePortEtc, &start)
+            .call(
+                4,
+                C::WriteDebuggerArea,
+                &[Recent(1), Small(0), At(DATA), Small(8)],
+            )
+            .call(0, C::WritePortEtc, &stop)
+            .call(
+                4,
+                C::WriteDebuggerArea,
+                &[Recent(3), Small(0), At(DATA), Small(8)],
+            )
+            .call(
+                4,
+                C::WriteDebuggerArea,
+                &[Recent(4), Word(-1), At(DATA), Small(8)],
+            )
+            .call(0, C::RemoveTeamDebugger, &[OTHER])
+            .call(0, C::RemoveTeamDebugger, &[OTHER])
+            // Slot 0's new connection becomes the second thread's
+            // secondary one (its first thread's ended with the old one).
+            .op(&[0xf3, 0])
+            .call(0, C::ConnectSecondary, &[PARENT, PARENT_SECOND, Small(1)])
+            .call(0, C::CreateSem, &[Small(0), At(NAME), Small(3)])
+            .call(
+                1,
+                C::InterruptCall,
+                &[PARENT, PARENT_SECOND, Small(2), Wide(0x100)],
+            )
+            .op(&[0xf3, 0])
+            .call(0, C::ConnectSecondary, &[PARENT, PARENT_SECOND, Small(16)])
+    }
+
     /// Interruptions (ARCHITECTURE.md §25): one claimed for another
     /// process, one for the caller's own call in progress and one for a
     /// later call, then `kill_thread` of a thread of the same process (its
@@ -1273,6 +1339,7 @@ mod tests {
             ("messaging", messaging()),
             ("nodes", nodes()),
             ("debugger", debugger()),
+            ("profiles", profiles()),
             ("ports", ports()),
             ("semaphores", semaphores()),
             ("areas", areas()),
@@ -1295,6 +1362,26 @@ mod tests {
                 std::fs::write(std::path::Path::new(dir).join(name), &seed.0).unwrap();
             }
         }
+    }
+
+    /// The R3 rest's seed reaches its handlers: the named sample area
+    /// passes the check (the copy then fails: the area's address is not in
+    /// the simulated memory), an offset that overflows does not, the
+    /// debugger is removed once, and a secondary connection is made and
+    /// used while one of an impossible level is refused.
+    #[test]
+    fn the_profiler_seed_reaches_the_handlers() {
+        let replies = Servercalls::new().run(&profiles().0);
+        let bad_address = i64::from(haiku_abi::B_BAD_ADDRESS);
+        let bad_value = i64::from(haiku_abi::B_BAD_VALUE);
+        assert_eq!(replies[9], 1, "register_area: {replies:?}");
+        assert_eq!(replies[11], bad_address, "write_debugger_area: {replies:?}");
+        assert_eq!(replies[13], bad_address, "after the stop: {replies:?}");
+        assert_eq!(replies[14], bad_value, "overflow: {replies:?}");
+        assert_eq!(replies[15..17], [0, bad_value], "removals: {replies:?}");
+        assert_eq!(replies[17], 0, "connect_secondary: {replies:?}");
+        assert!(replies[18] > 0, "a call on it: {replies:?}");
+        assert_eq!(replies[20], bad_value, "level 16: {replies:?}");
     }
 
     /// The driver really reaches the handlers: the slots connect, a port

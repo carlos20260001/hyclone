@@ -15,6 +15,7 @@ mod dirs;
 mod hostcalls;
 mod locks;
 mod process;
+mod profiler;
 mod requests;
 mod servercalls;
 #[allow(unsafe_code, reason = "the one module with unsafe code (LOADER.md §4)")]
@@ -393,6 +394,9 @@ pub fn run(argc: c_int, argv: *const *const c_char, envp: *const *const c_char) 
     };
     if !threads::init_kill() {
         return fail("Failed to initialize kill_thread");
+    }
+    if !profiler::init() {
+        return fail("Failed to initialize the profiler");
     }
     if !requests::init() {
         return fail("Failed to initialize requests");

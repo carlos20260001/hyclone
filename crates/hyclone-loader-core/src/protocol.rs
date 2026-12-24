@@ -72,15 +72,18 @@ pub fn request(call: ServercallId, args: &[i64]) -> Request {
     Request::new(call, words)
 }
 
-/// `interrupt_call(pid, tid, call, kill)`.
-pub fn interrupt_request(pid: i32, tid: i32, call: u64, kill: bool) -> Request {
+/// `interrupt_call(pid, tid, call, flags)` for call `call` of the thread's
+/// connection at `level` (0: the primary one; else the secondary
+/// connection of that level): bit 0 of the flags is the kill, bits 8 to 15
+/// the level.
+pub fn interrupt_request(pid: i32, tid: i32, call: u64, kill: bool, level: u8) -> Request {
     request(
         ServercallId::InterruptCall,
         &[
             pid.into(),
             tid.into(),
             i64::try_from(call).unwrap_or(i64::MAX),
-            i64::from(kill),
+            i64::from(kill) | (i64::from(level) << 8),
         ],
     )
 }
@@ -195,6 +198,13 @@ mod tests {
         assert_eq!(calls, Calls(5));
         assert_eq!(t.interrupts, vec![(5, false)]);
         assert_eq!(t.sent.len(), 1);
+    }
+
+    #[test]
+    fn an_interruption_names_its_connection() {
+        let r = interrupt_request(5, 6, 7, true, 2);
+        assert_eq!(r.args[..4], [5, 6, 7, 0x201]);
+        assert_eq!(interrupt_request(5, 6, 7, false, 0).args[3], 0);
     }
 
     #[test]

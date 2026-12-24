@@ -21,8 +21,9 @@ fn status_codes() {
 fn commpage_layout() {
     assert_eq!(EXTENDED_COMMPAGE_HOSTCALLS_OFFSET, COMMPAGE_SIZE);
     assert_eq!(HYCLONE_SERVERCALL_MAX_ARGS, 6);
-    // 72 function pointers today; a change here is a protocol change.
-    assert_eq!(core::mem::size_of::<hostcalls>(), 576);
+    // 74 function pointers today (the two signal handler hostcalls since
+    // the R3 fix round); a change here is a protocol change.
+    assert_eq!(core::mem::size_of::<hostcalls>(), 592);
 }
 
 #[test]

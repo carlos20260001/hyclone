@@ -104,6 +104,7 @@ pub fn register_area(name: &[u8], address: usize, size: usize, protection: u32, 
 /// priority as given, or the host's for the main thread.
 pub fn register_thread(name: &[u8], stack: Option<(usize, usize, i32)>, suspended: bool) -> bool {
     let (base, size, priority) = stack.or_else(thread::own_stack).unwrap_or((0, 0, 0));
+    servercalls::set_stack(base, size);
     let mut info = haiku_thread_info {
         thread: proc::tid(),
         team: proc::pid(),

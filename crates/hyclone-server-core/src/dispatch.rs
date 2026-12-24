@@ -72,6 +72,12 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
             }
             value(requests::acknowledge(server, connection, (pid, tid)))
         }
+        Some(ServercallId::ConnectSecondary) => reply(connect_secondary(
+            server,
+            (connection, peer),
+            (a1, a2),
+            request.args[2],
+        )),
         Some(ServercallId::InterruptCall) => reply(interrupt_call(
             server,
             (connection, peer),
@@ -154,6 +160,16 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                     int(a1),
                     int(a2),
                 )),
+                ServercallId::WriteDebuggerArea => reply(debug::write_debugger_area(
+                    server,
+                    context.pid,
+                    int(a1),
+                    size(a2),
+                    (request.args[2], size(request.args[3])),
+                )),
+                ServercallId::RemoveTeamDebugger => {
+                    reply(debug::remove_team_debugger(server, context.pid, int(a1)))
+                }
                 ServercallId::RegisterNub => reply(debug::register_nub(
                     server,
                     context.pid,
@@ -205,14 +221,83 @@ fn context(server: &Server, connection: u64) -> Option<Context> {
     Some(Context { pid, tid, calls })
 }
 
-/// `interrupt_call(pid, tid, call, kill)`, on a connection of its own (a
+/// The most secondary connections a thread may have at once: the levels
+/// of signal handlers' calls on top of a waiting call
+/// (docs/rust/LOADER.md §1.3, rule 4).
+pub const MAX_SECONDARY_LEVEL: i64 = 15;
+
+/// `connect_secondary(pid, tid, level)`, as the first call of a new
+/// connection: thread `tid` of process `pid` (the peer's own, the claim
+/// check of `connect`) opens a connection for the calls of a signal
+/// handler that runs while its call at `level - 1` waits for its reply.
+/// Its calls run as the thread's, as on the primary connection; its
+/// disconnect ends nothing (it is not primary), and `interrupt_call` names
+/// it by its level. A newer secondary connection of the same level replaces
+/// an older one (whose calls a handler jumped out of).
+fn connect_secondary(
+    server: &Server,
+    (connection, peer): (u64, &Peer),
+    (pid, tid): (i64, i64),
+    level: i64,
+) -> CallResult {
+    if !claim_is_peers(peer, pid, tid) {
+        REFUSED_CLAIMS.log(format_args!(
+            "Connection {connection} claimed pid {pid} tid {tid}: refused"
+        ));
+        return Err(Status::NOT_ALLOWED);
+    }
+    let level = u8::try_from(level)
+        .ok()
+        .filter(|&l| l >= 1 && i64::from(l) <= MAX_SECONDARY_LEVEL)
+        .ok_or(Status::BAD_VALUE)?;
+    let (pid, tid) = (
+        peer.pid(),
+        i32::try_from(tid).map_err(|_| Status::NOT_ALLOWED)?,
+    );
+    let teams = server.teams();
+    if teams.thread(ThreadId(tid)).map(|t| t.team()) != Some(TeamId(pid)) {
+        return Err(Status::BAD_VALUE);
+    }
+    let incarnation = teams
+        .team(TeamId(pid))
+        .map(|team| team.incarnation())
+        .ok_or(Status::BAD_VALUE)?;
+    let mut connections = server.connections();
+    // A connection speaks for one thread from its first call on.
+    if connections.contains_key(&connection) {
+        return Err(Status::NOT_ALLOWED);
+    }
+    for old in connections.values_mut() {
+        if old.pid == pid && old.tid == tid && old.level == level {
+            old.level = 0;
+        }
+    }
+    connections.insert(
+        connection,
+        Connection {
+            pid,
+            tid,
+            primary: false,
+            level,
+            incarnation,
+            // `connect_secondary` is its first call.
+            calls: Arc::new(Calls::after(1)),
+        },
+    );
+    drop(connections);
+    drop(teams);
+    Ok(())
+}
+
+/// `interrupt_call(pid, tid, call, flags)`, on a connection of its own (a
 /// new one, as `request_ack`'s): thread `tid` of process `pid`, which must
 /// be the peer's own (the claim check of `connect`), had call number
-/// `call` of its primary connection interrupted on the host, by a caught
-/// signal whose handler has no `SA_RESTART`, or by a kill when `kill` is
-/// not 0. That call's interruptible waits end with `B_INTERRUPTED`, now
-/// or as soon as it waits (ARCHITECTURE.md §25). A call that has ended is
-/// left alone.
+/// `call` of one of its connections interrupted on the host, by a caught
+/// signal whose handler has no `SA_RESTART`, or by a kill when bit 0 of
+/// `flags` is set. Bits 8 to 15 name the connection: 0 the primary, else
+/// the secondary connection of that level (`connect_secondary`). That
+/// call's interruptible waits end with `B_INTERRUPTED`, now or as soon as
+/// it waits (ARCHITECTURE.md §25). A call that has ended is left alone.
 fn interrupt_call(
     server: &Server,
     (connection, peer): (u64, &Peer),
@@ -227,17 +312,26 @@ fn interrupt_call(
         return Err(Status::NOT_ALLOWED);
     }
     let call = u64::try_from(call).map_err(|_| Status::BAD_VALUE)?;
+    let level = (kill >> 8) & 0xff;
+    let tid = i32::try_from(tid).map_err(|_| Status::BAD_THREAD_ID)?;
     let calls = {
         let teams = server.teams();
         let thread = teams
-            .thread(ThreadId(
-                i32::try_from(tid).map_err(|_| Status::BAD_THREAD_ID)?,
-            ))
+            .thread(ThreadId(tid))
             .filter(|thread| i64::from(thread.team().0) == pid)
             .ok_or(Status::BAD_THREAD_ID)?;
-        Arc::clone(&thread.calls)
+        if level == 0 {
+            Arc::clone(&thread.calls)
+        } else {
+            server
+                .connections()
+                .values()
+                .find(|c| c.tid == tid && i64::from(c.pid) == pid && i64::from(c.level) == level)
+                .map(|c| Arc::clone(&c.calls))
+                .ok_or(Status::BAD_VALUE)?
+        }
     };
-    let why = if kill == 0 {
+    let why = if kill & 1 == 0 {
         Interruption::Signal
     } else {
         Interruption::Kill
@@ -321,6 +415,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
             pid,
             tid,
             primary: true,
+            level: 0,
             incarnation,
             calls,
         },
@@ -482,6 +577,7 @@ mod tests {
             pid: 77,
             tid: 77,
             primary: true,
+            level: 0,
             incarnation,
             calls: Arc::default(),
         };
@@ -509,6 +605,7 @@ mod tests {
                 pid: 88,
                 tid: 88,
                 primary: false,
+                level: 0,
                 incarnation,
                 calls: Arc::default(),
             },

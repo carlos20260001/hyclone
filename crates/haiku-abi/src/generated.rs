@@ -675,10 +675,13 @@ pub struct hostcalls {
             ...
         ) -> core::ffi::c_int,
     >,
+    pub signal_handler_enter:
+        ::core::option::Option<unsafe extern "C" fn(restart: bool, frame: *mut core::ffi::c_void)>,
+    pub signal_handler_leave: ::core::option::Option<unsafe extern "C" fn()>,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of hostcalls"][::core::mem::size_of::<hostcalls>() - 576usize];
+    ["Size of hostcalls"][::core::mem::size_of::<hostcalls>() - 592usize];
     ["Alignment of hostcalls"][::core::mem::align_of::<hostcalls>() - 8usize];
     ["Offset of field: hostcalls::tls_allocate"]
         [::core::mem::offset_of!(hostcalls, tls_allocate) - 0usize];
@@ -812,6 +815,10 @@ const _: () = {
     ["Offset of field: hostcalls::printf"][::core::mem::offset_of!(hostcalls, printf) - 560usize];
     ["Offset of field: hostcalls::snprintf"]
         [::core::mem::offset_of!(hostcalls, snprintf) - 568usize];
+    ["Offset of field: hostcalls::signal_handler_enter"]
+        [::core::mem::offset_of!(hostcalls, signal_handler_enter) - 576usize];
+    ["Offset of field: hostcalls::signal_handler_leave"]
+        [::core::mem::offset_of!(hostcalls, signal_handler_leave) - 584usize];
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

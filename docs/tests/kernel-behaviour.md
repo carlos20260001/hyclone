@@ -195,6 +195,14 @@ R4; the blocked pipe `write` stops it before the semaphore cases),
 `signal_suspend_resume_test` (TIMEOUT), `profiler_detach_test`,
 `pipe_fd_table_full_test`, `resize_area_tests`, `unreserve_area_tests`.
 
+The R3 rest (branch `r3-rest`, default options, `hyclone-deps/install-r3b`,
+2026-12-23): **49 of 52**. Now PASS: `resize_area_tests`,
+`unreserve_area_tests` (the kernel's reservation model in the loader and
+monika) and `profiler_detach_test` (sampling, `remove_team_debugger`);
+docs/rust/LOADER.md §6.1. Unchanged: `pipe_fd_table_full_test`,
+`signal_suspend_resume_test` (TIMEOUT), `syscall_restart_test`
+(TIMEOUT), with the reasons in LOADER.md §7 item 7.
+
 The rows below give each part's own run.
 
 After C3 part A (branch `c3-ipc-waits`, the Rust server and libroot
@@ -246,7 +254,7 @@ the kernel tests".
 | `port_wakeup_test_7` | a blocked read returns B_BAD_PORT_ID on delete_port | port.cpp:uninit_port, read_port_etc | PASS | PASS |
 | `port_wakeup_test_8` | a blocked port_buffer_size returns B_BAD_PORT_ID on close_port | port.cpp:close_port, _get_port_message_info_etc | TIMEOUT: the blocked `port_buffer_size` is not woken by `close_port` | TIMEOUT: the blocked `port_buffer_size` is not woken by `close_port` |
 | `port_wakeup_test_9` | a blocked port_buffer_size returns B_BAD_PORT_ID on delete_port | port.cpp:uninit_port | PASS | PASS |
-| `profiler_detach_test` | profilers start on every thread, the debugger goes, next round works: PASS | debug/user_debugger.cpp:install_team_debugger, the nub's B_DEBUG_MESSAGE_START_PROFILER, _user_remove_team_debugger | MISSING: debug nub message 2000 (`B_DEBUG_MESSAGE_START_PROFILER`) | MISSING: debug nub message 2000 (`B_DEBUG_MESSAGE_START_PROFILER`) |
+| `profiler_detach_test` | profilers start on every thread, the debugger goes, next round works: PASS | debug/user_debugger.cpp:install_team_debugger, the nub's B_DEBUG_MESSAGE_START_PROFILER, _user_remove_team_debugger | PASS since the R3 rest (2026-12-23; was MISSING: debug nub message 2000, then `_kern_remove_team_debugger`) | MISSING: debug nub message 2000 (`B_DEBUG_MESSAGE_START_PROFILER`) |
 | `select_check` | terminal fds 0-2 (empty input): `select()` 3, each writable only (test alone: prints only; the kernel decides) | events/wait_for_objects.cpp:common_select; add-ons/kernel/generic/tty/tty.cpp:tty_select | FAIL: `select()` 3, every set cleared | FAIL: this run: the loader did not start (`failed to register runtime_loader image`); the run before: `select()` 3, every set cleared |
 | `select_close_test` | closing a selected fd does not wake `select()`: it keeps waiting (test alone: prints only; the kernel decides) | fs/fd.cpp:deselect_select_infos (B_EVENT_INVALID); events/wait_for_objects.cpp:wait_for_objects_sync::Notify (wakes only for selected events) | PASS (blocks) | PASS (blocks) |
 | `sem_acquire_test1` | count -4; killing the first waiter (2) wakes thread2 (1), not thread3 (2) | sem.cpp:remove_thread_from_sem, switch_sem_etc, get_sem_count; thread.cpp:thread_kill_thread | PASS since `kernel-gaps`; R2g: MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` | MISSING: thread 2 gets the count at once (waiters not in order), count 0; `_kern_kill_thread` |
@@ -270,10 +278,10 @@ the kernel tests".
 | `mmap_invalid_tests` | negative offset fails; `resize_area` of a mapping fails; private past the end works, shared past the end fails | vm/vm.cpp:_vm_map_file (shared beyond virtual_end: B_BAD_VALUE) | FAIL: a shared mapping past the end succeeds | FAIL: a shared mapping past the end succeeds |
 | `mmap_read_self_test` | exit 0 | vm/vm.cpp:_user_map_file | PASS | PASS |
 | `mmap_resize_test` | SIGSEGV (not SIGBUS, as the comment says) unless a debugger takes the fault (test alone: says SIGBUS; the kernel sends SIGSEGV) | vm/vm.cpp:vm_page_fault | PASS (stops for the debugger) | PASS (stops for the debugger) |
-| `resize_area_tests` | exit 0 | vm/vm.cpp:vm_resize_area, _user_reserve_address_range | FAIL: loader assertion (`loader_reservedrange.cpp:54`) | FAIL: loader assertion (`loader_reservedrange.cpp:54`) |
+| `resize_area_tests` | exit 0 | vm/vm.cpp:vm_resize_area, _user_reserve_address_range; vm/VMUserAddressSpace.cpp:ResizeArea, _RandomizeAddress | PASS since the R3 rest (2026-12-23; was FAIL: loader assertion, then the reservation's size) | FAIL: loader assertion (`loader_reservedrange.cpp:54`) |
 | `set_area_protection_test1` | same-team clone with write succeeds; the forked child's clone of its parent's area, which is not `B_CLONEABLE_AREA`, fails with `B_NOT_ALLOWED` and the child exits (corrected in C3: the test's own expected values assume an older kernel) | vm/vm.cpp:vm_clone_area (no limit within one team; another team's area must be cloneable), vm_set_area_protection | FAIL: `clone_area` fails with `B_BAD_VALUE` | FAIL: `clone_area` fails with `B_BAD_VALUE` |
 | `transfer_area_test` | the receiver reads the sender's text | vm/vm.cpp:transfer_area | PASS | PASS |
-| `unreserve_area_tests` | UNRESERVE_PASS | vm/vm.cpp:vm_unreserve_address_range | FAIL: crashes after 2 of 6 cases (stops for the debugger) | FAIL: crashes after 2 of 6 cases (stops for the debugger) |
+| `unreserve_area_tests` | UNRESERVE_PASS | vm/vm.cpp:vm_unreserve_address_range; vm/VMUserAddressSpace.cpp:UnreserveAddressRange | PASS since the R3 rest (2026-12-23; was FAIL: crashes after 2 of 6 cases) | FAIL: crashes after 2 of 6 cases (stops for the debugger) |
 
 ### The Rust server after C3 part B (2026-12-20)
 

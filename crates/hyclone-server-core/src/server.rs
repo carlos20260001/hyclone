@@ -83,6 +83,10 @@ pub(crate) struct Connection {
     /// a connection a later one of the same thread superseded (after
     /// `exec`, the new image connects before the old socket's end is seen).
     pub primary: bool,
+    /// For a secondary connection a thread opened for a signal handler's
+    /// calls (`connect_secondary`), its level (1 for the first handler on
+    /// top of a waiting call); 0 for every other connection.
+    pub level: u8,
     /// The incarnation of the team this connection joined: its disconnect
     /// only touches that team, never a later one that reused the pid.
     pub incarnation: u64,

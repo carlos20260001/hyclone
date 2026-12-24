@@ -32,7 +32,13 @@ struct hostcalls
     int64_t (*get_max_procs)();
     int (*get_process_usage)(int pid, int who, team_usage_info* info);
 
-    // Memory reservation
+    // Memory reservation. The Rust loader keeps the kernel's model
+    // (crates/hyclone-loader-core/src/reserved.rs): unregister removes the
+    // whole reservations inside the range; map takes the range out of the
+    // reservations it overlaps; unmap gives an area's shrunk tail back to
+    // the reservation right after it; a reservation has no mappings, so
+    // next_reserved_range_mapping finds none. The C++ loader keeps its own
+    // model (loader_reservedrange.cpp).
     void (*lock_reserved_range_data)();
     void (*unlock_reserved_range_data)();
     void (*register_reserved_range)(void* address, size_t size);
@@ -117,6 +123,13 @@ struct hostcalls
     void (*at_exit)(int value);
     int (*printf)(const char* format, ...);
     int (*snprintf)(char* buffer, size_t size, const char* format, ...);
+
+    // Guest signal handlers (monika's trampolines call these around the
+    // guest's handler, with whether it has SA_RESTART and an address in the
+    // trampoline's frame; a handler that jumps out never calls the second).
+    // The Rust loader's only: the C++ loader leaves them null.
+    void (*signal_handler_enter)(bool restart, void* frame);
+    void (*signal_handler_leave)();
 };
 
 // After the real Haiku commpage, we put a page

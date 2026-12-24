@@ -74,6 +74,29 @@ each guarded by a gate.
   C/C++ goes, so the comparison keeps its meaning. The `xtask` dumpers that
   compile the C/C++ code (`xtask/cpp/`) are removed in the same commit.
 
+### Known breaks of the C++ fallbacks (accepted)
+
+The project owner keeps the C++ loader and server building only; they no
+longer get parity work (2026-12-23). Known breaks of the fallback
+(`-DHYCLONE_RUST_LOADER=OFF`, `-DHYCLONE_RUST_SERVER=OFF`), recorded as
+accepted:
+
+- **C++ loader with today's monika, reservations** (R3 rest, 2026-12-23):
+  monika follows the kernel's reservation model (docs/rust/LOADER.md §5
+  item 12), which the C++ loader's table (`loader_reservedrange.cpp`) does
+  not keep. Among the effects: `_moni_set_memory_protection` refuses with
+  `ENOMEM` any range that collides with a reservation, and under the C++
+  loader an area created inside a reservation stays inside it (as one of
+  its "mappings"), so `mprotect` of such an area fails; unreserving and
+  resizing behave as neither model.
+- **C++ loader, signal handlers' calls**: the C++ loader leaves the
+  `signal_handler_enter`/`signal_handler_leave` hostcalls null, so a guest
+  handler's servercall during a servercall shares the primary connection,
+  as before.
+- **C++ server**: `connect_secondary`, `remove_team_debugger` and
+  `write_debugger_area` answer `ENOSYS` (as `interrupt_call`,
+  `kill_thread` and `wait_for_objects` before them).
+
 ## The removal commit
 
 One commit per group, containing:

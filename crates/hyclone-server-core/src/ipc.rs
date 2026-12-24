@@ -133,6 +133,12 @@ impl Objects {
         self.semaphores.get(id).cloned()
     }
 
+    /// Takes semaphore `id` out of the registry; the caller deletes it once
+    /// the registry lock is released.
+    pub(crate) fn remove_semaphore(&mut self, id: i32) -> Option<Arc<Semaphore>> {
+        self.semaphores.remove(id)
+    }
+
     /// Registers a semaphore and returns its id.
     #[cfg(test)]
     pub(crate) fn add_semaphore(&mut self, sem: Arc<Semaphore>) -> Option<i32> {
@@ -723,6 +729,7 @@ fn write_port_etc(
     caller(server, pid)?
         .read_bytes(size(buffer), &mut data)
         .map_err(|_| Status::BAD_ADDRESS)?;
+    crate::debug::note_nub_message(server, pid, id, code, &data);
     let message = Message {
         code,
         data,

@@ -2114,8 +2114,10 @@ not the kernel's): 4096 entries, 1024 descriptors, `B_BAD_VALUE` beyond.
   waits for a page, not for its bytes (`syscall_restart_test`).
 - `wait_for_thread` on a thread of the same team waits in the loader
   (`pthread_join`), which a signal does not interrupt.
-- A guest handler that makes a servercall while its thread is blocked in
-  one shares the primary connection; it would need a connection of its
-  own, as request handlers have.
-- The C++ server answers `ENOSYS` to `interrupt_call`, `kill_thread` and
-  `wait_for_objects`.
+- Done (2026-12-23): a guest handler that makes a servercall while its
+  thread is blocked in one makes it on a secondary connection of the
+  thread (`connect_secondary`; `interrupt_call` names the connection's
+  level), as request handlers have one (docs/rust/LOADER.md §3.1b).
+- The C++ server answers `ENOSYS` to `interrupt_call`, `kill_thread`,
+  `wait_for_objects`, `connect_secondary`, `remove_team_debugger` and
+  `write_debugger_area`.

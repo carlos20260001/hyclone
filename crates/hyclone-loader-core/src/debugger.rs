@@ -241,6 +241,20 @@ pub fn profiler_update(origin: Origin, update: &ProfilerUpdate) -> Vec<u8> {
 /// `B_DEBUG_MIN_PROFILE_INTERVAL` (`headers/private/kernel/user_debugger.h`).
 pub const MIN_PROFILE_INTERVAL: i64 = 10;
 
+/// `B_DEBUG_STACK_TRACE_DEPTH` (`headers/private/kernel/user_debugger.h`):
+/// the most return addresses per hit (the nub clamps the debugger's
+/// `stack_depth` to it).
+pub const STACK_TRACE_DEPTH: i32 = 128;
+
+/// What a profile collected by the time it stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tally {
+    /// Entries written into the sample area.
+    pub sample_count: i32,
+    /// Hits that found no room.
+    pub dropped_ticks: i32,
+}
+
 /// One thread's profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
@@ -254,8 +268,6 @@ pub struct Profile {
     pub variable_stack_depth: bool,
     /// The image event when it started.
     pub image_event: i32,
-    /// Samples written so far.
-    pub sample_count: i32,
 }
 
 /// The team's profiles, by thread (`thread_debug_info::profile`).
@@ -288,7 +300,7 @@ impl Profiles {
     ) -> Vec<u8> {
         let interval = interval.max(MIN_PROFILE_INTERVAL);
         let stack_depth = stack_depth
-            .max(1)
+            .clamp(1, STACK_TRACE_DEPTH)
             .saturating_add(i32::from(variable_stack_depth));
         let image_event = 0;
         let mut result = lookup.area;
@@ -303,7 +315,6 @@ impl Profiles {
                             stack_depth,
                             variable_stack_depth,
                             image_event,
-                            sample_count: 0,
                         });
                         haiku_abi::B_OK
                     }
@@ -320,8 +331,9 @@ impl Profiles {
     }
 
     /// `B_DEBUG_MESSAGE_STOP_PROFILER`: the `debug_profiler_update` reply,
-    /// `stopped`; for a thread not profiled, the error in `origin.thread`.
-    pub fn stop(&mut self, lookup: Lookup, origin: Origin, thread: i32) -> Vec<u8> {
+    /// `stopped`, with what the profile collected; for a thread not
+    /// profiled, the error in `origin.thread`.
+    pub fn stop(&mut self, lookup: Lookup, origin: Origin, thread: i32, tally: Tally) -> Vec<u8> {
         let found = if lookup.in_team {
             self.0.remove(&thread).ok_or(haiku_abi::B_BAD_VALUE)
         } else {
@@ -333,8 +345,8 @@ impl Profiles {
                 &ProfilerUpdate {
                     image_event: profile.image_event,
                     stack_depth: profile.stack_depth,
-                    sample_count: profile.sample_count,
-                    dropped_ticks: 0,
+                    sample_count: tally.sample_count,
+                    dropped_ticks: tally.dropped_ticks,
                     variable_stack_depth: profile.variable_stack_depth,
                     stopped: true,
                 },
@@ -356,6 +368,11 @@ impl Profiles {
     /// Whether `thread` is profiled.
     pub fn is_profiled(&self, thread: i32) -> bool {
         self.0.contains_key(&thread)
+    }
+
+    /// `thread`'s profile.
+    pub fn get(&self, thread: i32) -> Option<&Profile> {
+        self.0.get(&thread)
     }
 }
 
@@ -622,9 +639,25 @@ mod tests {
             i32_at(&p.start(look(6, -1), 6, 20, -1, 1, false), 0),
             haiku_abi::B_BAD_VALUE
         );
-        let u = p.stop(look(5, 1), o, 5);
+        let u = p.stop(
+            look(5, 1),
+            o,
+            5,
+            Tally {
+                sample_count: 3,
+                dropped_ticks: 2,
+            },
+        );
+        assert_eq!((i32_at(&u, 20), i32_at(&u, 24)), (3, 2));
         assert_eq!((i32_at(&u, 0), u[29]), (5, 1));
-        assert_eq!(i32_at(&p.stop(look(5, 1), o, 5), 0), haiku_abi::B_BAD_VALUE);
+        assert_eq!(
+            i32_at(&p.stop(look(5, 1), o, 5, Tally::default()), 0),
+            haiku_abi::B_BAD_VALUE
+        );
+        // The depth is clamped to B_DEBUG_STACK_TRACE_DEPTH, one more for
+        // the count of a variable depth.
+        p.start(look(8, 7), 8, 20, 7, 1000, true);
+        assert_eq!(p.get(8).map(|x| x.stack_depth), Some(STACK_TRACE_DEPTH + 1));
         p.start(look(6, 7), 6, 20, 7, 1, true);
         p.clear();
         assert!(!p.is_profiled(6));

@@ -16,6 +16,16 @@
 // Conflicts with various stuff from <sys/signal.h>
 #define SA_RESTORER	0x04000000
 
+// The guest's realtime signals are SIGNAL_REALTIME_MIN (33) up to
+// __signal_get_sigrtmax() (libroot/posix/signal/signal_limits.cpp); guest
+// 33 + n is the host's HYCLONE_MIN_AVAILABLE_REALTIME_SIGNAL + n, above the
+// realtime signals the loader keeps (extended_signal.h).
+static int GuestRealtimeMax()
+{
+    int max = SIGNAL_REALTIME_MIN + HYCLONE_AVAILABLE_REALTIME_SIGNALS - 1;
+    return max < __HAIKU_MAX_SIGNO ? max : __HAIKU_MAX_SIGNO;
+}
+
 int SignalBToLinux(int signal)
 {
     if (signal == 0)
@@ -32,7 +42,7 @@ int SignalBToLinux(int signal)
 
 #undef SUPPORTED_SIGNAL
 
-    if (signal >= SIGNAL_REALTIME_MIN)
+    if (signal >= SIGNAL_REALTIME_MIN && signal <= GuestRealtimeMax())
     {
         return HYCLONE_MIN_AVAILABLE_REALTIME_SIGNAL + signal - SIGNAL_REALTIME_MIN;
     }
@@ -56,6 +66,15 @@ int SignalLinuxToB(int signal)
 #include "signal_values.h"
 
 #undef SUPPORTED_SIGNAL
+
+    if (signal >= HYCLONE_MIN_AVAILABLE_REALTIME_SIGNAL && signal <= SIGRTMAX)
+    {
+        int haikuSignal = SIGNAL_REALTIME_MIN + signal - HYCLONE_MIN_AVAILABLE_REALTIME_SIGNAL;
+        if (haikuSignal <= GuestRealtimeMax())
+        {
+            return haikuSignal;
+        }
+    }
 
     trace_once("SignalLinuxToB: unsupported signal");
     return HAIKU_SIGUSR1;
@@ -173,6 +192,13 @@ linux_sigset_t SigSetBToLinux(haiku_sigset_t sigset)
             linux_sigaddset(linuxSigset, linuxSignal);
         }
     }
+    for (int i = SIGNAL_REALTIME_MIN; i <= GuestRealtimeMax(); i++)
+    {
+        if (haiku_sigismember(sigset, i))
+        {
+            linux_sigaddset(linuxSigset, SignalBToLinux(i));
+        }
+    }
 
     return linuxSigset;
 }
@@ -192,6 +218,15 @@ haiku_sigset_t SigSetLinuxToB(linux_sigset_t sigset)
         {
             int haikuSignal = SignalLinuxToB(i);
             haiku_sigaddset(haikuSigset, haikuSignal);
+        }
+    }
+    int realtimeEnd = HYCLONE_MIN_AVAILABLE_REALTIME_SIGNAL
+        + GuestRealtimeMax() - SIGNAL_REALTIME_MIN;
+    for (int i = HYCLONE_MIN_AVAILABLE_REALTIME_SIGNAL; i <= realtimeEnd; i++)
+    {
+        if (linux_sigismember(sigset, i))
+        {
+            haiku_sigaddset(haikuSigset, SignalLinuxToB(i));
         }
     }
 
@@ -350,6 +385,9 @@ void StackBToLinux(const haiku_stack_t& stack, stack_t& linuxStack)
 {
     linuxStack.ss_sp = stack.ss_sp;
     linuxStack.ss_size = stack.ss_size;
+    // The caller's storage is uninitialised: the host refuses unknown flags
+    // with EINVAL.
+    linuxStack.ss_flags = 0;
     if (stack.ss_flags & HAIKU_SS_ONSTACK)
     {
         linuxStack.ss_flags |= SS_ONSTACK;

@@ -185,3 +185,15 @@ intptr_t server_hserver_call_register_nub(hserver_context& context, int port, in
 
     return B_OK;
 }
+// remove_team_debugger is the Rust server's only.
+intptr_t server_hserver_call_remove_team_debugger(hserver_context& context, int team)
+{
+    return HAIKU_POSIX_ENOSYS;
+}
+
+// write_debugger_area (the profiler's samples) is the Rust server's only.
+intptr_t server_hserver_call_write_debugger_area(hserver_context& context, int area, size_t offset,
+    const void* buffer, size_t size)
+{
+    return HAIKU_POSIX_ENOSYS;
+}

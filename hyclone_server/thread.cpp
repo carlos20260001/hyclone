@@ -740,3 +740,10 @@ intptr_t server_hserver_call_wait_for_objects(hserver_context& context, void* in
 {
     return HAIKU_POSIX_ENOSYS;
 }
+
+// Secondary connections for signal handlers' calls are the Rust server's
+// only.
+intptr_t server_hserver_call_connect_secondary(hserver_context& context, int pid, int tid, int level)
+{
+    return HAIKU_POSIX_ENOSYS;
+}
