@@ -653,6 +653,16 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
   (8 548 806 inputs, no crash). The `servercalls` fuzz target was not run
   for the new calls (its unit-test seeds were).
 - **aarch64**: §7 item 5 (builds; not run).
+- **Fix round after the review of `6e9b1fc`** (2026-12-24): kernel suite
+  49 of 52; loader checks `0 failure(s)` (20 checks, with the jump out of
+  `acquire_sem`, the alternate stack and the realtime signal); bash,
+  G1 (`0 failure(s)`), restart (`83707 entries, none changed`) and the
+  security suite pass; loom 25 ok; deny ok; `servercalls` fuzzed 10
+  minutes with the new calls' seed (542 353 inputs, no crash);
+  `loader_elf` 2 minutes (9 116 474 inputs). Miri: `hyclone-loader-core`
+  44 tests ok; `hyclone-server-core` cannot run under Miri (its first
+  test calls `getgid`, a foreign function Miri does not support);
+  `hyclone-kernel`'s log test, unchanged here, exceeds the time limit.
 
 ## 7. What remains
 
