@@ -1,6 +1,86 @@
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::{
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    time::{Duration, Instant},
+};
 
 use crate::{AuthError, procfs};
+
+/// `pidfd_open(2)`: a new pidfd for `id`, owned.
+fn pidfd_open(id: i32, flags: u32) -> Result<OwnedFd, AuthError> {
+    // SAFETY: pidfd_open takes an id and flags and returns a new file
+    // descriptor or -1; no memory is passed.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, id, flags) };
+    if fd < 0 {
+        return Err(AuthError::last_os("pidfd_open"));
+    }
+    let fd = i32::try_from(fd).map_err(|_| AuthError::Refused("file descriptor out of range"))?;
+    // SAFETY: `fd` is a new descriptor that nothing else owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `pidfd_send_signal(2)` with no siginfo.
+fn pidfd_send_signal(fd: BorrowedFd<'_>, signal: i32, flags: u32) -> Result<(), AuthError> {
+    // SAFETY: pidfd_send_signal takes a descriptor, open for the borrow, a
+    // signal number, a null siginfo (allowed) and flags; no memory is
+    // passed.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            signal,
+            std::ptr::null::<libc::siginfo_t>(),
+            flags,
+        )
+    };
+    if result != 0 {
+        return Err(AuthError::last_os("pidfd_send_signal"));
+    }
+    Ok(())
+}
+
+/// Waits up to `timeout` (none for [`Duration::ZERO`]) for a pidfd to
+/// become readable, and returns whether it did. A pidfd is readable once
+/// what it names has exited; a thread pidfd once that thread has exited
+/// and become a zombie, and it reports a hangup once the task is reaped
+/// (pidfd_open(2), "Use cases for PID file descriptors").
+pub(crate) fn wait_readable(fd: BorrowedFd<'_>, timeout: Duration) -> Result<bool, AuthError> {
+    let deadline = Instant::now().checked_add(timeout);
+    loop {
+        let left = deadline.map_or(timeout, |d| d.saturating_duration_since(Instant::now()));
+        // Rounded up, so that a wait shorter than a millisecond still waits;
+        // past `c_int::MAX` milliseconds the loop waits again.
+        let millis =
+            libc::c_int::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(libc::c_int::MAX);
+        let mut entry = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll reads and writes the one pollfd passed, which lives
+        // on this stack frame for the call; the descriptor is open for the
+        // borrow.
+        let ready = unsafe { libc::poll(&raw mut entry, 1, millis) };
+        if ready > 0 {
+            return Ok(entry.revents & (libc::POLLIN | libc::POLLHUP) != 0);
+        }
+        if ready == 0 {
+            // Timed out; with a deadline past `c_int::MAX` milliseconds (or
+            // too far to name), wait for the rest.
+            if deadline.is_none_or(|d| Instant::now() < d) {
+                continue;
+            }
+            return Ok(false);
+        }
+        let error = std::io::Error::last_os_error();
+        // Interrupted by a signal: wait again for what is left.
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(AuthError::Os {
+                call: "poll",
+                source: error,
+            });
+        }
+    }
+}
 
 /// `PIDFD_THREAD` (Linux 6.9): `pidfd_open` names one thread, not a process.
 /// The kernel defines it as `O_EXCL`.
@@ -8,6 +88,12 @@ const PIDFD_THREAD: u32 = libc::O_EXCL.cast_unsigned();
 
 /// `PIDFD_SIGNAL_THREAD`: `pidfd_send_signal` delivers to the thread itself.
 const PIDFD_SIGNAL_THREAD: u32 = 1;
+
+/// A thread pidfd (`PIDFD_THREAD`) for `tid`. On kernels before 6.9 this
+/// fails with `EINVAL`.
+pub(crate) fn open_thread(tid: i32) -> Result<OwnedFd, AuthError> {
+    pidfd_open(tid, PIDFD_THREAD)
+}
 
 /// A pidfd: a reference to one process that stays valid, and keeps naming
 /// that process, even after its PID is reused.
@@ -27,16 +113,7 @@ impl PidFd {
         if pid <= 0 {
             return Err(AuthError::Refused("not a process id"));
         }
-        // SAFETY: pidfd_open takes a pid and flags and returns a new file
-        // descriptor or -1; no memory is passed.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        if fd < 0 {
-            return Err(AuthError::last_os("pidfd_open"));
-        }
-        let fd =
-            i32::try_from(fd).map_err(|_| AuthError::Refused("file descriptor out of range"))?;
-        // SAFETY: `fd` is a new descriptor this function now owns.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let fd = pidfd_open(pid, 0)?;
         Ok(Self { fd, pid })
     }
 
@@ -57,21 +134,7 @@ impl PidFd {
     ///
     /// The process has exited, or the signal is not permitted.
     pub fn send_signal(&self, signal: i32) -> Result<(), AuthError> {
-        // SAFETY: pidfd_send_signal takes a descriptor this struct owns, a
-        // signal number, a null siginfo (allowed) and flags.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.fd.as_raw_fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        if result != 0 {
-            return Err(AuthError::last_os("pidfd_send_signal"));
-        }
-        Ok(())
+        pidfd_send_signal(self.fd.as_fd(), signal, 0)
     }
 
     /// Sends `signal` to `tid`, one of this process's threads, and to no

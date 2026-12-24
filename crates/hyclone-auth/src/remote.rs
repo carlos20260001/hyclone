@@ -1,6 +1,6 @@
 use std::{marker::PhantomData, sync::Arc};
 
-use crate::{AuthError, PidFd};
+use crate::{AuthError, PidFd, ThreadHandle};
 
 /// Types that are plain bytes: any bit pattern is a valid value, there are no
 /// pointers, references or padding that must not be read. Only these may be
@@ -107,6 +107,15 @@ impl ProcessHandle {
     /// permitted.
     pub fn signal_thread(&self, tid: i32, signal: i32) -> Result<(), AuthError> {
         self.pidfd.send_thread_signal(tid, signal)
+    }
+
+    /// A handle on `tid`, a live thread of the process ([`ThreadHandle`]).
+    ///
+    /// # Errors
+    ///
+    /// `tid` is not a live thread of the live process.
+    pub fn thread(&self, tid: i32) -> Result<ThreadHandle, AuthError> {
+        ThreadHandle::open(&self.pidfd, tid)
     }
 
     /// A copy of the process's descriptor `fd` ([`PidFd::get_fd`]).
