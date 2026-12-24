@@ -36,6 +36,11 @@ use crate::sys;
 /// pid, the thread's id and the signal, with no lock of the server held.
 pub(crate) type Handler = Arc<dyn Fn(i32, i32, i32) + Send + Sync>;
 
+/// What a simulated process does before each write into its memory, with
+/// no lock held: a test's stand-in for a copy that waits, as
+/// `process_vm_writev` does on the target's page faults.
+pub(crate) type WriteHook = Arc<dyn Fn() + Send + Sync>;
+
 /// One simulated process.
 pub(crate) struct Simulated {
     pid: i32,
@@ -46,6 +51,7 @@ pub(crate) struct Simulated {
     base: usize,
     memory: Mutex<Vec<u8>>,
     handler: Option<Handler>,
+    write_hook: Mutex<Option<WriteHook>>,
 }
 
 impl fmt::Debug for Simulated {
@@ -78,7 +84,17 @@ impl Simulated {
             base,
             memory: Mutex::new(memory),
             handler,
+            write_hook: Mutex::new(None),
         }
+    }
+
+    /// Runs `hook` before each later write into the memory.
+    #[cfg(test)]
+    pub(crate) fn set_write_hook(&self, hook: WriteHook) {
+        *self
+            .write_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
     /// The process dies: every later access to it fails.
@@ -137,6 +153,14 @@ impl Simulated {
     pub(crate) fn write_bytes(&self, address: usize, bytes: &[u8]) -> Result<(), AuthError> {
         if bytes.is_empty() {
             return Ok(());
+        }
+        let hook = self
+            .write_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook();
         }
         self.check_alive()?;
         let mut memory = self.memory();

@@ -877,8 +877,11 @@ lock taken in a signal handler that the interrupted code may hold.
       `B_DEBUG_MESSAGE_START_PROFILER` to the team's nub port (the server
       reads it as the message is written), while that profile is live or
       once after its stop, inside the area, at most 64 KiB a call, with the
-      area registry held across the copy; monika unregisters an area
-      before it unmaps it (fix round after the review of `6e9b1fc`).
+      area pinned for the copy (the debugger's `unregister_area`,
+      `resize_area` and `unmap_memory` over it wait until it ends; the
+      registry itself is not held across the cross-process copy); monika
+      unregisters an area before it unmaps it (fix round after the review
+      of `6e9b1fc`; the pin since the R3 follow-ups).
 - [ ] **Second reader** of the SAFETY comments added in the R3 rest
       (`sys/profile.rs`, `signals::on_altstack`, the aarch64 assembly of
       `sys/jump.rs`).
