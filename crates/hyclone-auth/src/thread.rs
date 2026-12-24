@@ -1,5 +1,5 @@
 use std::{
-    os::fd::{AsFd, OwnedFd},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     time::Duration,
 };
 
@@ -105,5 +105,13 @@ impl ThreadHandle {
     /// The thread pidfd cannot be polled.
     pub fn wait_ended(&self, timeout: Duration) -> Result<bool, AuthError> {
         pidfd::wait_readable(self.fd.as_fd(), timeout)
+    }
+}
+
+/// The thread pidfd, to wait on with other descriptors (`epoll`). It stays
+/// owned by the handle.
+impl AsFd for ThreadHandle {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 }

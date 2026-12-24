@@ -42,8 +42,9 @@ pub(crate) fn pidfd_send_signal(
     Ok(())
 }
 
-/// Waits up to `timeout` (none for [`Duration::ZERO`]) for a pidfd to
-/// become readable, and returns whether it did. A pidfd is readable once
+/// Waits up to `timeout` (not at all for [`Duration::ZERO`]) for a pidfd
+/// to become readable, and returns whether it did. `POLLERR` or `POLLNVAL`
+/// is an error, never "not readable". A pidfd is readable once
 /// what it names has exited; a thread pidfd once that thread has exited
 /// and become a zombie, and it reports a hangup once the task is reaped
 /// (pidfd_open(2), "Use cases for PID file descriptors").
@@ -65,6 +66,11 @@ pub(crate) fn wait_readable(fd: BorrowedFd<'_>, timeout: Duration) -> Result<boo
         // borrow.
         let ready = unsafe { libc::poll(&raw mut entry, 1, millis) };
         if ready > 0 {
+            // An error or an invalid descriptor says nothing about the task:
+            // refuse rather than read it as "not ended".
+            if entry.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                return Err(AuthError::Refused("poll reported an error on the pidfd"));
+            }
             return Ok(entry.revents & (libc::POLLIN | libc::POLLHUP) != 0);
         }
         if ready == 0 {
@@ -216,5 +222,33 @@ impl PidFd {
     #[must_use]
     pub fn is_alive(&self) -> bool {
         self.send_signal(0).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, os::fd::AsFd, time::Duration};
+
+    use super::wait_readable;
+    use crate::AuthError;
+
+    #[test]
+    fn a_poll_error_is_an_error_not_a_live_task() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        // The write end of a pipe whose read end is closed polls POLLERR.
+        drop(reader);
+        assert!(matches!(
+            wait_readable(writer.as_fd(), Duration::ZERO),
+            Err(AuthError::Refused(_))
+        ));
+        assert!(matches!(
+            wait_readable(writer.as_fd(), Duration::from_millis(10)),
+            Err(AuthError::Refused(_))
+        ));
+        // A readable descriptor is readable; one with nothing to read is not.
+        let (reader, mut other) = std::io::pipe().unwrap();
+        assert!(!wait_readable(reader.as_fd(), Duration::from_millis(1)).unwrap());
+        other.write_all(b"x").unwrap();
+        assert!(wait_readable(reader.as_fd(), Duration::ZERO).unwrap());
     }
 }

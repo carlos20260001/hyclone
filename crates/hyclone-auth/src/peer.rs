@@ -165,6 +165,11 @@ impl Peer {
     /// only accepted if this holds. A thread that has ended (its thread
     /// pidfd is readable) is refused, though `/proc` may still list it
     /// ([`ThreadHandle`]).
+    ///
+    /// Kernels without thread pidfds (before 6.9) get the `/proc` check
+    /// alone, which is weaker: it cannot tell a thread that has exited but
+    /// is not yet reaped from a live one, and it accepts a tid that a new
+    /// thread of the peer has reused.
     #[must_use]
     pub fn owns_thread(&self, tid: i32) -> bool {
         match ThreadHandle::open(&self.pidfd, tid) {
