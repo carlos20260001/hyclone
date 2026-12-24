@@ -662,7 +662,10 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
    `_moni_resize_area`, `_moni_delete_area`, `_moni_unmap_memory` and
    `_moni_set_memory_protection` follow the new model. The C++ loader
    keeps its own table (`loader_reservedrange.cpp`), so with today's monika
-   it no longer matches; it is kept building only.
+   it no longer matches; it is kept building only. A known break, accepted
+   (REMOVAL.md, "Known breaks"): under the C++ loader an area created
+   inside a reservation stays one of its mappings, and
+   `_moni_set_memory_protection` fails with `ENOMEM` for it.
 2. **The profiler's samples**: done except updates while a profile runs.
    A timer on each profiled thread's CPU-time clock samples it
    (`profiler.rs`, `sys/profile.rs`; `SIGRTMIN + 4`, a fifth reserved
