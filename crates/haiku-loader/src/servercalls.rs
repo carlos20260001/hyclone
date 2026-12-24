@@ -4,8 +4,10 @@
 //!
 //! Each thread connects on its first call, names the server as its
 //! ptracer, and keeps its connection until it ends. A call blocks the
-//! guest's signals except while it waits for the reply; a handler that
-//! interrupts that wait without `SA_RESTART` makes the call tell the server
+//! guest's signals except while it waits for the reply of a call whose wait
+//! a signal ends (`protocol::signals_interrupt`; any other call's handlers
+//! run once it returns, as the kernel's); a handler that interrupts that
+//! wait without `SA_RESTART` makes the call tell the server
 //! (`interrupt_call`, ARCHITECTURE.md §25).
 //!
 //! A guest handler that runs during that wait and makes calls of its own
@@ -52,7 +54,10 @@ use hyclone_loader_core::{
 };
 use hyclone_proto::ServercallId;
 
-use crate::sys::{proc, signals, sock};
+use crate::{
+    requests,
+    sys::{proc, signals, sock},
+};
 
 /// The levels of calls that may wait on top of each other on a thread:
 /// the primary connection's (0), and a signal handler's on each secondary
@@ -266,6 +271,9 @@ fn addr() -> Option<&'static sock::Addr> {
 struct Thread {
     fd: RawFd,
     level: usize,
+    /// The call's wait is one a signal does not end
+    /// ([`protocol::signals_interrupt`]): the guest's handlers wait for it.
+    for_kill: bool,
 }
 
 impl Transport for Thread {
@@ -275,7 +283,11 @@ impl Transport for Thread {
 
     fn receive(&mut self, buf: &mut [u8]) -> Received {
         let fd = self.fd;
-        signals::wait(|| sock::receive(fd, buf))
+        if self.for_kill {
+            signals::wait_for_kill(requests::request_signal(), || sock::receive(fd, buf))
+        } else {
+            signals::wait(|| sock::receive(fd, buf))
+        }
     }
 
     fn interrupt(&mut self, call: u64, kill: bool) {
@@ -317,7 +329,11 @@ fn raw_call(level: usize, id: ServercallId, args: &[i64]) -> Option<i64> {
     cell_set(&CALLS, level, before.saturating_add(1));
     let mut calls = Calls(before);
     protocol::call(
-        &mut Thread { fd, level },
+        &mut Thread {
+            fd,
+            level,
+            for_kill: !protocol::signals_interrupt(id),
+        },
         &mut calls,
         &protocol::request(id, args),
     )

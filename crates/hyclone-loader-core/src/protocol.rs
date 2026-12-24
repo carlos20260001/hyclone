@@ -63,6 +63,33 @@ pub fn call<T: Transport>(transport: &mut T, calls: &mut Calls, request: &Reques
     Some(hyclone_proto::decode_reply(reply))
 }
 
+/// Whether a caught signal ends the server's wait in `call`: the calls the
+/// kernel makes wait with `B_CAN_INTERRUPT` (`sem.cpp:_user_acquire_sem`,
+/// `_user_acquire_sem_etc`; `port.cpp:_user_port_buffer_size_etc`,
+/// `_user_read_port_etc`, `_user_write_port_etc`,
+/// `_user_get_port_message_info_etc`; `thread.cpp:_user_block_thread`;
+/// `wait_for_objects.cpp:_user_wait_for_objects`), which the server makes
+/// interruptible too. In every other call a signal does not end the wait
+/// (`thread.h:thread_is_interrupted`: `send_data` and `receive_data` wait
+/// with `B_KILL_CAN_INTERRUPT`, `thread.cpp:_user_send_data`,
+/// `_user_receive_data`; the rest wait for nothing or for the server
+/// alone), and its handler runs once the call returns
+/// (`signal.cpp:handle_signals`).
+pub fn signals_interrupt(call: ServercallId) -> bool {
+    use ServercallId as C;
+    matches!(
+        call,
+        C::AcquireSem
+            | C::AcquireSemEtc
+            | C::PortBufferSizeEtc
+            | C::ReadPortEtc
+            | C::WritePortEtc
+            | C::GetPortMessageInfoEtc
+            | C::BlockThread
+            | C::WaitForObjects
+    )
+}
+
 /// A request for `call` with up to six arguments, the rest zero.
 pub fn request(call: ServercallId, args: &[i64]) -> Request {
     let mut words = [0i64; hyclone_proto::MAX_ARGS];
@@ -198,6 +225,39 @@ mod tests {
         assert_eq!(calls, Calls(5));
         assert_eq!(t.interrupts, vec![(5, false)]);
         assert_eq!(t.sent.len(), 1);
+    }
+
+    #[test]
+    fn only_the_kernels_interruptible_calls_let_handlers_run() {
+        let calls: Vec<ServercallId> = (0..hyclone_proto::SERVERCALLS.len())
+            .filter_map(|id| ServercallId::from_raw(i64::try_from(id).ok()?))
+            .collect();
+        assert_eq!(calls.len(), hyclone_proto::SERVERCALLS.len());
+        let interruptible: Vec<&str> = calls
+            .iter()
+            .copied()
+            .filter(|&call| signals_interrupt(call))
+            .map(|call| call.info().name)
+            .collect();
+        assert_eq!(
+            interruptible,
+            [
+                "port_buffer_size_etc",
+                "read_port_etc",
+                "write_port_etc",
+                "get_port_message_info_etc",
+                "acquire_sem",
+                "acquire_sem_etc",
+                "block_thread",
+                "wait_for_objects",
+            ]
+        );
+        // Every call whose timeout a restart keeps waits interruptibly.
+        for &call in &calls {
+            if crate::timeout::timeout_arguments(call).is_some() {
+                assert!(signals_interrupt(call), "{}", call.info().name);
+            }
+        }
     }
 
     #[test]

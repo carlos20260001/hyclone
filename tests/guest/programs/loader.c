@@ -595,6 +595,74 @@ check_altstack_jumps(void)
 	free(stack.ss_sp);
 }
 
+static char sReceived[8];
+static volatile int sReceiverJumped;
+static sigjmp_buf sReceiverJump;
+static port_id sReport;
+
+static void
+on_usr2_receiver_jump(int sig)
+{
+	(void)sig;
+	siglongjmp(sReceiverJump, 1);
+}
+
+/* Waits in receive_data; reports whether a handler jumped and what it got. */
+static status_t
+receiver(void* data)
+{
+	(void)data;
+	thread_id sender = -1;
+	if (sigsetjmp(sReceiverJump, 1) == 0)
+		receive_data(&sender, sReceived, sizeof(sReceived));
+	else
+		sReceiverJumped = 1;
+	write_port(sReport, sReceiverJumped, sReceived, sizeof(sReceived));
+	return 0;
+}
+
+/* A signal during an uninterruptible wait (receive_data:
+   B_KILL_CAN_INTERRUPT, thread.cpp:_user_receive_data) does not end it
+   (thread.h:thread_is_interrupted); signal.cpp:handle_signals runs the
+   handler once the call returns. A handler that jumps out then finds the
+   message received; none runs before the message comes. */
+static void
+check_handler_after_uninterruptible_wait(void)
+{
+	memset(sReceived, 0, sizeof(sReceived));
+	sReceiverJumped = 0;
+	sReport = create_port(2, "loader_checks report");
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_usr2_receiver_jump;
+	sigaction(SIGUSR2, &action, NULL);
+	thread_id thread = spawn_thread(receiver, "receiver", B_NORMAL_PRIORITY, NULL);
+	resume_thread(thread);
+	snooze(150000);
+	send_signal(thread, SIGUSR2);
+	int32 code = -1;
+	char buf[8];
+	memset(buf, 0, sizeof(buf));
+	ssize_t early = read_port_etc(sReport, &code, buf, sizeof(buf), B_RELATIVE_TIMEOUT, 300000);
+	status_t sent = send_data(thread, 9, "msg", 4);
+	ssize_t got = early;
+	if (early < 0)
+		got = read_port_etc(sReport, &code, buf, sizeof(buf), B_RELATIVE_TIMEOUT, 10000000);
+	if (got < 0)
+		kill_thread(thread);
+	status_t ignored;
+	wait_for_thread(thread, &ignored);
+	int ok = early == B_TIMED_OUT && sent == B_OK && got == (ssize_t)sizeof(buf) && code == 1
+		&& memcmp(buf, "msg", 4) == 0;
+	if (!ok)
+		printf("     before the message: %ld; send_data %s; report %ld, jumped %d, \"%.3s\"\n",
+			(long)early, strerror(sent), (long)got, (int)code, buf);
+	CHECK("a handler during an uninterruptible wait runs once the call returns", ok);
+	action.sa_handler = SIG_DFL;
+	sigaction(SIGUSR2, &action, NULL);
+	delete_port(sReport);
+}
+
 int
 main(void)
 {
@@ -611,6 +679,7 @@ main(void)
 	check_handler_servercall_on_altstack();
 	check_realtime_signal();
 	check_restart_keeps_timeout();
+	check_handler_after_uninterruptible_wait();
 	/* Last: before the fix, it leaves the thread's servercalls failing. */
 	check_altstack_jumps();
 	printf("%d failure(s)\n", failures);

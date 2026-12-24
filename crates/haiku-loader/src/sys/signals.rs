@@ -41,13 +41,17 @@ fn blockable() -> libc::sigset_t {
     set
 }
 
+/// `set` without `signal`.
+fn without(mut set: libc::sigset_t, signal: c_int) -> libc::sigset_t {
+    // SAFETY: `set` is a local sigset_t; sigdelset only writes into it.
+    unsafe { libc::sigdelset(&raw mut set, signal) };
+    set
+}
+
 /// Every blockable signal but `SIGKILLTHR` (`SIGRTMIN + 0`): the mask of a
 /// thread waiting to be resumed, which only a kill may end.
 pub fn kill_only() -> libc::sigset_t {
-    let mut set = blockable();
-    // SAFETY: `set` is a local sigset_t; sigdelset only writes into it.
-    unsafe { libc::sigdelset(&raw mut set, libc::SIGRTMIN()) };
-    set
+    without(blockable(), libc::SIGRTMIN())
 }
 
 /// The set loader sections block (for `jump::enter`'s epilogue).
@@ -146,6 +150,24 @@ pub fn wait<R>(wait: impl FnOnce() -> R) -> R {
     let result = wait();
     SAVED.set(block(&blockable()));
     DEPTH.set(1);
+    result
+}
+
+/// Runs `wait`, a wait that only a kill may end, with `SIGKILLTHR` and the
+/// loader's signal `open` (its request signal, whose handler only writes a
+/// pipe) open if this is the outermost section; every guest handler waits
+/// until the section ends. The kernel leaves a wait without
+/// `B_CAN_INTERRUPT` to its object or a kill (`thread.h:
+/// thread_is_interrupted`) and runs the handlers of the signals that came
+/// meanwhile once the call returns (`signal.cpp:handle_signals`). Inside a
+/// nested section it stays blocked. Async-signal-safe.
+pub fn wait_for_kill<R>(open: c_int, wait: impl FnOnce() -> R) -> R {
+    if DEPTH.get() != 1 {
+        return wait();
+    }
+    set_mask(&without(kill_only(), open));
+    let result = wait();
+    reblock();
     result
 }
 

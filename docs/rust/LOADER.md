@@ -162,6 +162,17 @@ outside `sys` (§4).
 - `signals::wait` is the only place the guest's mask comes back: the reply
   of a servercall, a user mutex wait, a thread join, a child's end. Only at
   the outermost level, so a wait under a lock stays blocked.
+- Only the reply of a servercall whose wait a signal ends
+  (`protocol::signals_interrupt`: the semaphore and port waits,
+  `block_thread`, `wait_for_objects`, the calls the kernel makes wait with
+  `B_CAN_INTERRUPT`). Every other servercall waits with only `SIGKILLTHR`
+  and `SIGREQUEST` open (`signals::wait_for_kill`): `send_data` and
+  `receive_data` wait with `B_KILL_CAN_INTERRUPT`, and the kernel runs the
+  handlers of signals that came during such a wait once the call returns
+  (`thread.h:thread_is_interrupted`, `signal.cpp:handle_signals`). (A first
+  version opened the guest's mask for every reply, so a handler that jumped
+  out of `receive_data` left the server's call waiting, and the message
+  sent next went to that call.)
 - A new thread starts with its creator's guest mask
   (`thread.cpp:create_thread`), not the host's blocked one it inherits.
   `exec` restores the guest's mask before `execve`, and `spawn` passes it
@@ -482,14 +493,14 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/profile.rs:146` | `interrupted` | the caller's contract: a live ucontext_t, whose |
 | `crates/haiku-loader/src/sys/signals.rs:13` | `EMPTY` | sigset_t is an array of integers; all zero bits is the empty set |
 | `crates/haiku-loader/src/sys/signals.rs:35` | `blockable` | `set` is a local sigset_t; sigfillset and sigdelset only |
-| `crates/haiku-loader/src/sys/signals.rs:49` | `kill_only` | `set` is a local sigset_t; sigdelset only writes into it. |
-| `crates/haiku-loader/src/sys/signals.rs:65` | `without_internal` | `set` is a local sigset_t; sigdelset only writes into it. |
-| `crates/haiku-loader/src/sys/signals.rs:82` | `block` | both pointers are to live locals or the caller's set for the |
-| `crates/haiku-loader/src/sys/signals.rs:89` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
-| `crates/haiku-loader/src/sys/signals.rs:159` | `guest_mask` | a null set only reads the mask into the local `old`. |
-| `crates/haiku-loader/src/sys/signals.rs:168` | `on_altstack` | a zeroed stack_t is a valid value; sigaltstack with no new |
-| `crates/haiku-loader/src/sys/signals.rs:184` | `install` | the action is fully initialised (zeroed, then the handler, a |
-| `crates/haiku-loader/src/sys/signals.rs:199` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
+| `crates/haiku-loader/src/sys/signals.rs:47` | `without` | `set` is a local sigset_t; sigdelset only writes into it. |
+| `crates/haiku-loader/src/sys/signals.rs:69` | `without_internal` | `set` is a local sigset_t; sigdelset only writes into it. |
+| `crates/haiku-loader/src/sys/signals.rs:86` | `block` | both pointers are to live locals or the caller's set for the |
+| `crates/haiku-loader/src/sys/signals.rs:93` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
+| `crates/haiku-loader/src/sys/signals.rs:181` | `guest_mask` | a null set only reads the mask into the local `old`. |
+| `crates/haiku-loader/src/sys/signals.rs:190` | `on_altstack` | a zeroed stack_t is a valid value; sigaltstack with no new |
+| `crates/haiku-loader/src/sys/signals.rs:206` | `install` | the action is fully initialised (zeroed, then the handler, a |
+| `crates/haiku-loader/src/sys/signals.rs:221` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
 | `crates/haiku-loader/src/sys/sock.rs:28` | `new` | sockaddr_un is plain integers; all zero is a valid value. |
 | `crates/haiku-loader/src/sys/sock.rs:55` | `close` | the loader's own descriptor, owned by `self`, which is |
 | `crates/haiku-loader/src/sys/sock.rs:75` | `floor` | sysconf has no preconditions. |

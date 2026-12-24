@@ -29,7 +29,7 @@ static WRITE_END: AtomicI32 = AtomicI32::new(-1);
 static READ_END: AtomicI32 = AtomicI32::new(-1);
 
 /// `SIGREQUEST` (`SIGRTMIN + 3`).
-fn request_signal() -> c_int {
+pub fn request_signal() -> c_int {
     libc::SIGRTMIN().saturating_add(3)
 }
 
