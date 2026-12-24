@@ -425,13 +425,18 @@ fn start_profile(
         .table
         .start(found, thread, interval, sample_area, stack_depth, variable);
     let accepted = reply.get(..4) == Some(&B_OK.to_ne_bytes()[..]);
+    let mut replaced = None;
     if let Some(profile) = profiles.table.get(thread).filter(|_| accepted) {
         let depth = usize::try_from(profile.stack_depth).unwrap_or(1);
         if let Some(sampler) = Sampler::start(thread, profile.interval, depth, variable, area_size)
         {
-            profiles.samplers.insert(thread, sampler);
+            replaced = profiles.samplers.insert(thread, sampler);
         }
     }
+    // A sampler is never dropped under the lock: dropping it may wait for
+    // its slot (`profiler::Slot::take`).
+    drop(guard);
+    drop(replaced);
     reply
 }
 

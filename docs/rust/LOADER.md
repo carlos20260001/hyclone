@@ -461,14 +461,14 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/proc.rs:358` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
 | `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | an unsafe function: its contract is the # Safety section above, |
 | `crates/haiku-loader/src/sys/proc.rs:380` | `printf` | the caller's printf contract (above); vdprintf only formats |
-| `crates/haiku-loader/src/sys/profile.rs:33` | `thread_cpu_clock` | a timer_t is the host kernel's timer id, which any thread of |
-| `crates/haiku-loader/src/sys/profile.rs:42` | `start` | an all-zero sigevent is a valid value (integers and a |
-| `crates/haiku-loader/src/sys/profile.rs:49` | `start` | both pointers are to live locals for the call; |
-| `crates/haiku-loader/src/sys/profile.rs:64` | `start` | `timer.0` is the timer just created; `spec` is a live |
-| `crates/haiku-loader/src/sys/profile.rs:80` | `drop` | the timer is this value's own, deleted once here; a |
-| `crates/haiku-loader/src/sys/profile.rs:96` | `handler` | `context` is the ucontext_t the host kernel passed to |
-| `crates/haiku-loader/src/sys/profile.rs:125` | `interrupted` | the caller's contract: a live ucontext_t, whose gregs |
-| `crates/haiku-loader/src/sys/profile.rs:140` | `interrupted` | the caller's contract: a live ucontext_t, whose |
+| `crates/haiku-loader/src/sys/profile.rs:39` | `thread_cpu_clock` | a timer_t is the host kernel's timer id, which any thread of |
+| `crates/haiku-loader/src/sys/profile.rs:48` | `start` | an all-zero sigevent is a valid value (integers and a |
+| `crates/haiku-loader/src/sys/profile.rs:55` | `start` | both pointers are to live locals for the call; |
+| `crates/haiku-loader/src/sys/profile.rs:70` | `start` | `timer.0` is the timer just created; `spec` is a live |
+| `crates/haiku-loader/src/sys/profile.rs:86` | `drop` | the timer is this value's own, deleted once here; a |
+| `crates/haiku-loader/src/sys/profile.rs:102` | `handler` | `context` is the ucontext_t the host kernel passed to |
+| `crates/haiku-loader/src/sys/profile.rs:131` | `interrupted` | the caller's contract: a live ucontext_t, whose gregs |
+| `crates/haiku-loader/src/sys/profile.rs:146` | `interrupted` | the caller's contract: a live ucontext_t, whose |
 | `crates/haiku-loader/src/sys/signals.rs:13` | `EMPTY` | sigset_t is an array of integers; all zero bits is the empty set |
 | `crates/haiku-loader/src/sys/signals.rs:35` | `blockable` | `set` is a local sigset_t; sigfillset and sigdelset only |
 | `crates/haiku-loader/src/sys/signals.rs:49` | `kill_only` | `set` is a local sigset_t; sigdelset only writes into it. |
@@ -558,7 +558,7 @@ Each is the system's behaviour where the loader emulates the kernel
     `B_DEBUG_MIN_PROFILE_INTERVAL`, `B_BAD_VALUE` for a thread profiled
     already, `B_BAD_THREAD_ID` for another team's, the update `stopped`),
     and the profiles end with the debugger. Samples are taken by a timer
-    on the thread's CPU-time clock and copied into the debugger's area
+    on the thread's user-time clock and copied into the debugger's area
     through the server when the profile stops (§7, 2: no update is sent
     while it runs). `_kern_remove_team_debugger` is served
     (`_user_remove_team_debugger`).
@@ -667,7 +667,7 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
    inside a reservation stays one of its mappings, and
    `_moni_set_memory_protection` fails with `ENOMEM` for it.
 2. **The profiler's samples**: done except updates while a profile runs.
-   A timer on each profiled thread's CPU-time clock samples it
+   A timer on each profiled thread's user-time clock (`CPUCLOCK_VIRT`, so it never interrupts a call; one sample per tick at most) samples it
    (`profiler.rs`, `sys/profile.rs`; `SIGRTMIN + 4`, a fifth reserved
    realtime signal) into a slot of 4096 entries; `STOP_PROFILER` copies
    them into the debugger's sample area with the servercall

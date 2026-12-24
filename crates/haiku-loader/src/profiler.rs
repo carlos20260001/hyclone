@@ -80,21 +80,27 @@ impl Slot {
         }
     }
 
-    /// Claims the slot for the nub: waits while a sample is being added.
-    fn take(&self) {
-        loop {
+    /// Claims the slot for the nub: waits while a sample is being added,
+    /// a few system calls' time, but not for ever: a thread stopped by the
+    /// host in its handler (`SIGSTOP`, a tracer) would hold the slot
+    /// `WRITING`. False when it gave up (after about 100 ms): the slot is
+    /// then the handler's until it finishes, and is taken back by a later
+    /// [`Sampler::start`] (its thread is set to -1, so the handler finds it
+    /// no longer its own).
+    fn take(&self) -> bool {
+        for attempt in 0..200u32 {
             match self
                 .state
                 .compare_exchange(ACTIVE, TAKING, Ordering::Acquire, Ordering::Relaxed)
             {
-                Ok(_) => return,
-                Err(TAKING) => return,
-                Err(WRITING) => std::thread::yield_now(),
-                // FREE: only the nub moves a slot out of FREE, and it holds
-                // the slot it asks for (see `Sampler`).
-                Err(_) => return,
+                Err(WRITING) if attempt < 100 => std::thread::yield_now(),
+                Err(WRITING) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                // TAKING already, or FREE: only the nub moves a slot out of
+                // FREE, and it holds the slot it asks for (see `Sampler`).
+                _ => return true,
             }
         }
+        false
     }
 }
 
@@ -135,10 +141,16 @@ impl Sampler {
         variable: bool,
         area_size: usize,
     ) -> Option<Self> {
+        // A free slot, or one given up while its handler wrote (no thread,
+        // and `ACTIVE` again once that handler finished).
         let slot = TABLE.iter().position(|s| {
             s.state
                 .compare_exchange(FREE, TAKING, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
+                || (s.tid.load(Ordering::Relaxed) == -1
+                    && s.state
+                        .compare_exchange(ACTIVE, TAKING, Ordering::Acquire, Ordering::Relaxed)
+                        .is_ok())
         })?;
         let s = TABLE.get(slot)?;
         s.tid.store(tid, Ordering::Relaxed);
@@ -163,7 +175,9 @@ impl Sampler {
         let Some(s) = TABLE.get(self.slot) else {
             return Collected::default();
         };
-        s.take();
+        if !s.take() {
+            return Collected::default();
+        }
         let count = s.count.load(Ordering::Relaxed).min(CAPACITY);
         let samples = s
             .samples
@@ -203,9 +217,11 @@ impl Drop for Sampler {
     fn drop(&mut self) {
         self.timer = None;
         if let Some(s) = TABLE.get(self.slot) {
-            s.take();
+            let taken = s.take();
             s.tid.store(-1, Ordering::Relaxed);
-            s.state.store(FREE, Ordering::Release);
+            if taken {
+                s.state.store(FREE, Ordering::Release);
+            }
         }
     }
 }
@@ -310,8 +326,8 @@ fn on_hit(pc: usize, fp: usize) {
 }
 
 /// Installs the timers' handler (at start-up, and kept across `fork`). It
-/// restarts the calls it interrupts, which a CPU-time timer seldom does
-/// anyway: a thread waiting in a call uses no CPU time.
+/// has `SA_RESTART`, though a user-time timer never interrupts a call
+/// (`sys::profile`).
 pub fn init() -> bool {
     profile::install(signal(), on_hit)
 }

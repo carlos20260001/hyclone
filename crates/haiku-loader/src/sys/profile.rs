@@ -1,25 +1,31 @@
 //! The profiler's sampling timers (`debug/user_debugger.cpp`:
 //! `schedule_profiling_timer`, `profiling_event`): a POSIX timer on a
-//! thread's own CPU-time clock, which signals that thread, and the
+//! thread's own user-time clock, which signals that thread, and the
 //! interrupted registers its handler samples.
 //!
 //! The kernel arms a thread's timer while the thread runs on a CPU and
 //! cancels it when it leaves (`user_debug_thread_scheduled`,
-//! `user_debug_thread_unscheduled`), so the interval is CPU time; the
-//! thread's CPU-time clock counts the same, and a thread asleep in a call
-//! is never signalled (a signal there could end a host wait early).
+//! `user_debug_thread_unscheduled`), so the interval is CPU time. The
+//! host's per-thread user-time clock (`CPUCLOCK_VIRT`) advances only while
+//! the thread runs its own code, and its timers expire at the tick that
+//! finds the thread there, so the signal comes on the way back to user
+//! code, never in the middle of a system call: no call is interrupted
+//! (the scheduler clock, `CPUCLOCK_SCHED`, also counts time in the kernel,
+//! and would end non-restartable host waits, `poll` or `nanosleep`, with
+//! `EINTR`). The price is the tick's resolution: at most one sample per
+//! tick, whatever the interval.
 
 use std::{
     ffi::{c_int, c_void},
     sync::OnceLock,
 };
 
-/// The thread CPU-time clock of thread `tid`: the host kernel's encoding
-/// (`MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)` in
+/// The user-time clock of thread `tid`: the host kernel's encoding
+/// (`MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_VIRT)` in
 /// `include/linux/posix-timers.h`: the complemented id shifted by three,
-/// with the per-thread bit 4 and the scheduler clock 2).
+/// with the per-thread bit 4 and the user-time clock 1).
 fn thread_cpu_clock(tid: i32) -> libc::clockid_t {
-    (!tid).wrapping_shl(3) | 6
+    (!tid).wrapping_shl(3) | 5
 }
 
 /// A timer that sends `signal` to one thread each `interval` of its CPU
