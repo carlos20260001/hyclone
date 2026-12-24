@@ -8,8 +8,9 @@
 //! does; one made with `Server::simulated` holds simulated ones only, and
 //! the two never mix (attaching a peer of the other kind is refused).
 //!
-//! A simulated process ([`Simulated`]) has a pid, a parent, a fixed set of
-//! threads, ids, and memory: a byte vector at a base address. Reading or
+//! A simulated process ([`Simulated`]) has a pid, a parent, threads, ids,
+//! and memory: a byte vector at a base address. A thread can end, and a
+//! new thread can then get its tid, as on Linux. Reading or
 //! writing outside it fails as `process_vm_readv` does on an unmapped
 //! address (`EFAULT`); a dead one fails as a dead process does. The
 //! registry of simulated processes keeps `hyclone_auth::Registry`'s rules:
@@ -28,6 +29,7 @@ use std::{
 };
 
 use hyclone_auth::{AttachResult, AuthError, Ids, Plain, ProcessHandle, Registry, RemotePtr};
+use hyclone_kernel::{HostThread, Status};
 
 use crate::sys;
 
@@ -36,11 +38,75 @@ use crate::sys;
 /// pid, the thread's id and the signal, with no lock of the server held.
 pub(crate) type Handler = Arc<dyn Fn(i32, i32, i32) + Send + Sync>;
 
+/// One thread of a simulated process: its tid, and whether it has ended
+/// (once ended, it stays ended; a later thread with the same tid is
+/// another `SimulatedThread`).
+#[derive(Debug)]
+pub(crate) struct SimulatedThread {
+    tid: i32,
+    ended: AtomicBool,
+}
+
+impl SimulatedThread {
+    fn new(tid: i32) -> Arc<Self> {
+        Arc::new(Self {
+            tid,
+            ended: AtomicBool::new(false),
+        })
+    }
+
+    fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+}
+
+/// The server's handle on a simulated thread: it has ended when the thread
+/// or its process has, and a signal through it runs the process's handler,
+/// if it has one, at once (the server signals a thread to tell it a
+/// request waits, or to kill it).
+struct SimulatedHost {
+    process: Arc<Simulated>,
+    thread: Arc<SimulatedThread>,
+}
+
+impl fmt::Debug for SimulatedHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SimulatedHost")
+            .field("pid", &self.process.pid)
+            .field("tid", &self.thread.tid)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HostThread for SimulatedHost {
+    fn ended(&self) -> bool {
+        self.thread.has_ended() || !self.process.is_alive()
+    }
+
+    fn signal(&self, signal: i32) -> Result<(), Status> {
+        if self.ended() {
+            return Err(Status::BAD_THREAD_ID);
+        }
+        if let Some(handler) = &self.process.handler {
+            handler(self.process.pid, self.thread.tid, signal);
+        }
+        Ok(())
+    }
+}
+
+/// The threads of a simulated process: the live ones, and the tid whose
+/// thread ends right after its next claim is checked.
+#[derive(Debug, Default)]
+struct Threads {
+    live: Vec<Arc<SimulatedThread>>,
+    end_after_claim: Option<i32>,
+}
+
 /// One simulated process.
 pub(crate) struct Simulated {
     pid: i32,
     parent: Option<i32>,
-    threads: Vec<i32>,
+    threads: Mutex<Threads>,
     ids: Ids,
     alive: AtomicBool,
     base: usize,
@@ -53,7 +119,7 @@ impl fmt::Debug for Simulated {
         f.debug_struct("Simulated")
             .field("pid", &self.pid)
             .field("parent", &self.parent)
-            .field("threads", &self.threads)
+            .field("threads", &*lock(&self.threads))
             .field("alive", &self.is_alive())
             .finish_non_exhaustive()
     }
@@ -72,7 +138,10 @@ impl Simulated {
         Self {
             pid,
             parent,
-            threads,
+            threads: Mutex::new(Threads {
+                live: threads.into_iter().map(SimulatedThread::new).collect(),
+                end_after_claim: None,
+            }),
             ids,
             alive: AtomicBool::new(true),
             base,
@@ -88,6 +157,50 @@ impl Simulated {
 
     fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// Thread `tid` ends (as it leaves `pthread_exit`), without telling
+    /// the server. Its tid is free for a new thread.
+    pub(crate) fn end_thread(&self, tid: i32) {
+        lock(&self.threads).live.retain(|thread| {
+            if thread.tid != tid {
+                return true;
+            }
+            thread.ended.store(true, Ordering::Release);
+            false
+        });
+    }
+
+    /// A new thread starts with id `tid` (reusing an ended thread's tid,
+    /// as Linux does once the old one is reaped).
+    pub(crate) fn start_thread(&self, tid: i32) {
+        let mut threads = lock(&self.threads);
+        if threads.live.iter().all(|thread| thread.tid != tid) {
+            threads.live.push(SimulatedThread::new(tid));
+        }
+    }
+
+    /// Thread `tid` ends right after the next check of a claim that names
+    /// it succeeds: the gap between the check and the use of the claim.
+    pub(crate) fn end_after_claim(&self, tid: i32) {
+        lock(&self.threads).end_after_claim = Some(tid);
+    }
+
+    /// The live thread `tid` of this live process, as a claim check finds
+    /// it; it then ends if [`end_after_claim`](Self::end_after_claim)
+    /// named it.
+    fn claim(&self, tid: i32) -> Option<Arc<SimulatedThread>> {
+        if !self.is_alive() {
+            return None;
+        }
+        let mut threads = lock(&self.threads);
+        let thread = threads.live.iter().find(|t| t.tid == tid).cloned()?;
+        if threads.end_after_claim == Some(tid) {
+            threads.end_after_claim = None;
+            drop(threads);
+            self.end_thread(tid);
+        }
+        Some(thread)
     }
 
     fn memory(&self) -> MutexGuard<'_, Vec<u8>> {
@@ -360,11 +473,17 @@ impl Peer {
         }
     }
 
-    /// Whether `tid` is a live thread of the peer's process.
-    pub(crate) fn owns_thread(&self, tid: i32) -> bool {
+    /// The handle on `tid`, if it is a live thread of the peer's process
+    /// (`guest::claim_thread`).
+    pub(crate) fn claim_thread(&self, tid: i32) -> Option<Arc<dyn HostThread>> {
         match self {
-            Self::Kernel(peer) => peer.owns_thread(tid),
-            Self::Simulated(process) => process.is_alive() && process.threads.contains(&tid),
+            Self::Kernel(peer) => crate::guest::claim_kernel_thread(peer, tid),
+            Self::Simulated(process) => process.claim(tid).map(|thread| {
+                Arc::new(SimulatedHost {
+                    process: Arc::clone(process),
+                    thread,
+                }) as Arc<dyn HostThread>
+            }),
         }
     }
 
@@ -428,26 +547,6 @@ impl Process {
         match self {
             Self::Kernel(handle) => handle.write_bytes(address, bytes),
             Self::Simulated(process) => process.write_bytes(address, bytes),
-        }
-    }
-
-    /// `ProcessHandle::signal_thread`: a simulated thread takes any signal
-    /// while it lives, and runs its process's handler, if it has one, at
-    /// once (the server signals a thread to tell it a request waits, or to
-    /// kill it).
-    pub(crate) fn signal_thread(&self, tid: i32, signal: i32) -> Result<(), AuthError> {
-        match self {
-            Self::Kernel(handle) => handle.signal_thread(tid, signal),
-            Self::Simulated(process) => {
-                process.check_alive()?;
-                if !process.threads.contains(&tid) {
-                    return Err(AuthError::Refused("not a thread of the process"));
-                }
-                if let Some(handler) = &process.handler {
-                    handler(process.pid, tid, signal);
-                }
-                Ok(())
-            }
         }
     }
 
@@ -545,11 +644,11 @@ mod tests {
         // A dead holder is replaced, and swept.
         parent.kill();
         assert!(guests.handle(10).is_err());
-        assert!(!peer.owns_thread(10));
+        assert!(peer.claim_thread(10).is_none());
         let again = process(10, None);
         world.spawn(Arc::clone(&again));
         let peer = Peer::Simulated(again);
-        assert!(peer.owns_thread(10) && !peer.owns_thread(11));
+        assert!(peer.claim_thread(10).is_some() && peer.claim_thread(11).is_none());
         assert_eq!(guests.attach(&peer).unwrap(), AttachResult::Replaced);
         child.kill();
         assert_eq!(guests.sweep(), vec![11]);

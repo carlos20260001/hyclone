@@ -677,15 +677,21 @@ pub fn kill_signal() -> i32 {
 /// whom is `thread.cpp:thread_check_permissions`: a thread of the same
 /// team, a team running as root, or one with the target's real user.
 ///
+/// The thread is looked up in the thread table, which no longer finds an
+/// ended thread, and signalled through the handle its record keeps, never
+/// by its id (`signal.cpp:send_signal_to_thread_id`: `Thread::Get`, else
+/// `B_BAD_THREAD_ID`).
+///
 /// # Errors
 ///
 /// `B_BAD_VALUE` for an id at or below 0; `B_BAD_THREAD_ID` when the
-/// thread is not registered or cannot be signalled; `B_NOT_ALLOWED`.
+/// thread is not registered, has ended or cannot be signalled;
+/// `B_NOT_ALLOWED`.
 fn kill_thread(server: &Server, pid: i32, tid: i32) -> Result<(), Status> {
     if tid <= 0 {
         return Err(Status::BAD_VALUE);
     }
-    let team = {
+    let host = {
         let teams = server.teams();
         let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
         let target = teams.team(thread.team()).ok_or(Status::BAD_THREAD_ID)?;
@@ -695,16 +701,10 @@ fn kill_thread(server: &Server, pid: i32, tid: i32) -> Result<(), Status> {
         if !allowed {
             return Err(Status::NOT_ALLOWED);
         }
-        thread.team()
+        thread.host().cloned().ok_or(Status::BAD_THREAD_ID)?
     };
-    // Only a process the registry holds is signalled, through its pidfd.
-    let process = server
-        .registry
-        .handle(team.0)
-        .map_err(|_| Status::BAD_THREAD_ID)?;
-    process
-        .signal_thread(tid, kill_signal())
-        .map_err(|_| Status::BAD_THREAD_ID)
+    // Signalled with no lock held.
+    host.signal(kill_signal())
 }
 
 /// `unblock_thread`: stores `status` in the thread's `wait_status` word and

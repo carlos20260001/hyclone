@@ -72,6 +72,13 @@ pub enum AuthError {
 }
 
 impl AuthError {
+    /// Whether this error says the kernel has no thread pidfds (before
+    /// Linux 6.9), as opening a [`ThreadHandle`] reports it.
+    #[must_use]
+    pub fn is_unsupported(&self) -> bool {
+        pidfd::is_unsupported(self)
+    }
+
     fn last_os(call: &'static str) -> Self {
         Self::Os {
             call,

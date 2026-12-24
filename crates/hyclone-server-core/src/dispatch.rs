@@ -6,14 +6,14 @@ use hyclone_auth::{AttachResult, RemotePtr};
 use std::sync::Arc;
 
 use hyclone_kernel::{
-    Calls, GuestIds, Interruptible, Interruption, RateLimit, Status, TeamId, Teams, ThreadId, Wait,
-    status_word,
+    Calls, GuestIds, HostThread, Interruptible, Interruption, RateLimit, Status, TeamId, Teams,
+    Thread, ThreadId, Wait, status_word,
 };
 use hyclone_proto::{Request, ServercallId};
 
 use crate::{
     area, debug, fs_calls,
-    guest::Peer,
+    guest::{self, Peer},
     ids,
     ipc::{self, Orphans, int, size, uint},
     messaging, node_monitor,
@@ -64,7 +64,7 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
             let (Ok(pid), Ok(tid)) = (i32::try_from(a1), i32::try_from(a2)) else {
                 return i64::from(B_NOT_ALLOWED);
             };
-            if !claim_is_peers(peer, a1, a2) {
+            if claim(peer, a1, a2).is_none() {
                 REFUSED_CLAIMS.log(format_args!(
                     "Connection {connection} claimed pid {pid} tid {tid}: refused"
                 ));
@@ -203,12 +203,17 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
     }
 }
 
-/// Whether `pid` and `tid` as claimed are the peer and one of its threads.
-fn claim_is_peers(peer: &Peer, pid: i64, tid: i64) -> bool {
+/// The host's handle on the thread, if `pid` and `tid` as claimed are the
+/// peer and one of its live threads. The handle is taken by the check
+/// itself, so a thread that ends right after it is still the one checked.
+fn claim(peer: &Peer, pid: i64, tid: i64) -> Option<Arc<dyn HostThread>> {
     let (Ok(pid), Ok(tid)) = (i32::try_from(pid), i32::try_from(tid)) else {
-        return false;
+        return None;
     };
-    pid == peer.pid() && peer.owns_thread(tid)
+    if pid != peer.pid() {
+        return None;
+    }
+    guest::claim_thread(peer, tid)
 }
 
 /// The established connection's process and thread, if its process is still
@@ -240,7 +245,7 @@ fn connect_secondary(
     (pid, tid): (i64, i64),
     level: i64,
 ) -> CallResult {
-    if !claim_is_peers(peer, pid, tid) {
+    if claim(peer, pid, tid).is_none() {
         REFUSED_CLAIMS.log(format_args!(
             "Connection {connection} claimed pid {pid} tid {tid}: refused"
         ));
@@ -305,7 +310,7 @@ fn interrupt_call(
     call: i64,
     kill: i64,
 ) -> CallResult {
-    if !claim_is_peers(peer, pid, tid) {
+    if claim(peer, pid, tid).is_none() {
         REFUSED_CLAIMS.log(format_args!(
             "Connection {connection} claimed pid {pid} tid {tid}: refused"
         ));
@@ -341,12 +346,13 @@ fn interrupt_call(
 }
 
 fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) -> CallResult {
-    if !claim_is_peers(peer, pid, tid) {
+    // The handle the check takes is the thread's record from now on.
+    let Some(host) = claim(peer, pid, tid) else {
         REFUSED_CLAIMS.log(format_args!(
             "Connection {connection} claimed pid {pid} tid {tid}: refused"
         ));
         return Err(Status::NOT_ALLOWED);
-    }
+    };
     // The claim matched the peer's own thread, so it fits.
     let tid = i32::try_from(tid).map_err(|_| Status::NOT_ALLOWED)?;
     let pid = peer.pid();
@@ -384,6 +390,17 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     if teams.add_team(TeamId(pid), ids) {
         notices.push(Event::Team(TeamEvent::Added, pid));
     }
+    // A record of an ended thread with this tid, whose exit was not
+    // reported: that thread is gone, as from the kernel's thread hash, and
+    // the thread connecting is a new one that got its tid.
+    if let Some(team) = teams.ended_thread(ThreadId(tid)).map(Thread::team) {
+        orphans.extend(forget_ended_thread_locked(
+            server,
+            (&mut teams, &mut notices),
+            (team.0, tid),
+            pid,
+        ));
+    }
     let incarnation = teams
         .team(TeamId(pid))
         .map(|team| team.incarnation())
@@ -391,7 +408,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     // `connect` is the connection's first call; the thread's interruptions
     // go to this connection's calls from now on.
     let calls = Arc::new(Calls::after(1));
-    if teams.add_thread(TeamId(pid), ThreadId(tid)) {
+    if teams.add_host_thread(TeamId(pid), ThreadId(tid), host) {
         notices.push(Event::Thread(ThreadEvent::Added, tid, pid));
     } else {
         // Known already: this thread connected before (a new image after
@@ -424,6 +441,28 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     drop(orphans);
     drop(notices);
     Ok(())
+}
+
+/// Forgets thread `tid` of team `team`, which ended without its exit
+/// reported, as its primary connection's disconnect would: the thread is
+/// removed and announced, and its connections no longer speak for its
+/// tid as primary ones. With the teams lock held. Returns what the team
+/// owned when that was its last thread, unless the team is `keep` (the
+/// caller files a new thread in it next).
+fn forget_ended_thread_locked(
+    server: &Server,
+    (teams, notices): (&mut Teams, &mut Notices),
+    (team, tid): (i32, i32),
+    keep: i32,
+) -> Option<Orphans> {
+    let left = teams.remove_thread(ThreadId(tid))?;
+    for old in server.connections().values_mut() {
+        if old.pid == team && old.tid == tid {
+            old.primary = false;
+        }
+    }
+    notices.push(Event::Thread(ThreadEvent::Removed, tid, team));
+    (left == 0 && team != keep).then(|| team_calls::team_emptied_locked(server, teams, team))
 }
 
 /// Removes the teams of processes that died without disconnecting (see
@@ -543,12 +582,21 @@ fn get_thread_info(server: &Server, context: &Context, thread: i64, address: i64
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, PoisonError};
 
-    use hyclone_kernel::{GuestIds, Port, TeamId, ThreadId};
+    use haiku_abi::B_BAD_THREAD_ID;
+    use hyclone_auth::Ids;
+    use hyclone_kernel::{GuestIds, Port, Status, TeamId, ThreadId};
+    use hyclone_proto::{Request, ServercallId as Call};
 
-    use super::disconnect;
-    use crate::server::{Connection, Server};
+    use super::{disconnect, dispatch};
+    use crate::{
+        guest::Peer,
+        requests,
+        server::{Connection, Server},
+        simulated::Simulated,
+        team_calls::kill_signal,
+    };
 
     /// A team `pid` with main thread `pid`, as connect files it; returns
     /// its incarnation.
@@ -612,5 +660,124 @@ mod tests {
         );
         disconnect(&server, 1);
         assert!(server.teams().team(TeamId(88)).is_some());
+    }
+
+    /// The signals the simulated threads got: thread and signal.
+    type Signals = Arc<Mutex<Vec<(i32, i32)>>>;
+
+    /// Where the simulated process's memory starts, and its size.
+    const BASE: usize = 0x1000;
+    const MEMORY: usize = 4096;
+
+    /// A simulated server and process 500, with threads 500 and 501, whose
+    /// signalled threads are recorded.
+    fn simulated_team() -> (Arc<Server>, Arc<Simulated>, Signals) {
+        let server = Arc::new(Server::simulated(1));
+        let (uid, gid) = server.users.host_owner();
+        let ids = Ids {
+            uid,
+            euid: uid,
+            gid,
+            egid: gid,
+        };
+        let signals = Signals::default();
+        let record = Arc::clone(&signals);
+        let process = Arc::new(Simulated::new(
+            (500, None),
+            vec![500, 501],
+            ids,
+            (BASE, vec![0; MEMORY]),
+            Some(Arc::new(move |_, tid, signal| {
+                record
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((tid, signal));
+            })),
+        ));
+        server
+            .registry
+            .world()
+            .expect("a simulated server has a simulated world")
+            .spawn(Arc::clone(&process));
+        (server, process, signals)
+    }
+
+    fn signalled(signals: &Signals) -> Vec<(i32, i32)> {
+        signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// `call` with `args` on `connection` of `peer`, as the server runs it.
+    fn call(server: &Server, connection: u64, peer: &Peer, call: Call, args: &[i64]) -> i64 {
+        let mut words = [0; 6];
+        words[..args.len()].copy_from_slice(args);
+        let request = Request::new(call, words);
+        server
+            .workers
+            .run(|| dispatch(server, connection, peer, &request))
+    }
+
+    const BAD_THREAD_ID: i64 = B_BAD_THREAD_ID as i64;
+
+    /// The server's record of a thread keeps the thread's handle, so an
+    /// ended thread whose exit was not reported yet (its connection is
+    /// still open) is gone, as from the kernel's thread hash
+    /// (`signal.cpp:send_signal_to_thread_id`: `B_BAD_THREAD_ID`), even
+    /// when a new thread of the team has its tid: neither the kill nor the
+    /// request reaches the new thread. Once the new thread connects, its
+    /// own record replaces the stale one and the kill reaches it.
+    #[test]
+    fn a_reused_tid_is_not_signalled_through_a_stale_record() {
+        let (server, process, signals) = simulated_team();
+        let peer = Peer::Simulated(Arc::clone(&process));
+        assert_eq!(call(&server, 1, &peer, Call::Connect, &[500, 500]), 0);
+        assert_eq!(call(&server, 2, &peer, Call::Connect, &[500, 501]), 0);
+        process.end_thread(501);
+        process.start_thread(501);
+        let stale = (
+            call(&server, 1, &peer, Call::KillThread, &[501]),
+            requests::send(&server, 501, vec![0; 8]),
+            signalled(&signals),
+        );
+        assert_eq!(stale, (BAD_THREAD_ID, Err(Status::BAD_THREAD_ID), vec![]));
+
+        assert_eq!(call(&server, 3, &peer, Call::Connect, &[500, 501]), 0);
+        let renewed = (
+            call(&server, 1, &peer, Call::KillThread, &[501]),
+            signalled(&signals),
+        );
+        assert_eq!(renewed, (0, vec![(501, kill_signal())]));
+    }
+
+    /// The check-then-use gap: the thread ends right after its claim was
+    /// checked, before `connect` files it. The record keeps the handle the
+    /// claim took, so the thread is known to have ended: calls on it answer
+    /// `B_BAD_THREAD_ID`, and a new thread that gets its tid is not
+    /// signalled.
+    #[test]
+    fn a_thread_that_ends_right_after_its_claim_is_checked_is_gone() {
+        let (server, process, signals) = simulated_team();
+        let peer = Peer::Simulated(Arc::clone(&process));
+        assert_eq!(call(&server, 1, &peer, Call::Connect, &[500, 500]), 0);
+        process.end_after_claim(501);
+        assert_eq!(call(&server, 2, &peer, Call::Connect, &[500, 501]), 0);
+        let base = i64::try_from(BASE).unwrap();
+        let ended = (
+            call(&server, 1, &peer, Call::GetThreadInfo, &[501, base]),
+            call(&server, 1, &peer, Call::KillThread, &[501]),
+            requests::send(&server, 501, vec![0; 8]),
+        );
+        assert_eq!(
+            ended,
+            (BAD_THREAD_ID, BAD_THREAD_ID, Err(Status::BAD_THREAD_ID))
+        );
+        process.start_thread(501);
+        let reused = (
+            call(&server, 1, &peer, Call::KillThread, &[501]),
+            signalled(&signals),
+        );
+        assert_eq!(reused, (BAD_THREAD_ID, vec![]));
     }
 }
