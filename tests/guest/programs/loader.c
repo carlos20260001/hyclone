@@ -388,6 +388,49 @@ check_handler_servercall_on_altstack(void)
 	free(stack.ss_sp);
 }
 
+static volatile int sRealtimeCaught;
+
+static void
+on_realtime(int sig, siginfo_t* info, void* context)
+{
+	(void)context;
+	sRealtimeCaught = (info != NULL && info->si_signo == sig) ? sig : -sig;
+}
+
+/* A realtime signal is sent, held blocked, read back in the mask and in
+   the pending set, then caught under its own number. */
+static void
+check_realtime_signal(void)
+{
+	int sig = SIGRTMIN + 1;
+	struct sigaction action;
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = on_realtime;
+	action.sa_flags = SA_SIGINFO;
+	int installed = sigaction(sig, &action, NULL) == 0;
+	sigset_t block, mask, pending;
+	sigemptyset(&block);
+	sigaddset(&block, sig);
+	sigprocmask(SIG_BLOCK, &block, NULL);
+	sigprocmask(SIG_BLOCK, NULL, &mask);
+	int masked = sigismember(&mask, sig) == 1 && sigismember(&mask, SIGUSR1) == 0;
+	sRealtimeCaught = 0;
+	raise(sig);
+	sigpending(&pending);
+	int held = sRealtimeCaught == 0 && sigismember(&pending, sig) == 1
+		&& sigismember(&pending, SIGUSR1) == 0;
+	sigprocmask(SIG_UNBLOCK, &block, NULL);
+	int caught = sRealtimeCaught;
+	if (!installed || !masked || !held || caught != sig)
+		printf("     SIGRTMIN+1 = %d: installed %d, masked %d, held %d, caught %d\n",
+			sig, installed, masked, held, caught);
+	CHECK("a realtime signal: blocked, pending, caught under its own number",
+		installed && masked && held && caught == sig);
+	action.sa_handler = SIG_DFL;
+	action.sa_flags = 0;
+	sigaction(sig, &action, NULL);
+}
+
 /* A handler that jumps out of the wait: the thread's later calls work. */
 static void
 check_jump_out_of_wait(void)
@@ -436,6 +479,7 @@ main(void)
 	check_jump_out_of_wait();
 	check_jump_then_deeper_call();
 	check_handler_servercall_on_altstack();
+	check_realtime_signal();
 	printf("%d failure(s)\n", failures);
 	return failures != 0;
 }

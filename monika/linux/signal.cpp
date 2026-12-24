@@ -261,6 +261,32 @@ status_t _moni_sigsuspend(const haiku_sigset_t* mask)
     return B_OK;
 }
 
+// signal.cpp:_user_sigpending: the signals pending for the thread or its
+// team that the thread blocks.
+status_t _moni_sigpending(haiku_sigset_t *set)
+{
+    if (set == NULL)
+    {
+        return B_BAD_VALUE;
+    }
+
+    linux_sigset_t linuxPending;
+    linux_sigset_t linuxBlocked;
+    long result = LINUX_SYSCALL2(__NR_rt_sigpending, &linuxPending, sizeof(linux_sigset_t));
+    if (result < 0)
+    {
+        return LinuxToB(-result);
+    }
+    result = LINUX_SYSCALL4(__NR_rt_sigprocmask, SIG_BLOCK, NULL, &linuxBlocked, sizeof(linux_sigset_t));
+    if (result < 0)
+    {
+        return LinuxToB(-result);
+    }
+
+    *set = SigSetLinuxToB(linuxPending) & SigSetLinuxToB(linuxBlocked);
+    return B_OK;
+}
+
 status_t _moni_set_signal_stack(const haiku_stack_t *newStack, haiku_stack_t *oldStack)
 {
     stack_t linuxNewStackStorage;
