@@ -550,6 +550,20 @@ fn rename_thread(
 /// real-time scheduling (the server has no `CAP_SYS_NICE`; it works only
 /// within `RLIMIT_RTPRIO`), the thread stays on `SCHED_OTHER` and the
 /// priority is still recorded, as the C++ server does.
+///
+/// Linux has no pidfd form of `sched_setscheduler`, so the thread is named
+/// by its tid after the table found it live. Between that check and the
+/// call, the thread could end and its tid could name another thread; but
+/// Linux hands tids out in a cycle (`alloc_pid`, `idr_alloc_cyclic`), so
+/// the tid names another thread only once the whole cycle (`pid_max`) has
+/// wrapped in that one system call's time. Having the thread set its own
+/// policy (`sched_setscheduler(0, …)`) on a request through its handle
+/// would close even that, and is not done: the kernel's
+/// `thread.cpp:thread_set_thread_priority` acts on the thread without its
+/// help, while a request waits for the thread to run its handler, so a
+/// thread that is stopped, suspended or has the request signal blocked
+/// would cost the caller the request timeout and a `B_TIMED_OUT` the
+/// kernel never answers here; and both loaders would need a new request.
 fn set_thread_priority(server: &Server, tid: i32, priority: i32) -> Result<(), Status> {
     if server.teams().thread(ThreadId(tid)).is_none() {
         return Err(Status::BAD_THREAD_ID);

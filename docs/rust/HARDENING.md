@@ -423,7 +423,13 @@ thread id and a status the server writes into that thread's team),
       is refused (`B_BAD_THREAD_ID`) before the call, so a stale record no
       longer reschedules the thread that reused its tid
       (`tests/thread_table.rs`); a thread that ends between that check and
-      the call still leaves a window of one system call.
+      the call still leaves a window of one system call, in which the tid
+      names another thread only if Linux's tid cycle (`pid_max`) wraps.
+      A request that has the thread set its own policy would close it;
+      not done, as it would make the call wait on the target's handler
+      (up to the request timeout for a stopped, suspended or masked
+      thread), which the kernel's `thread_set_thread_priority` does not
+      (`team_calls.rs`, `set_thread_priority`).
 - [ ] `kill_team`/`kill_thread`: no servercall in either server; when S3
       adds them, only the caller's own teams under the system's rules.
 - [x] Fuzz target for the 24 calls (tooling item 5):
