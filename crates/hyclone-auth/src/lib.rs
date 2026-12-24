@@ -24,6 +24,7 @@ mod pidfd;
 mod procfs;
 mod registry;
 mod remote;
+mod thread;
 
 use thiserror::Error;
 
@@ -32,6 +33,7 @@ pub use pidfd::PidFd;
 pub use procfs::{Ids, parent as parent_of};
 pub use registry::{AttachResult, Registry};
 pub use remote::{Plain, ProcessHandle, RemotePtr};
+pub use thread::ThreadHandle;
 
 /// Why an authentication or a remote access failed.
 #[derive(Debug, Error)]
