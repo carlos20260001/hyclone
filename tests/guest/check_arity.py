@@ -6,12 +6,14 @@
 #
 # syscall_table.txt is written by monika/dispatcher/gensyscalls: one line per
 # syscall, "<name without _kern_> <argument count>". The sources are scanned
-# for _moni_<name>(...) definitions: a definition starts at the beginning of a
-# line and its parameter list is followed by "{".
+# for _moni_<name>(...) definitions (every .cpp file under the directory,
+# subdirectories included): a definition starts at the beginning of a line
+# and its parameter list is followed by "{".
 #
 # A mismatch fails, unless the exceptions file lists it as
 # "<name> <table count> <monika count>  # reason". An exception that no longer
-# mismatches fails too, so the list can only shrink.
+# mismatches fails too, so the list can only shrink. Checking no syscall at
+# all (an empty table, the wrong directory, a changed definition style) fails.
 
 import os
 import re
@@ -43,10 +45,12 @@ def parameter_count(text, open_paren):
 
 def definitions(source_dir):
     found = {}
-    for name in sorted(os.listdir(source_dir)):
-        if not name.endswith(".cpp"):
-            continue
-        path = os.path.join(source_dir, name)
+    paths = []
+    for directory, subdirectories, files in os.walk(source_dir):
+        subdirectories.sort()
+        paths += [os.path.join(directory, name) for name in files if name.endswith(".cpp")]
+    for path in sorted(paths):
+        name = os.path.relpath(path, source_dir)
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
         for match in DEFINITION.finditer(text):
@@ -99,6 +103,10 @@ def main():
 
     for name in sorted(set(exceptions) - set(implemented)):
         print(f"FAIL: exception for {name}, which monika does not implement")
+        failures += 1
+
+    if checked == 0:
+        print(f"FAIL: no implemented syscall found in {source_dir} matches {table_path}")
         failures += 1
 
     print(f"{checked} implemented syscalls checked, {failures} failure(s)")
