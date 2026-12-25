@@ -8,5 +8,8 @@ debug_output => 0x0
 debug_output of a bad address => 0xffffffff80001301
 install_default_debugger, bad port => 0xffffffff80001200
 install_default_debugger => 0x0
+#
+# debug/user_debugger.cpp:install_team_debugger: prepare_debugger_change
+# finds no team, B_BAD_TEAM_ID.
 install_team_debugger of no team => 0xffffffff80001103
 register_nub with no debugger => 0x0

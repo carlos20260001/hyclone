@@ -1,8 +1,8 @@
-//! The file-system servercalls against the C++ and the Rust server (R2e's
-//! differential harness, ARCHITECTURE.md §22b): the same request sequence,
-//! from this test process as the guest, over each server's own fresh
-//! prefix, must give the same transcript from both, except the steps
-//! listed in each test's expected differences.
+//! The file-system servercalls (R2e, ARCHITECTURE.md §22b): request
+//! sequences, from this test process as the guest, over the server's own
+//! fresh prefix, whose transcripts must equal their golden files in
+//! `tests/fixtures/transcripts/` (see `harness/mod.rs`); each sequence's
+//! notes cite the kernel.
 //!
 //! Devices are named by order of appearance (`dev0`, …) and nodes the same
 //! way (`node0`, …); host paths are shown below `<prefix>`.
@@ -12,7 +12,7 @@ mod harness;
 use std::{fs, ops::Range, path::Path};
 
 use haiku_abi::{HAIKU_AT_FDCWD, haiku_fs_info, haiku_stat};
-use harness::{Client, Context, Transcript, address, address_mut, length, size_word, text, zeroed};
+use harness::{Client, Context, Note, Transcript, address, address_mut, length, size_word, text, zeroed};
 use hyclone_proto::ServercallId as Call;
 
 /// The name of node `ino` (hashed inodes may be negative, which the
@@ -585,36 +585,70 @@ fn team_info(context: &Context) -> Transcript {
     t
 }
 
-/// Steps of [`volumes`] whose results differ on purpose (§22b).
-const VOLUMES_EXPECTED: &[&str] = &[];
-/// Steps of [`mounts`] whose results differ on purpose (§22b). None: the
-/// one known difference, the C++ server ending when a packagefs is mounted
-/// on a directory not named `system`, is kept out of the sequence (the
-/// Rust VFS test mounts one on another name).
-const MOUNTS_EXPECTED: &[&str] = &[];
-/// Steps of [`team_info`] whose results differ on purpose (§22b).
-const TEAM_INFO_EXPECTED: &[&str] = &[
-    // The same fields; the C++ `KMessage` leaves the padding after names
-    // and strings as its heap held it (server memory sent to the guest),
-    // the Rust one zeroes it.
-    "get_extended_team_info: basic, bytes",
+/// The steps of [`volumes`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+const VOLUMES_NOTES: &[Note] = &[
+    Note {
+        step: "next_device: after the last",
+        kernel: "fs/vfs.cpp:fs_next_device: past the last mount, B_BAD_VALUE.",
+    },
 ];
 
-fn rust_server() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_hyclone_server"))
-}
+/// The steps of [`mounts`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+/// The C++ server ended when a packagefs was mounted on a directory not
+/// named `system`, so the sequence mounts none there.
+const MOUNTS_NOTES: &[Note] = &[
+    Note {
+        step: "unmount: twice",
+        kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path now names a directory that is no\n\
+                 mount's root, B_BAD_VALUE (or B_ENTRY_NOT_FOUND if it is missing), never\n\
+                 ENODEV. The Rust server: ENODEV.",
+    },
+];
+
+/// The steps of [`team_info`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+const TEAM_INFO_NOTES: &[Note] = &[
+    Note {
+        step: "get_extended_team_info: basic",
+        kernel: "team.cpp:_user_get_extended_team_info: id, name, process group, session,\n\
+                 the four ids, cwd device and directory, in that order.",
+    },
+    Note {
+        step: "get_extended_team_info: basic, bytes",
+        kernel: "The same fields as the KMessage holds them, padding zeroed. C++ server:\n\
+                 left the padding after names as its heap held it.",
+    },
+    Note {
+        step: "get_extended_team_info: too small",
+        kernel: "_user_get_extended_team_info writes the size needed, then\n\
+                 B_BUFFER_OVERFLOW.",
+    },
+    Note {
+        step: "get_extended_team_info: no such team",
+        kernel: "_user_get_extended_team_info: Team::Get fails, B_BAD_TEAM_ID, before the\n\
+                 size is written.",
+    },
+];
 
 #[test]
 fn the_volumes_transcript_matches_its_golden() {
-    harness::check("volumes", volumes, &[]);
+    harness::check("volumes", volumes, VOLUMES_NOTES);
 }
 
 #[test]
 fn the_mounts_transcript_matches_its_golden() {
-    harness::check("mounts", mounts, &[]);
+    harness::check("mounts", mounts, MOUNTS_NOTES);
 }
 
 #[test]
 fn the_team_info_transcript_matches_its_golden() {
-    harness::check("team_info", team_info, &[]);
+    harness::check("team_info", team_info, TEAM_INFO_NOTES);
 }

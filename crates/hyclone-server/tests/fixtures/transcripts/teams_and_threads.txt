@@ -14,7 +14,10 @@ get_team_info: self, counts => threads 2 images 1
 get_team_info: system => 0x0 server nub thread -1 nub port -1
 get_team_info: unknown team => 0xffffffff80001103
 get_team_info: bad address => 0xffffffff80001301
-get_next_team_info: walk => 0x0 server cookie -2; 0x0 self cookie self; 0xffffffff80000005 nothing cookie -1; again 0xffffffff80000005
+#
+# WRONG: team.cpp:_get_next_team_info ends with B_BAD_TEAM_ID, then again.
+# The Rust server: B_BAD_VALUE both times.
+get_next_team_info: walk => 0x0 server cookie -2; 0x0 self cookie self; 0xffffffff80001103 nothing cookie -1; again 0xffffffff80001103
 get_next_team_info: bad cookie => 0xffffffff80001301
 get_next_team_info: bad info => 0xffffffff80001301
 register_thread_info => 0x0
@@ -22,6 +25,9 @@ register_thread_info: another thread => 0xffffffff8000000f
 register_thread_info: another team => 0xffffffff8000000f
 register_thread_info: bad address => 0xffffffff80001301
 get_thread_info => main team self name \"worker\" priority 0 sem 77
+#
+# thread.cpp:fill_thread_info reports the stack the thread was given: here
+# the one it registered. C++ server: one from /proc.
 get_thread_info: stack => 0x100000 0x200000
 get_thread_info: second => second team self name \"\" priority 0 sem 0
 get_thread_info: unknown thread => 0xffffffff80001100
@@ -30,19 +36,54 @@ rename_thread => 0x0
 get_thread_info: renamed => main team self name \"renamed thread\" priority 0 sem 77
 rename_thread: bad address => 0xffffffff80001301
 rename_thread: 64 bytes => 0x0
+#
+# thread.cpp:rename_thread keeps B_OS_NAME_LENGTH - 1 bytes.
 get_thread_info: long name => main team self name \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" priority 0 sem 77
 rename_thread: another thread => 0x0
 get_thread_info: other renamed => second team self name \"other\" priority 0 sem 0
+#
+# thread.cpp:_get_next_thread_info: the main thread first, the cookie the
+# thread's id, B_BAD_VALUE past the last.
 get_next_thread_info: walk => main cookie main; second cookie second; end 0xffffffff80000005 cookie -1
-get_next_thread_info: cookie -1 => 0xffffffff80000005
-get_next_thread_info: unknown team => 0xffffffff80001103
+#
+# WRONG: thread.cpp:_get_next_thread_info: no thread has id -1, so it takes
+# the thread with the next greater id: B_OK. The Rust server: B_BAD_VALUE.
+get_next_thread_info: cookie -1 => 0x0
+#
+# WRONG: thread.cpp:_get_next_thread_info: Team::GetAndLock fails,
+# B_BAD_VALUE. The Rust server: B_BAD_TEAM_ID.
+get_next_thread_info: unknown team => 0xffffffff80000005
 get_next_thread_info: bad cookie => 0xffffffff80001301
-set_thread_priority: 121 => 0xffffffff80000005
-set_thread_priority: -1 => 0xffffffff80000005
+#
+# WRONG: thread.cpp:thread_set_thread_priority clamps to
+# THREAD_MAX_SET_PRIORITY (120) and returns the old priority
+# (scheduler.cpp:scheduler_set_thread_priority), here 0. The Rust server:
+# B_BAD_VALUE.
+set_thread_priority: 121 => 0x0
+#
+# WRONG: clamped to THREAD_MIN_SET_PRIORITY (1); the old priority, 120.
+# The Rust server: B_BAD_VALUE.
+set_thread_priority: -1 => 0x78
+#
+# thread.cpp:thread_set_thread_priority: B_BAD_THREAD_ID.
 set_thread_priority: unknown thread => 0xffffffff80001100
-set_thread_priority: 15 => 0x0
-set_thread_priority: 110, real time => 0x0
+#
+# WRONG: the old priority, 1. The Rust server: B_OK.
+set_thread_priority: 15 => 0x1
+#
+# WRONG: the old priority, 15. The Rust server: B_OK.
+set_thread_priority: 110, real time => 0xf
+#
+# thread.cpp:thread_set_thread_priority returns the other thread's old
+# priority, 0, which the Rust server's B_OK equals.
 set_thread_priority: another thread => 0x0
-set_thread_priority: 10 => 0x0
-get_thread_info: after priorities => main team self name \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" priority 0 sem 77
-get_thread_info: second after priorities => second team self name \"other\" priority 0 sem 0
+#
+# WRONG: the old priority, 110. The Rust server: B_OK.
+set_thread_priority: 10 => 0x6e
+#
+# WRONG: thread.cpp:fill_thread_info reports thread->priority, 10. The Rust
+# server: 0.
+get_thread_info: after priorities => main team self name \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" priority 10 sem 77
+#
+# WRONG: as above, 5. The Rust server: 0.
+get_thread_info: second after priorities => second team self name \"other\" priority 5 sem 0

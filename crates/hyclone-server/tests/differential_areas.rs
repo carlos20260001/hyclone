@@ -1,8 +1,7 @@
-//! The area servercalls against the C++ and the Rust server (R2b's
-//! differential harness): the same request sequence, from this test
-//! process as the guest, must give the same transcript from both, except
-//! the steps listed in each test's expected differences (ARCHITECTURE.md
-//! §19).
+//! The area servercalls (R2b, ARCHITECTURE.md §19): request sequences,
+//! from this test process as the guest, whose transcripts must equal their
+//! golden files in `tests/fixtures/transcripts/` (see `harness/mod.rs`);
+//! each sequence's notes cite the kernel.
 //!
 //! Most areas are records of made-up addresses (the servers never touch
 //! them); the shared ones are real files in the server's `shm/`. Area ids
@@ -15,7 +14,6 @@ use std::{
     fs::File,
     io::Write,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt, io::AsRawFd},
-    path::Path,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -25,43 +23,135 @@ use haiku_abi::{
     B_CLONEABLE_AREA, B_FULL_LOCK, B_LAZY_LOCK, B_READ_AREA, B_WRITE_AREA, REGION_PRIVATE_MAP,
     haiku_area_info,
 };
-use harness::{Client, Context, Transcript, address, address_mut, pid, tid, word, zeroed};
+use harness::{Client, Context, Note, Transcript, address, address_mut, pid, tid, word, zeroed};
 use hyclone_proto::ServercallId as Call;
 
 const RW: u32 = (B_READ_AREA | B_WRITE_AREA).cast_unsigned();
 const SHAREABLE: u32 = RW | B_CLONEABLE_AREA.cast_unsigned();
 
-/// Steps of [`records`] whose results differ on purpose (ARCHITECTURE.md
-/// §19).
-const RECORDS_EXPECTED: &[&str] = &[
-    // set_memory_protection over part of an area registers the changed
-    // piece; the C++ loop stops one piece short and drops it.
-    "get_next_area_info: after the middle",
-    "get_next_area_info: after the head",
-    "get_next_area_info: after the tail",
-    // A range whose end does not fit in an address is B_BAD_VALUE; the C++
-    // server records it (and the size) as given.
-    "register_area: end past the address space",
-    "resize_area: end past the address space",
+/// The steps of [`records`] checked against the kernel sources whose
+/// result is not obvious, or where the C++ server answered otherwise. A
+/// note marked "WRONG" holds the kernel's result in the golden file where
+/// the Rust server answers otherwise: a known bug, failing until fixed.
+/// `register_area`, `unregister_area`, `set_memory_protection` and
+/// `unmap_memory` record what the guest did to its host mappings; they have
+/// no kernel call of their own.
+const RECORDS_NOTES: &[Note] = &[
+    Note {
+        step: "get_area_info: unknown id",
+        kernel: "vm.cpp:_get_area_info: AddressSpaceReadLocker::SetFromArea answers\n\
+                 B_BAD_VALUE for an unknown area.",
+    },
+    Note {
+        step: "register_area: end past the address space",
+        kernel: "No kernel call; such an area cannot exist, the address space ending at\n\
+                 USER_TOP (arch/x86/arch_kernel.h). C++ server: recorded it as given.",
+    },
+    Note {
+        step: "area_for: end",
+        kernel: "vm.cpp:vm_area_for: no area at the address is B_ERROR.",
+    },
+    Note {
+        step: "resize_area: end past the address space",
+        kernel: "vm.cpp:vm_resize_area: a size that is no page multiple is B_BAD_VALUE.\n\
+                 C++ server: B_OK.",
+    },
+    Note {
+        step: "get_next_area_info: team 0",
+        kernel: "vm.cpp:_get_next_area_info: team 0 is B_CURRENT_TEAM.\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: self",
+        kernel: "WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: unknown team",
+        kernel: "WRONG: vm.cpp:_get_next_area_info: AddressSpaceReadLocker of an unknown\n\
+                 team fails, B_BAD_TEAM_ID; the Rust server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: after the middle",
+        kernel: "vm.cpp:_user_set_memory_protection splits the area, the changed piece an\n\
+                 area of its own (the C++ server dropped that piece).\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: after the head",
+        kernel: "vm.cpp:_user_set_memory_protection splits the area, the changed piece an\n\
+                 area of its own (the C++ server dropped that piece).\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: after the tail",
+        kernel: "vm.cpp:_user_set_memory_protection splits the area, the changed piece an\n\
+                 area of its own (the C++ server dropped that piece).\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: after unmapping",
+        kernel: "WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: after unmapping the tail",
+        kernel: "WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: after everything",
+        kernel: "WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
 ];
 
-/// Steps of [`shared_files`] whose results differ on purpose (§19).
-const SHARED_EXPECTED: &[&str] = &[
-    // An address the server cannot read is B_BAD_ADDRESS; the C++ server
-    // tests the size its read returns as a boolean (-1 on failure), never
-    // refuses it, and goes on to the target thread.
-    "transfer_area: bad address",
-    // Only a regular file backs an area (antipattern pass 29); the C++
-    // server reopens a pipe through /proc and holds it.
-    "share_area: a pipe",
+/// The steps of [`shared_files`] checked against the kernel sources, as
+/// [`RECORDS_NOTES`]. Sharing an area as a host file has no kernel call;
+/// only `transfer_area` does.
+const SHARED_NOTES: &[Note] = &[
+    Note {
+        step: "share_area: a pipe",
+        kernel: "No kernel call: only a regular file backs an area here (antipattern\n\
+                 pass 29). C++ server: B_OK, reopening the pipe through /proc.",
+    },
+    Note {
+        step: "transfer_area: bad address",
+        kernel: "vm.cpp:_user_transfer_area: an address it cannot read is B_BAD_ADDRESS\n\
+                 before the area or the target is looked at. C++ server: B_BAD_VALUE.",
+    },
 ];
 
-/// Steps of [`leaving_and_forking`] whose results differ on purpose (§19).
-const LEAVING_EXPECTED: &[&str] = &[
-    // Another team's area that is not cloneable is B_NOT_ALLOWED before
-    // anything else, as the system's vm/vm.cpp:vm_clone_area (C3); the C++
-    // server answers B_BAD_VALUE as it is not shared.
-    "get_shared_area_path: plain copy",
+/// The steps of [`leaving_and_forking`] checked against the kernel
+/// sources, as [`RECORDS_NOTES`]. The C++ server's result after a team
+/// left depended on timing, so this golden comes from the Rust server only.
+const LEAVING_NOTES: &[Note] = &[
+    Note {
+        step: "get_area_info: the team left",
+        kernel: "team.cpp:team_delete_team puts the address space, and vm.cpp:\n\
+                 vm_delete_areas deletes its areas: the id is unknown, B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: the team left",
+        kernel: "This connection is a new team without areas.\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_area_info: the child",
+        kernel: "team.cpp:fork_team copies each area with vm.cpp:vm_copy_area: new ids.\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_shared_area_path: plain copy",
+        kernel: "vm.cpp:vm_clone_area: another team's area without B_CLONEABLE_AREA is\n\
+                 B_NOT_ALLOWED. C++ server: B_BAD_VALUE, as it is not shared.",
+    },
 ];
 
 /// An area description as a guest sends it.
@@ -751,21 +841,18 @@ fn leaving_and_forking(context: &Context) -> Transcript {
     t
 }
 
-fn rust_server() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_hyclone_server"))
-}
 
 #[test]
 fn the_area_records_transcript_matches_its_golden() {
-    harness::check("area_records", records, &[]);
+    harness::check("area_records", records, RECORDS_NOTES);
 }
 
 #[test]
 fn the_area_files_transcript_matches_its_golden() {
-    harness::check("area_files", shared_files, &[]);
+    harness::check("area_files", shared_files, SHARED_NOTES);
 }
 
 #[test]
 fn the_areas_leaving_and_forking_transcript_matches_its_golden() {
-    harness::check("areas_leaving_and_forking", leaving_and_forking, &[]);
+    harness::check("areas_leaving_and_forking", leaving_and_forking, LEAVING_NOTES);
 }

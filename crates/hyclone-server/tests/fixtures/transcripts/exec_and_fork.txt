@@ -13,7 +13,11 @@ connect: after a failed exec => answered
 exec: again => 0x0
 connect: during exec => waiting
 disconnect: the old image => 0x0
-get_next_image_info: the new image => 0xffffffff80000005
+#
+# WRONG: team.cpp:exec_team drops the old images, and
+# image.cpp:_get_next_image_info ends with B_ENTRY_NOT_FOUND. The Rust
+# server: B_BAD_VALUE.
+get_next_image_info: the new image => 0xffffffff80006003
 find_port: the new image => error 0xffffffff80000007
 get_team_info: the new image => 0x0 argc 4
 wait_for_fork_unlock: the child, before fork => waiting

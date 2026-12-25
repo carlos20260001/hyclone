@@ -6,9 +6,16 @@
 # review the diff against the kernel before committing it.
 register_area: gone => area0
 share_area: gone => <shm>/area0
+#
+# team.cpp:team_delete_team puts the address space, and vm.cpp:
+# vm_delete_areas deletes its areas: the id is unknown, B_BAD_VALUE.
 get_area_info: the team left => 0xffffffff80000005
 shm: the team left => []
-get_next_area_info: the team left => end 0xffffffff80000005
+#
+# This connection is a new team without areas.
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: the team left => end 0xffffffff80006003
 register_area: private => area1
 share_area: private => <shm>/area1
 shm: parent data written => true
@@ -16,12 +23,19 @@ register_area: public => area2
 share_area: public => <shm>/area2
 register_area: plain => area3
 fork => 0x0
-get_next_area_info: the child => an unknown area \"private\" team child at 0x20000000 size 0x2000 lock 0 protection 0x103 mapping 1 cookie at it; an unknown area \"public\" team child at 0x30000000 size 0x1000 lock 0 protection 0x103 mapping 0 cookie at it; an unknown area \"plain\" team child at 0x50000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80000005
+#
+# team.cpp:fork_team copies each area with vm.cpp:vm_copy_area: new ids.
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: the child => an unknown area \"private\" team child at 0x20000000 size 0x2000 lock 0 protection 0x103 mapping 1 cookie at it; an unknown area \"public\" team child at 0x30000000 size 0x1000 lock 0 protection 0x103 mapping 0 cookie at it; an unknown area \"plain\" team child at 0x50000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80006003
 area_for: the parent's own => area1
 get_shared_area_path: private copy => <shm>/area4
 shm: private copy's data => 0x2000 bytes, parent data true
 get_shared_area_path: public copy => 0xffffffff80000005
 shm: public copy's data => none
+#
+# vm.cpp:vm_clone_area: another team's area without B_CLONEABLE_AREA is
+# B_NOT_ALLOWED. C++ server: B_BAD_VALUE, as it is not shared.
 get_shared_area_path: plain copy => 0xffffffff8000000f
 shm: plain copy's data => none
 unregister_area: the parent's private => 0x0

@@ -1,8 +1,8 @@
-//! The image, team and thread servercalls against the C++ and the Rust
-//! server (R2c's differential harness): the same request sequence, from
-//! this test process as the guest (each connection one of its threads),
-//! must give the same transcript from both, except the steps listed in
-//! each test's expected differences (ARCHITECTURE.md §20).
+//! The image, team and thread servercalls (R2c, ARCHITECTURE.md §20):
+//! request sequences, from this test process as the guest (each connection
+//! one of its threads), whose transcripts must equal their golden files in
+//! `tests/fixtures/transcripts/` (see `harness/mod.rs`); each sequence's
+//! notes cite the kernel.
 //!
 //! Image ids are named by order of registration, threads by role (`main`
 //! is the test's own thread), teams as `self`, `server` and `child`.
@@ -24,53 +24,238 @@ use haiku_abi::{
     haiku_team_info, haiku_thread_info, haiku_thread_state_B_THREAD_SUSPENDED, user_thread,
 };
 use harness::{
-    Client, Context, Transcript, address, address_mut, length, pid, put, size_word, text, tid,
+    Client, Context, Note, Transcript, address, address_mut, length, pid, put, size_word, text, tid,
     word, zeroed,
 };
 use hyclone_proto::ServercallId as Call;
 
-/// Steps of [`images`] whose results differ on purpose (ARCHITECTURE.md
-/// §20).
-const IMAGES_EXPECTED: &[&str] = &[
-    // An id the team does not have is B_BAD_VALUE; the C++ server indexes
-    // its table unchecked (a freed slot: B_OK).
-    "unregister_image: twice",
-    "image_relocated: unregistered",
-    // Ids are not reused: the C++ server gives the next image the freed
-    // id 0, so its walk (by id) lists the newest image first.
-    "get_next_image_info: with the second app",
-    // notify_loading_app passes the failure on; the C++ server reports
-    // B_OK.
-    "wait_for_app_load: after a failure",
-    // A notice is the poster's parent's or the poster's (antipattern pass
-    // 29): another team never sees it, and the poster still finds it. The
-    // C++ server gives it to whichever team waits first.
-    "wait_for_app_load: another team",
-    "wait_for_app_load: the poster, another team waiting",
+/// The steps of [`images`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+/// Cookies are opaque to callers, so their values are not checked
+/// against the kernel's.
+const IMAGES_NOTES: &[Note] = &[
+    Note {
+        step: "get_image_info: short size",
+        kernel: "WRONG: image.cpp:_user_get_image_info refuses only a size above\n\
+                 sizeof(image_info) and copies the size asked for: B_OK. The Rust server:\n\
+                 B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_image_info: unknown id",
+        kernel: "WRONG: image.cpp:_get_image_info: an unknown id is B_ENTRY_NOT_FOUND.\n\
+                 The Rust server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_image_info: -1",
+        kernel: "WRONG: as for an unknown id, B_ENTRY_NOT_FOUND.",
+    },
+    Note {
+        step: "get_next_image_info: team 0",
+        kernel: "image.cpp:_get_next_image_info: team 0 is B_CURRENT_TEAM.\n\
+                 WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_image_info: self",
+        kernel: "WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_image_info: unknown team",
+        kernel: "WRONG: image.cpp:_get_next_image_info: Team::Get fails, B_BAD_TEAM_ID (on\n\
+                 the system team 1 is the kernel's; here there is none). The Rust server:\n\
+                 B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_image_info: short size",
+        kernel: "WRONG: image.cpp:_user_get_next_image_info refuses only a size above\n\
+                 sizeof(image_info): B_OK. The Rust server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_image_info: cookie -1",
+        kernel: "WRONG: image.cpp:_get_next_image_info: no image at index -1,\n\
+                 B_ENTRY_NOT_FOUND. The Rust server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_image_info: cookie past the end",
+        kernel: "WRONG: as for cookie -1, B_ENTRY_NOT_FOUND.",
+    },
+    Note {
+        step: "unregister_image: twice",
+        kernel: "WRONG: image.cpp:unregister_image: an id the team does not have is\n\
+                 B_ENTRY_NOT_FOUND. The Rust server: B_BAD_VALUE; the C++ server: B_OK.",
+    },
+    Note {
+        step: "image_relocated: unregistered",
+        kernel: "image.cpp:_user_image_relocated returns nothing and only logs an unknown\n\
+                 id; the servercall's status is the server's own. C++ server: B_OK.",
+    },
+    Note {
+        step: "get_image_info: unregistered",
+        kernel: "WRONG: image.cpp:_get_image_info: B_ENTRY_NOT_FOUND.",
+    },
+    Note {
+        step: "get_next_image_info: after unregistering",
+        kernel: "WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_image_info: with the second app",
+        kernel: "image.cpp:register_image appends to the team's image_list, and ids are\n\
+                 not reused: registration order. C++ server: reused id 0, newest first.\n\
+                 WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+                 the Rust server ends it with B_BAD_VALUE.",
+    },
+    Note {
+        step: "wait_for_app_load: after a failure",
+        kernel: "team.cpp:load_image_internal returns the result the child passed to\n\
+                 image.cpp:notify_loading_app. C++ server: B_OK.",
+    },
+    Note {
+        step: "wait_for_app_load: the poster, another team waiting",
+        kernel: "image.cpp:notify_loading_app wakes only the poster's own team->loading_info,\n\
+                 set by its parent: another team never takes it. C++ server: gave it to\n\
+                 whichever team waited first.",
+    },
+    Note {
+        step: "wait_for_app_load: another team",
+        kernel: "As above: another team's wait is not woken. C++ server: B_OK.",
+    },
 ];
 
-/// Steps of [`teams_and_threads`] whose results differ on purpose (§20).
-const TEAMS_EXPECTED: &[&str] = &[
-    // get_thread_info reports the stack the thread registered; the C++
-    // server's comes from /proc.
-    "get_thread_info: stack",
+/// The steps of [`teams_and_threads`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+/// Cookies are opaque to callers, so their values are not checked
+/// against the kernel's.
+const TEAMS_NOTES: &[Note] = &[
+    Note {
+        step: "get_next_team_info: walk",
+        kernel: "WRONG: team.cpp:_get_next_team_info ends with B_BAD_TEAM_ID, then again.\n\
+                 The Rust server: B_BAD_VALUE both times.",
+    },
+    Note {
+        step: "get_thread_info: stack",
+        kernel: "thread.cpp:fill_thread_info reports the stack the thread was given: here\n\
+                 the one it registered. C++ server: one from /proc.",
+    },
+    Note {
+        step: "get_thread_info: long name",
+        kernel: "thread.cpp:rename_thread keeps B_OS_NAME_LENGTH - 1 bytes.",
+    },
+    Note {
+        step: "get_next_thread_info: walk",
+        kernel: "thread.cpp:_get_next_thread_info: the main thread first, the cookie the\n\
+                 thread's id, B_BAD_VALUE past the last.",
+    },
+    Note {
+        step: "get_next_thread_info: cookie -1",
+        kernel: "WRONG: thread.cpp:_get_next_thread_info: no thread has id -1, so it takes\n\
+                 the thread with the next greater id: B_OK. The Rust server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "get_next_thread_info: unknown team",
+        kernel: "WRONG: thread.cpp:_get_next_thread_info: Team::GetAndLock fails,\n\
+                 B_BAD_VALUE. The Rust server: B_BAD_TEAM_ID.",
+    },
+    Note {
+        step: "set_thread_priority: 121",
+        kernel: "WRONG: thread.cpp:thread_set_thread_priority clamps to\n\
+                 THREAD_MAX_SET_PRIORITY (120) and returns the old priority\n\
+                 (scheduler.cpp:scheduler_set_thread_priority), here 0. The Rust server:\n\
+                 B_BAD_VALUE.",
+    },
+    Note {
+        step: "set_thread_priority: -1",
+        kernel: "WRONG: clamped to THREAD_MIN_SET_PRIORITY (1); the old priority, 120.\n\
+                 The Rust server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "set_thread_priority: unknown thread",
+        kernel: "thread.cpp:thread_set_thread_priority: B_BAD_THREAD_ID.",
+    },
+    Note {
+        step: "set_thread_priority: 15",
+        kernel: "WRONG: the old priority, 1. The Rust server: B_OK.",
+    },
+    Note {
+        step: "set_thread_priority: 110, real time",
+        kernel: "WRONG: the old priority, 15. The Rust server: B_OK.",
+    },
+    Note {
+        step: "set_thread_priority: another thread",
+        kernel: "thread.cpp:thread_set_thread_priority returns the other thread's old\n\
+                 priority, 0, which the Rust server's B_OK equals.",
+    },
+    Note {
+        step: "set_thread_priority: 10",
+        kernel: "WRONG: the old priority, 110. The Rust server: B_OK.",
+    },
+    Note {
+        step: "get_thread_info: after priorities",
+        kernel: "WRONG: thread.cpp:fill_thread_info reports thread->priority, 10. The Rust\n\
+                 server: 0.",
+    },
+    Note {
+        step: "get_thread_info: second after priorities",
+        kernel: "WRONG: as above, 5. The Rust server: 0.",
+    },
 ];
 
-/// Steps of [`waits`] whose results differ on purpose (§20).
-const WAITS_EXPECTED: &[&str] = &[
-    // suspend_thread on the caller really suspends it: wait_for_resume
-    // waits for resume_thread. The C++ server only changes the reported
-    // state, so the wait returns at once, and the thread has left by the
-    // time resume_thread names it.
-    "wait_for_resume: suspended itself, before resume_thread",
-    "resume_thread: the sleeper",
-    // A buffer above 64 KiB is B_NO_MEMORY before it is read; the C++
-    // server allocates it, then fails to read it.
-    "send_data: 64 KiB + 1 at a bad address",
+/// The steps of [`waits`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+/// Cookies are opaque to callers, so their values are not checked
+/// against the kernel's.
+const WAITS_NOTES: &[Note] = &[
+    Note {
+        step: "suspend_thread: another thread",
+        kernel: "WRONG: thread.cpp:suspend_thread (thread_suspend_thread) stops another\n\
+                 thread of the team too: B_OK. The Rust server: ENOSYS (not implemented).",
+    },
+    Note {
+        step: "wait_for_resume: suspended itself, before resume_thread",
+        kernel: "thread.cpp:thread_suspend_thread on the caller stops it until\n\
+                 resume_thread. C++ server: only changed the reported state.",
+    },
+    Note {
+        step: "resume_thread: the sleeper",
+        kernel: "thread.cpp:thread_resume_thread: the sleeper is still suspended, B_OK.\n\
+                 C++ server: B_BAD_THREAD_ID, the thread having left.",
+    },
+    Note {
+        step: "send_data: 64 KiB + 1 at a bad address",
+        kernel: "WRONG: thread.cpp:_user_send_data refuses address 8, below USER_BASE\n\
+                 (IS_USER_ADDRESS), with B_BAD_ADDRESS before send_data_etc checks\n\
+                 THREAD_MAX_MESSAGE_SIZE. The Rust server: B_NO_MEMORY; the C++ server:\n\
+                 B_BAD_ADDRESS.",
+    },
+    Note {
+        step: "block_thread: unblocked already",
+        kernel: "thread.cpp:_user_block_thread returns a wait_status already <= 0 at\n\
+                 once.",
+    },
+    Note {
+        step: "block_thread: relative 0",
+        kernel: "syscall_restart.h keeps a relative 0; thread.cpp:\n\
+                 thread_block_with_timeout times out at once: B_TIMED_OUT.",
+    },
 ];
 
-/// Steps of [`exec_and_fork`] whose results differ on purpose (§20).
-const EXEC_EXPECTED: &[&str] = &[];
+/// The steps of [`exec_and_fork`] checked against the kernel sources, as
+/// [`IMAGES_NOTES`].
+const EXEC_NOTES: &[Note] = &[
+    Note {
+        step: "get_next_image_info: the new image",
+        kernel: "WRONG: team.cpp:exec_team drops the old images, and\n\
+                 image.cpp:_get_next_image_info ends with B_ENTRY_NOT_FOUND. The Rust\n\
+                 server: B_BAD_VALUE.",
+    },
+];
 
 /// A connection on a new thread of this process (a new guest thread),
 /// which runs `body`; its thread id is returned at once, before `body`
@@ -980,26 +1165,23 @@ fn exec_and_fork(context: &Context) -> Transcript {
     t
 }
 
-fn rust_server() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_hyclone_server"))
-}
 
 #[test]
 fn the_images_transcript_matches_its_golden() {
-    harness::check("images", images, &[]);
+    harness::check("images", images, IMAGES_NOTES);
 }
 
 #[test]
 fn the_teams_and_threads_transcript_matches_its_golden() {
-    harness::check("teams_and_threads", teams_and_threads, &[]);
+    harness::check("teams_and_threads", teams_and_threads, TEAMS_NOTES);
 }
 
 #[test]
 fn the_waits_transcript_matches_its_golden() {
-    harness::check("waits", waits, &[]);
+    harness::check("waits", waits, WAITS_NOTES);
 }
 
 #[test]
 fn the_exec_and_fork_transcript_matches_its_golden() {
-    harness::check("exec_and_fork", exec_and_fork, &[]);
+    harness::check("exec_and_fork", exec_and_fork, EXEC_NOTES);
 }

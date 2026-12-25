@@ -8,16 +8,27 @@ register_area: bad address => 0xffffffff80001301
 register_area => area0
 get_area_info => area0 \"heap\" team self at 0x100000 size 0x4000 lock 0 protection 0x3
 get_area_info: bad address => 0xffffffff80001301
+#
+# vm.cpp:_get_area_info: AddressSpaceReadLocker::SetFromArea answers
+# B_BAD_VALUE for an unknown area.
 get_area_info: unknown id => 0xffffffff80000005
 get_area_info: -1 => 0xffffffff80000005
+#
+# No kernel call; such an area cannot exist, the address space ending at
+# USER_TOP (arch/x86/arch_kernel.h). C++ server: recorded it as given.
 register_area: end past the address space => 0xffffffff80000005
 area_for: start => area0
 area_for: last byte => area0
+#
+# vm.cpp:vm_area_for: no area at the address is B_ERROR.
 area_for: end => error 0xffffffffffffffff
 area_for: nothing there => error 0xffffffffffffffff
 resize_area => 0x0
 set_area_protection => 0x0
 get_area_info: resized, protected => area0 \"heap\" team self at 0x100000 size 0x8000 lock 0 protection 0x1
+#
+# vm.cpp:vm_resize_area: a size that is no page multiple is B_BAD_VALUE.
+# C++ server: B_OK.
 resize_area: end past the address space => 0xffffffff80000005
 resize_area: unknown id => 0xffffffff80000005
 set_area_protection: unknown id => 0xffffffff80000005
@@ -27,9 +38,19 @@ set_memory_lock: nothing there => 0x0
 get_area_info: locked => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1
 register_area: high => area1
 register_area: low, private => area2
-get_next_area_info: team 0 => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80000005
-get_next_area_info: self => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80000005
-get_next_area_info: unknown team => end 0xffffffff80000005
+#
+# vm.cpp:_get_next_area_info: team 0 is B_CURRENT_TEAM.
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: team 0 => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80006003
+#
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: self => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80006003
+#
+# WRONG: vm.cpp:_get_next_area_info: AddressSpaceReadLocker of an unknown
+# team fails, B_BAD_TEAM_ID; the Rust server: B_BAD_VALUE.
+get_next_area_info: unknown team => end 0xffffffff80001103
 get_next_area_info: bad cookie => 0xffffffff80001301
 get_next_area_info: bad info => 0xffffffff80001301
 get_next_area_info: no extended => 0x0 area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1
@@ -46,21 +67,45 @@ get_area_info: protected around => area3 \"whole\" team self at 0x300000 size 0x
 unregister_area: whole => 0x0
 register_area: split middle => area4
 set_memory_protection: middle => 0x0
-get_next_area_info: after the middle => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area4 \"split\" team self at 0x400000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"split\" team self at 0x401000 size 0x1000 lock 0 protection 0x1 mapping 0 cookie at it; an unknown area \"split\" team self at 0x402000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80000005
+#
+# vm.cpp:_user_set_memory_protection splits the area, the changed piece an
+# area of its own (the C++ server dropped that piece).
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: after the middle => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area4 \"split\" team self at 0x400000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"split\" team self at 0x401000 size 0x1000 lock 0 protection 0x1 mapping 0 cookie at it; an unknown area \"split\" team self at 0x402000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80006003
 register_area: split head => area5
 set_memory_protection: head => 0x0
-get_next_area_info: after the head => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; an unknown area \"split\" team self at 0x400000 size 0x1000 lock 0 protection 0x1 mapping 0 cookie at it; area5 \"split\" team self at 0x401000 size 0x2000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80000005
+#
+# vm.cpp:_user_set_memory_protection splits the area, the changed piece an
+# area of its own (the C++ server dropped that piece).
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: after the head => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; an unknown area \"split\" team self at 0x400000 size 0x1000 lock 0 protection 0x1 mapping 0 cookie at it; area5 \"split\" team self at 0x401000 size 0x2000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80006003
 register_area: split tail => area6
 set_memory_protection: tail => 0x0
-get_next_area_info: after the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area6 \"split\" team self at 0x400000 size 0x2000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"split\" team self at 0x402000 size 0x1000 lock 0 protection 0x1 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80000005
+#
+# vm.cpp:_user_set_memory_protection splits the area, the changed piece an
+# area of its own (the C++ server dropped that piece).
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: after the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area6 \"split\" team self at 0x400000 size 0x2000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"split\" team self at 0x402000 size 0x1000 lock 0 protection 0x1 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80006003
 register_area: unmap => area7
 unmap_memory: middle => 0x0
-get_next_area_info: after unmapping => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"unmap\" team self at 0x502000 size 0x2000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80000005
+#
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: after unmapping => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"unmap\" team self at 0x502000 size 0x2000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80006003
 area_for: unmapped => error 0xffffffffffffffff
 area_for: the piece after => 0x1
 unmap_memory: tail => 0x0
 unmap_memory: nothing there => 0x0
-get_next_area_info: after unmapping the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"unmap\" team self at 0x502000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80000005
+#
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: after unmapping the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; an unknown area \"unmap\" team self at 0x502000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it; end 0xffffffff80006003
 unmap_memory: everything => 0x0
-get_next_area_info: after everything => end 0xffffffff80000005
+#
+# WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+get_next_area_info: after everything => end 0xffffffff80006003
 get_area_info: heap unmapped => 0xffffffff80000005

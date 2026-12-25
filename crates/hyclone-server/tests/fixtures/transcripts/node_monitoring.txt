@@ -8,6 +8,9 @@ register_messaging_service => area0
 start_watching the mounts => 0x0
 stop_watching the mounts => 0x0
 stop_watching again => 0xffffffff80000005
+#
+# fs/node_monitor.cpp:NodeMonitorService::RemoveUserListeners: no listener
+# removed, B_ENTRY_NOT_FOUND.
 stop_notifying with nothing watched => 0xffffffff80006003
 read_stat of the directory => 0x0
 register_fd of the directory => 0x0
@@ -15,4 +18,6 @@ register_entry_ref of the directory => 0x0
 start_watching the directory => 0x0
 the creation => [opcode=1 device=the directory\'s directory=it node=node0 name=\"new\\0\"]
 stop_notifying => 0x0
+#
+# As above: B_ENTRY_NOT_FOUND.
 stop_notifying again => 0xffffffff80006003

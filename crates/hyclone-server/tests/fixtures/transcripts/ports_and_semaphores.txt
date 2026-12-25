@@ -8,20 +8,40 @@ create_sem => sem0
 get_sem_count => 0x0 count 2
 acquire_sem_etc: 3 of 2, no wait => 0xffffffff8000000b
 acquire_sem_etc: 3 of 2, 2 ms => 0xffffffff80000009
+#
+# sem.cpp:switch_sem_etc: only a negative absolute timeout fails at once;
+# 1 us is waited for and times out (B_TIMED_OUT).
 acquire_sem_etc: absolute in the past => 0xffffffff80000009
 acquire_sem_etc: absolute 2 ms ahead => 0xffffffff80000009
 acquire_sem_etc: both flags => 0xffffffff80000005
+#
+# sem.cpp:_user_acquire_sem_etc adds B_CAN_INTERRUPT to every call, so the
+# flag is accepted and a unit taken. C++ server: B_BAD_VALUE.
 acquire_sem_etc: B_CAN_INTERRUPT => 0x0
 acquire_sem_etc: count 0 => 0xffffffff80000005
 acquire_sem_etc: unknown id => 0xffffffff80001000
 acquire_sem => 0x0
+#
+# sem.cpp:switch_sem_etc: the B_CAN_INTERRUPT step took a unit, so this
+# one would block: B_WOULD_BLOCK. C++ server: B_OK.
 acquire_sem_etc: 1 of 1, no wait => 0xffffffff8000000b
 release_sem_etc: 4 => 0x0
+#
+# sem.cpp:release_sem_etc: with B_RELEASE_ALL the count is net_count -
+# count, 0 with no waiter: B_OK and no change. C++ server: B_BAD_VALUE.
 release_sem_etc: B_RELEASE_ALL => 0x0
+#
+# sem.cpp:release_sem_etc: count <= 0 without B_RELEASE_ALL is B_BAD_VALUE.
+# C++ server: B_OK.
 release_sem_etc: count 0 => 0xffffffff80000005
 release_sem => 0x0
 get_sem_count: after releases => 0x0 count 5
+#
+# sem.cpp:switch_sem_etc: the count is an int32, so 2^31 is negative:
+# B_BAD_VALUE (count <= 0). C++ server: B_OK, adding units.
 acquire_sem_etc: count 2^31 => 0xffffffff80000005
+#
+# sem.cpp:get_sem_count: unchanged by the refused acquire. C++ server: 0.
 get_sem_count: after the 2^31 acquire => 0x0 count 5
 get_sem_count: bad address => 0xffffffff80001301
 delete_sem => 0x0
@@ -33,14 +53,27 @@ create_sem: bad name address => 0xffffffff80001301
 create_sem: no name => sem1
 delete_sem: no name => 0x0
 create_sem: gate => sem2
+#
+# sem.cpp:delete_sem_internal wakes the waiters with B_BAD_SEM_ID.
 acquire_sem: blocked, released, deleted => 0x0 0xffffffff80001000
 create_port: capacity 0 => 0xffffffff80000005
+#
+# port.cpp:create_port: queueLength above MAX_QUEUE_LENGTH (4096) is
+# B_BAD_VALUE.
 create_port: capacity 4097 => 0xffffffff80000005
 create_port: bad name address => 0xffffffff80001301
 create_port => port0
 find_port => port0
 find_port: a prefix => 0xffffffff80000007
-find_port: with the NUL => 0xffffffff80000007
+#
+# WRONG: port.cpp:_user_find_port copies the name with user_strlcpy, so it
+# ends at its first NUL and "mailbox\0" finds port0. The Rust server
+# compares the whole length (B_NAME_NOT_FOUND), although create_port
+# keeps a name up to its first NUL (hyclone-kernel port.rs).
+find_port: with the NUL => port0
+#
+# port.cpp:_user_find_port keeps B_OS_NAME_LENGTH - 1 bytes: 31 x, no such
+# port.
 find_port: 40 bytes => 0xffffffff80000007
 write_port => 0x0
 write_port: empty => 0x0
@@ -52,6 +85,9 @@ port_buffer_size_etc => 0x5
 get_port_info => 0x0 port port0 team self name \"mailbox\" capacity 2 queued 2 read 0
 get_port_info: bad address => 0xffffffff80001301
 get_port_message_info_etc: short size => 0xffffffff80000005
+#
+# port.cpp:writev_port_etc: sender and group are the writer's euid and
+# egid, 0 for this team, which registered no ids.
 get_port_message_info_etc => 0x0 size 5 sender 0 group 0 team self
 read_port: short buffer => 0x3 code 7 [104, 101, 108]
 read_port: empty message => 0x0 code 8
@@ -59,9 +95,16 @@ read_port: nothing queued, no wait => 0xffffffff8000000b
 port_buffer_size_etc: nothing queued, 1 ms => 0xffffffff80000009
 write_port: before close => 0x0
 close_port => 0x0
+#
+# port.cpp:close_port only sets the capacity to 0: closing again is B_OK.
+# C++ server: B_BAD_PORT_ID.
 close_port: twice => 0x0
 write_port: closed => 0xffffffff80001200
+#
+# port.cpp:port_count: a closed port still counts its queued message.
 port_count: closed => 0x1
+#
+# port.cpp:read_port_etc: a closed port is B_BAD_PORT_ID only once empty.
 read_port: closed, queued => 0x3 code 1
 set_port_owner: self => 0x0
 set_port_owner: no such team => 0xffffffff80001103
@@ -70,16 +113,47 @@ port_count: deleted => 0xffffffff80001200
 delete_port: twice => 0xffffffff80001200
 find_port: deleted => 0xffffffff80000007
 set_port_owner: deleted => 0xffffffff80001200
-write_port: deleted, oversized => 0xffffffff80001200
+#
+# WRONG: port.cpp:_user_write_port_etc refuses a buffer below USER_BASE
+# (0x100000 on x86_64, IS_USER_ADDRESS) with B_BAD_ADDRESS before
+# writev_port_etc looks at the port. The Rust server: B_BAD_PORT_ID.
+write_port: deleted, oversized => 0xffffffff80001301
 create_port: big => port1
-write_port: 256 KiB + 1 at a bad address => 0xffffffff80000005
+#
+# WRONG: port.cpp:_user_write_port_etc: B_BAD_ADDRESS for address 8, below
+# USER_BASE, before writev_port_etc checks PORT_MAX_MESSAGE_SIZE. The Rust
+# server: B_BAD_VALUE (the size check), and the C++ server B_BAD_ADDRESS.
+write_port: 256 KiB + 1 at a bad address => 0xffffffff80001301
 create_port: wake => port2
+#
+# port.cpp:uninit_port wakes the reader with B_BAD_PORT_ID.
 read_port: blocked, written, deleted => 0x2 code 42 0xffffffff80001200
 create_port: walk a => port3
 create_port: walk b => port4
-get_next_port_info: walk => port3, port4, end 0xffffffff80000005 cookie -1
-get_next_port_info: no such team => 0xffffffff80001103
-get_next_port_info: negative cookie => 0xffffffff80000005
+#
+# WRONG: port.cpp:_get_next_port_info walks the team's port list by index,
+# so both ports, then B_BAD_PORT_ID with the cookie left at 2. The Rust
+# server ends with B_BAD_VALUE and cookie -1 (as the C++ server, which
+# also missed the last port).
+get_next_port_info: walk => port3, port4, end 0xffffffff80001200 cookie -1
+#
+# WRONG: port.cpp:_user_get_next_port_info: a NULL info is B_BAD_VALUE
+# before the team is looked up. The Rust server: B_BAD_TEAM_ID.
+get_next_port_info: no such team => 0xffffffff80000005
+#
+# WRONG: port.cpp:_get_next_port_info: no index matches -1, so
+# B_BAD_PORT_ID. The Rust server: B_BAD_VALUE.
+get_next_port_info: negative cookie => 0xffffffff80001200
+#
+# port.cpp:find_port returns the one sPortsByName finds first, which
+# depends on the hash table's history: either twin is right.
 find_port: twins => port3
+#
+# port.cpp:delete_port_logical removes only that port from sPortsByName:
+# the twin is found. C++ server: B_NAME_NOT_FOUND.
 find_port: twin after deleting the first => port4
+#
+# syscall_restart.h:syscall_restart_handle_timeout_pre keeps a timeout
+# <= 0 relative; sem.cpp:switch_sem_etc then answers B_WOULD_BLOCK.
+# C++ server: no reply.
 acquire_sem_etc: negative relative => 0xffffffff8000000b

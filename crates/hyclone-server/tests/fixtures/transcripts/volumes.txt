@@ -11,6 +11,8 @@ next_device: 3rd => dev2: \"systemfs\" \"boot\" flags 0xc
 next_device: 4th => dev3: \"packagefs\" \"system\" flags 0x2000c
 next_device: 5th => dev4: \"packagefs\" \"config\" flags 0x2000c
 next_device: 6th => dev5: \"systemfs\" \"SystemRoot\" flags 0xc
+#
+# fs/vfs.cpp:fs_next_device: past the last mount, B_BAD_VALUE.
 next_device: after the last => 0xffffffff80000005
 read_stat: / => 40755 dev0 node0
 read_stat: /boot => 40755 dev2 node1

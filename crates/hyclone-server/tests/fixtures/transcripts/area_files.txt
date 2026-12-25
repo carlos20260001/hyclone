@@ -31,6 +31,9 @@ register_area: read-only => area4
 share_area: read-only file, read-only area => 0x0
 share_area: descriptor, no buffer => 0x0
 register_area: pipe => area5
+#
+# No kernel call: only a regular file backs an area here (antipattern
+# pass 29). C++ server: B_OK, reopening the pipe through /proc.
 share_area: a pipe => 0xffffffff80006003
 register_area: socket => area6
 share_area: a socket => 0xffffffff80006003
@@ -45,6 +48,9 @@ register_area: plain => area8
 transfer_area: unshared => 0xffffffff80000005
 transfer_area: unknown base => 0xffffffff80000005
 transfer_area: unknown area => 0xffffffff80000005
+#
+# vm.cpp:_user_transfer_area: an address it cannot read is B_BAD_ADDRESS
+# before the area or the target is looked at. C++ server: B_BAD_VALUE.
 transfer_area: bad address => 0xffffffff80001301
 transfer_area: unknown thread => 0xffffffff80000005
 unregister_area: second => 0x0
