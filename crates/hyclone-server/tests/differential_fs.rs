@@ -602,11 +602,20 @@ const VOLUMES_NOTES: &[Note] = &[Note {
 /// Rust server answers otherwise: a known bug, failing until it is fixed.
 /// The C++ server ended when a packagefs was mounted on a directory not
 /// named `system`, so the sequence mounts none there.
-const MOUNTS_NOTES: &[Note] = &[Note {
-    step: "unmount: twice",
-    kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,\n\
-                 B_BAD_VALUE. The Rust server: ENODEV.",
-}];
+const MOUNTS_NOTES: &[Note] = &[
+    Note {
+        step: "unmount: twice",
+        kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,\n\
+                     B_BAD_VALUE. The Rust server: ENODEV.",
+    },
+    Note {
+        step: "read_stat: after activation",
+        kernel: "WRONG: packagefs Volume.cpp:_CreateUnpackingNode gives every node of an\n\
+                 activated package a new id (fNextNodeID++), so the file is a new node,\n\
+                 node7. The Rust server gives it the old id in some runs (8 of 15) and a\n\
+                 new one in the others: nondeterministic.",
+    },
+];
 
 /// The steps of [`team_info`] checked against the kernel sources whose result
 /// is not obvious, or where the C++ server answered otherwise. A note

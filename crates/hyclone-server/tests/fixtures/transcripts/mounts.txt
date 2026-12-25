@@ -26,6 +26,11 @@ GET_PACKAGE_INFOS: no room for the name => 1 packages, 68 bytes needed; (no name
 CHANGE_ACTIVATION: deactivate => 0x0
 read_stat: after deactivation => 0xffffffff80006003
 CHANGE_ACTIVATION: activate => 0x0
-read_stat: after activation => 100555 153840 bytes dev1 node1
+#
+# WRONG: packagefs Volume.cpp:_CreateUnpackingNode gives every node of an
+# activated package a new id (fNextNodeID++), so the file is a new node,
+# node7. The Rust server gives it the old id in some runs (8 of 15) and a
+# new one in the others: nondeterministic.
+read_stat: after activation => 100555 153840 bytes dev1 node7
 unmount: the packagefs => 0x0
 host: the extracted files after unmounting => apps false, state false, packages true
