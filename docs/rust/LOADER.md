@@ -710,8 +710,8 @@ built from the same sources as before.
   with `failed to create temporary file!` (its `shm_open` in
   `/var/shared_memory`, which launch_daemon mounts). Alone, it passed 5 of
   5 runs with this build and 5 of 5 with the build before D1
-  (`install-m5`). Intermittent and not diagnosed: an open flake, not
-  explained by D1.
+  (`install-m5`). Intermittent and not reproduced since: an open flake
+  (§7 item 9).
 - **G1** (60 s): `0 failure(s)`. **Restart**: `restart: 83707 entries,
   none changed`. **Guest bash**: `id`, and `yes | head -1` with
   `PIPESTATUS 141 0`.
@@ -826,3 +826,29 @@ built from the same sources as before.
      thread sets) takes the libroot race out of the check; the race
      itself is libroot's (the same code runs on the system), to report
      upstream.
+9. **`mmap_cut_tests`: one unexplained failure** (D1, 2026-12-25). In
+   one full kernel-suite run (install-d1, while other agents' builds and
+   tests ran on the host) the test printed `failed to create temporary
+   file!`: its `shm_open("/shm-mmap-cut-fork-test", O_RDWR | O_CREAT |
+   O_EXCL | O_NOFOLLOW)` failed (the name is cut to 23 characters, so it
+   has no pid). The failing run's server log was not kept, so the errno
+   is unknown. Not reproduced since, in 800 runs:
+   - 200 runs of the test after all the suite's preceding tests, in one
+     server session (`kernel_behaviour.sh <install> <prefix> <the tests
+     before it> mmap_cut_tests ×200`), on install-d1 and on install-m5
+     (before D1) at once: 400 of 400 PASS;
+   - the same with 12 busy loops in each container (24 on 24 CPUs): 400
+     of 400 PASS;
+   - a probe doing the same `shm_open`, 400 times with the runtime
+     directory's tmpfs (`/dev/shm`, 64 MB) free and 400 with it full:
+     800 of 800 succeeded.
+
+   The runtime directory never held more than 96 KB during the loops, and
+   a full tmpfs does not refuse the create; out of space is ruled out for
+   this setup. Names cannot collide between runs (each container has its
+   own `/dev/shm` and prefix), and a leftover file would be removed by
+   the test's `shm_unlink` before the open. Untested: a vanished
+   `/var/shared_memory` ramfs mount (`ENOENT`), or a failed
+   `vchroot_expandat` servercall under heavier load. Next time it fails,
+   keep the server log (`KEEP_LOG`). The scripts, the probe and the logs
+   are in `hyclone-deps/d1-flake/`.
