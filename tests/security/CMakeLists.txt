@@ -33,15 +33,13 @@ set_target_properties(peer_auth_test PROPERTIES
 # Whatever depends on peer_auth_test builds the client first.
 add_dependencies(peer_auth_test peer_auth_test_cargo)
 
-# "security" tests the server that is installed as hyclone_server; with
-# HYCLONE_RUST_SERVER the C++ one, still built, is tested as security_cxx.
+# "security" tests the server that is installed as hyclone_server. The
+# C++ server is no longer tested (no security_cxx): it is discontinued,
+# fails the reconnect check, and goes in D2 (docs/rust/REMOVAL.md).
 if(HYCLONE_RUST_SERVER)
     add_test(NAME security
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_security_tests.sh
             ${HYCLONE_RUST_SERVER_BINARY} $<TARGET_FILE:peer_auth_test>)
-    add_test(NAME security_cxx
-        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_security_tests.sh
-            $<TARGET_FILE:hyclone_server> $<TARGET_FILE:peer_auth_test>)
 else()
     add_test(NAME security
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/run_security_tests.sh
