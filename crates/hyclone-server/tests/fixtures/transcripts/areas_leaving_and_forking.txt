@@ -25,9 +25,11 @@ register_area: plain => area3
 fork => 0x0
 #
 # team.cpp:fork_team copies each area with vm.cpp:vm_copy_area: new ids.
+# WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);
+# the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: the child => an unknown area \"private\" team child at 0x20000000 size 0x2000 lock 0 protection 0x103 mapping 1 cookie at it; an unknown area \"public\" team child at 0x30000000 size 0x1000 lock 0 protection 0x103 mapping 0 cookie at it; an unknown area \"plain\" team child at 0x50000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80006003
+get_next_area_info: the child => an unknown area \"private\" team child at 0x20000000 size 0x2000 lock 0 protection 0x103 mapping 1 cookie at it + 1; an unknown area \"public\" team child at 0x30000000 size 0x1000 lock 0 protection 0x103 mapping 0 cookie at it + 1; an unknown area \"plain\" team child at 0x50000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it + 1; end 0xffffffff80006003
 area_for: the parent's own => area1
 get_shared_area_path: private copy => <shm>/area4
 shm: private copy's data => 0x2000 bytes, parent data true

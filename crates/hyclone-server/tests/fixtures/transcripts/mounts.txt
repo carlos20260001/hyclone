@@ -10,10 +10,9 @@ read_fs_info: the ramfs => dev0: \"ramfs\" \"shared_memory\" flags 0x0
 read_stat: the ramfs root => 40700 dev0 node0
 unmount: the ramfs => 0x0
 #
-# WRONG: fs/vfs.cpp:fs_unmount: the path now names a directory that is no
-# mount's root, B_BAD_VALUE (or B_ENTRY_NOT_FOUND if it is missing), never
-# ENODEV. The Rust server: ENODEV.
-unmount: twice => kernel: 0xffffffff80000005 (B_BAD_VALUE), or 0xffffffff80006003 if the directory is missing
+# WRONG: fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,
+# B_BAD_VALUE. The Rust server: ENODEV.
+unmount: twice => 0xffffffff80000005
 mount: packagefs with a bad type => 0xffffffff80000005
 mount: packagefs, custom => dev1
 read_fs_info: the packagefs => dev1: \"packagefs\" \"system\" flags 0x2000c

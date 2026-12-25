@@ -54,7 +54,8 @@ create_sem: no name => sem1
 delete_sem: no name => 0x0
 create_sem: gate => sem2
 #
-# sem.cpp:delete_sem_internal wakes the waiters with B_BAD_SEM_ID.
+# sem.cpp:uninit_sem_locked (from delete_sem_internal) unblocks the waiters
+# with B_BAD_SEM_ID.
 acquire_sem: blocked, released, deleted => 0x0 0xffffffff80001000
 create_port: capacity 0 => 0xffffffff80000005
 #
@@ -131,11 +132,12 @@ read_port: blocked, written, deleted => 0x2 code 42 0xffffffff80001200
 create_port: walk a => port3
 create_port: walk b => port4
 #
-# WRONG: port.cpp:_get_next_port_info walks the team's port list by index,
-# so both ports, then B_BAD_PORT_ID with the cookie left at 2. The Rust
-# server ends with B_BAD_VALUE and cookie -1 (as the C++ server, which
-# also missed the last port).
-get_next_port_info: walk => port3, port4, end 0xffffffff80001200 cookie -1
+# WRONG: port.cpp:_get_next_port_info walks the team's port list by index:
+# both ports, then B_BAD_PORT_ID, returning before it writes the cookie, so
+# the cookie stays at 2 (_user_get_next_port_info copies it back
+# unchanged). The Rust server ends with B_BAD_VALUE and cookie -1 (as the
+# C++ server, which also missed the last port).
+get_next_port_info: walk => port3, port4, end 0xffffffff80001200 cookie 2
 #
 # WRONG: port.cpp:_user_get_next_port_info: a NULL info is B_BAD_VALUE
 # before the team is looked up. The Rust server: B_BAD_TEAM_ID.
@@ -145,12 +147,16 @@ get_next_port_info: no such team => 0xffffffff80000005
 # B_BAD_PORT_ID. The Rust server: B_BAD_VALUE.
 get_next_port_info: negative cookie => 0xffffffff80001200
 #
-# port.cpp:find_port returns the one sPortsByName finds first, which
-# depends on the hash table's history: either twin is right.
+# port.cpp:find_port returns the first port sPortsByName.Lookup meets: in one
+# bucket the newest, unless a resize reversed the chain (OpenHashTable.h:
+# _Insert, _Resize). The kernel allows either twin, so this golden freezes
+# a choice: the older, port3, the Rust server's rule (hyclone-server-core
+# ipc.rs: find_port takes the first of port_names). The newer would be
+# kernel-correct too; changing the rule means updating this step.
 find_port: twins => port3
 #
-# port.cpp:delete_port_logical removes only that port from sPortsByName:
-# the twin is found. C++ server: B_NAME_NOT_FOUND.
+# port.cpp:delete_port removes only that port from sPortsByName: the twin is
+# found. C++ server: B_NAME_NOT_FOUND.
 find_port: twin after deleting the first => port4
 #
 # syscall_restart.h:syscall_restart_handle_timeout_pre keeps a timeout

@@ -59,12 +59,16 @@ const RECORDS_NOTES: &[Note] = &[
     Note {
         step: "get_next_area_info: team 0",
         kernel: "vm.cpp:_get_next_area_info: team 0 is B_CURRENT_TEAM.\n\
+                 WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
     Note {
         step: "get_next_area_info: self",
-        kernel: "WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+        kernel: "WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
     Note {
@@ -74,33 +78,50 @@ const RECORDS_NOTES: &[Note] = &[
     },
     Note {
         step: "get_next_area_info: after the middle",
-        kernel: "vm.cpp:_user_set_memory_protection splits the area, the changed piece an\n\
-                 area of its own (the C++ server dropped that piece).\n\
+        kernel: "WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives\n\
+                 the changed pages their own protection (allocate_area_page_protections),\n\
+                 so the walk shows the one area with its own protection. The Rust server\n\
+                 splits it in three (the C++ server in two, dropping one piece).\n\
+                 WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
     Note {
         step: "get_next_area_info: after the head",
-        kernel: "vm.cpp:_user_set_memory_protection splits the area, the changed piece an\n\
-                 area of its own (the C++ server dropped that piece).\n\
+        kernel: "WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives\n\
+                 the changed pages their own protection (allocate_area_page_protections),\n\
+                 so the walk shows the one area with its own protection. The Rust server\n\
+                 splits it in three (the C++ server in two, dropping one piece).\n\
+                 WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
     Note {
         step: "get_next_area_info: after the tail",
-        kernel: "vm.cpp:_user_set_memory_protection splits the area, the changed piece an\n\
-                 area of its own (the C++ server dropped that piece).\n\
+        kernel: "WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives\n\
+                 the changed pages their own protection (allocate_area_page_protections),\n\
+                 so the walk shows the one area with its own protection. The Rust server\n\
+                 splits it in three (the C++ server in two, dropping one piece).\n\
+                 WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
     Note {
         step: "get_next_area_info: after unmapping",
-        kernel: "WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+        kernel: "vm.cpp:_user_unmap_memory cuts the area (cut_area): the pieces are areas.\n\
+                 WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
     Note {
         step: "get_next_area_info: after unmapping the tail",
-        kernel: "WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
+        kernel: "WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
+                 WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
     Note {
@@ -144,6 +165,8 @@ const LEAVING_NOTES: &[Note] = &[
     Note {
         step: "get_next_area_info: the child",
         kernel: "team.cpp:fork_team copies each area with vm.cpp:vm_copy_area: new ids.\n\
+                 WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
+                 the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
                  the Rust server ends it with B_BAD_VALUE.",
     },
@@ -212,8 +235,11 @@ fn walk(t: &mut Transcript, g: &mut Client, label: &'static str, team: i64) {
             walked.push(format!("end {}", word(s)));
             break;
         }
-        let same = if cookie == u64::try_from(out.address.addr()).unwrap() {
+        let base = u64::try_from(out.address.addr()).unwrap();
+        let same = if cookie == base {
             "cookie at it"
+        } else if cookie == base + 1 {
+            "cookie at it + 1"
         } else {
             "cookie elsewhere"
         };

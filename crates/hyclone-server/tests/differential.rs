@@ -59,7 +59,8 @@ const NOTES: &[Note] = &[
     },
     Note {
         step: "acquire_sem: blocked, released, deleted",
-        kernel: "sem.cpp:delete_sem_internal wakes the waiters with B_BAD_SEM_ID.",
+        kernel: "sem.cpp:uninit_sem_locked (from delete_sem_internal) unblocks the waiters\n\
+                 with B_BAD_SEM_ID.",
     },
     Note {
         step: "create_port: capacity 4097",
@@ -114,10 +115,11 @@ const NOTES: &[Note] = &[
     },
     Note {
         step: "get_next_port_info: walk",
-        kernel: "WRONG: port.cpp:_get_next_port_info walks the team's port list by index,\n\
-                 so both ports, then B_BAD_PORT_ID with the cookie left at 2. The Rust\n\
-                 server ends with B_BAD_VALUE and cookie -1 (as the C++ server, which\n\
-                 also missed the last port).",
+        kernel: "WRONG: port.cpp:_get_next_port_info walks the team's port list by index:\n\
+                 both ports, then B_BAD_PORT_ID, returning before it writes the cookie, so\n\
+                 the cookie stays at 2 (_user_get_next_port_info copies it back\n\
+                 unchanged). The Rust server ends with B_BAD_VALUE and cookie -1 (as the\n\
+                 C++ server, which also missed the last port).",
     },
     Note {
         step: "get_next_port_info: no such team",
@@ -131,13 +133,17 @@ const NOTES: &[Note] = &[
     },
     Note {
         step: "find_port: twins",
-        kernel: "port.cpp:find_port returns the one sPortsByName finds first, which\n\
-                 depends on the hash table's history: either twin is right.",
+        kernel: "port.cpp:find_port returns the first port sPortsByName.Lookup meets: in one\n\
+                 bucket the newest, unless a resize reversed the chain (OpenHashTable.h:\n\
+                 _Insert, _Resize). The kernel allows either twin, so this golden freezes\n\
+                 a choice: the older, port3, the Rust server's rule (hyclone-server-core\n\
+                 ipc.rs: find_port takes the first of port_names). The newer would be\n\
+                 kernel-correct too; changing the rule means updating this step.",
     },
     Note {
         step: "find_port: twin after deleting the first",
-        kernel: "port.cpp:delete_port_logical removes only that port from sPortsByName:\n\
-                 the twin is found. C++ server: B_NAME_NOT_FOUND.",
+        kernel: "port.cpp:delete_port removes only that port from sPortsByName: the twin is\n\
+                 found. C++ server: B_NAME_NOT_FOUND.",
     },
     Note {
         step: "acquire_sem_etc: negative relative",

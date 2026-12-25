@@ -604,9 +604,8 @@ const VOLUMES_NOTES: &[Note] = &[Note {
 /// named `system`, so the sequence mounts none there.
 const MOUNTS_NOTES: &[Note] = &[Note {
     step: "unmount: twice",
-    kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path now names a directory that is no\n\
-                 mount's root, B_BAD_VALUE (or B_ENTRY_NOT_FOUND if it is missing), never\n\
-                 ENODEV. The Rust server: ENODEV.",
+    kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,\n\
+                 B_BAD_VALUE. The Rust server: ENODEV.",
 }];
 
 /// The steps of [`team_info`] checked against the kernel sources whose result

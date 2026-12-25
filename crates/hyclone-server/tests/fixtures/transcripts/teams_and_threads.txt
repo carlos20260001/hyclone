@@ -15,9 +15,12 @@ get_team_info: system => 0x0 server nub thread -1 nub port -1
 get_team_info: unknown team => 0xffffffff80001103
 get_team_info: bad address => 0xffffffff80001301
 #
-# WRONG: team.cpp:_get_next_team_info ends with B_BAD_TEAM_ID, then again.
-# The Rust server: B_BAD_VALUE both times.
-get_next_team_info: walk => 0x0 server cookie -2; 0x0 self cookie self; 0xffffffff80001103 nothing cookie -1; again 0xffffffff80001103
+# WRONG: team.cpp:_get_next_team_info walks ids upwards (the lower id
+# first), sets *cookie = ++slot (the id + 1), and ends with B_BAD_TEAM_ID,
+# again on the next call, before _user_get_next_team_info copies the cookie
+# back: unchanged. The Rust server: the server first with cookie -2, the
+# end B_BAD_VALUE with cookie -1.
+get_next_team_info: walk => 0x0 the lower id cookie id + 1; 0x0 the higher id cookie id + 1; 0xffffffff80001103 nothing cookie unchanged; again 0xffffffff80001103; teams self, server
 get_next_team_info: bad cookie => 0xffffffff80001301
 get_next_team_info: bad info => 0xffffffff80001301
 register_thread_info => 0x0
@@ -43,11 +46,14 @@ rename_thread: another thread => 0x0
 get_thread_info: other renamed => second team self name \"other\" priority 0 sem 0
 #
 # thread.cpp:_get_next_thread_info: the main thread first, the cookie the
-# thread's id, B_BAD_VALUE past the last.
-get_next_thread_info: walk => main cookie main; second cookie second; end 0xffffffff80000005 cookie -1
+# thread's id, B_BAD_VALUE past the last. WRONG: the kernel leaves the
+# cookie at the last thread's id (it returns before writing it); the Rust
+# server sets it to -1.
+get_next_thread_info: walk => main cookie main; second cookie second; end 0xffffffff80000005 cookie second
 #
 # WRONG: thread.cpp:_get_next_thread_info: no thread has id -1, so it takes
 # the thread with the next greater id: B_OK. The Rust server: B_BAD_VALUE.
+# (The test sets the cookie to -1 itself.)
 get_next_thread_info: cookie -1 => 0x0
 #
 # WRONG: thread.cpp:_get_next_thread_info: Team::GetAndLock fails,

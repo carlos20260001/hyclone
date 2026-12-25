@@ -26,16 +26,22 @@ get_image_info: bad address => 0xffffffff80001301
 # image.cpp:_get_next_image_info: team 0 is B_CURRENT_TEAM.
 # WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_image_info: team 0 => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie image1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie error 0xffffffffffffffff; end 0xffffffff80006003
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: team 0 => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie 1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 2; end 0xffffffff80006003 cookie 2
 #
 # WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_image_info: self => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie image1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie error 0xffffffffffffffff; end 0xffffffff80006003
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: self => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie 1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 2; end 0xffffffff80006003 cookie 2
 #
 # WRONG: image.cpp:_get_next_image_info: Team::Get fails, B_BAD_TEAM_ID (on
 # the system team 1 is the kernel's; here there is none). The Rust server:
 # B_BAD_VALUE.
-get_next_image_info: unknown team => end 0xffffffff80001103
+get_next_image_info: unknown team => end 0xffffffff80001103 cookie 0
 #
 # WRONG: image.cpp:_user_get_next_image_info refuses only a size above
 # sizeof(image_info): B_OK. The Rust server: B_BAD_VALUE.
@@ -65,14 +71,20 @@ get_image_info: unregistered => 0xffffffff80006003
 #
 # WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_image_info: after unregistering => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie error 0xffffffffffffffff; end 0xffffffff80006003
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: after unregistering => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 1; end 0xffffffff80006003 cookie 1
 register_image: after unregistering => image2
 #
 # image.cpp:register_image appends to the team's image_list, and ids are
 # not reused: registration order. C++ server: reused id 0, newest first.
 # WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_image_info: with the second app => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie image2; image2 type 1 text 4096 data 512 name \"/bin/second\" cookie error 0xffffffffffffffff; end 0xffffffff80006003
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: with the second app => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 1; image2 type 1 text 4096 data 512 name \"/bin/second\" cookie 2; end 0xffffffff80006003 cookie 2
 image_relocated: app => 0x0
 wait_for_app_load: woken by image_relocated => 0x0
 notify_loading_app: failure => 0x0

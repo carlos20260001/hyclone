@@ -33,8 +33,8 @@ use hyclone_proto::ServercallId as Call;
 /// is not obvious, or where the C++ server answered otherwise. A note
 /// marked "WRONG" holds the kernel's result in the golden file where the
 /// Rust server answers otherwise: a known bug, failing until it is fixed.
-/// Cookies are opaque to callers, so their values are not checked
-/// against the kernel's.
+/// Cookies are checked too: the kernel's walks give each its value, and
+/// leave it unchanged when they fail.
 const IMAGES_NOTES: &[Note] = &[
     Note {
         step: "get_image_info: short size",
@@ -55,12 +55,18 @@ const IMAGES_NOTES: &[Note] = &[
         step: "get_next_image_info: team 0",
         kernel: "image.cpp:_get_next_image_info: team 0 is B_CURRENT_TEAM.\n\
                  WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the cookie is the index of the next image (image.cpp:\n\
+                 _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server\n\
+                 writes the next image's id, then -1.",
     },
     Note {
         step: "get_next_image_info: self",
         kernel: "WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the cookie is the index of the next image (image.cpp:\n\
+                 _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server\n\
+                 writes the next image's id, then -1.",
     },
     Note {
         step: "get_next_image_info: unknown team",
@@ -99,14 +105,20 @@ const IMAGES_NOTES: &[Note] = &[
     Note {
         step: "get_next_image_info: after unregistering",
         kernel: "WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the cookie is the index of the next image (image.cpp:\n\
+                 _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server\n\
+                 writes the next image's id, then -1.",
     },
     Note {
         step: "get_next_image_info: with the second app",
         kernel: "image.cpp:register_image appends to the team's image_list, and ids are\n\
                  not reused: registration order. C++ server: reused id 0, newest first.\n\
                  WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the cookie is the index of the next image (image.cpp:\n\
+                 _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server\n\
+                 writes the next image's id, then -1.",
     },
     Note {
         step: "wait_for_app_load: after a failure",
@@ -129,13 +141,16 @@ const IMAGES_NOTES: &[Note] = &[
 /// is not obvious, or where the C++ server answered otherwise. A note
 /// marked "WRONG" holds the kernel's result in the golden file where the
 /// Rust server answers otherwise: a known bug, failing until it is fixed.
-/// Cookies are opaque to callers, so their values are not checked
-/// against the kernel's.
+/// Cookies are checked too: the kernel's walks give each its value, and
+/// leave it unchanged when they fail.
 const TEAMS_NOTES: &[Note] = &[
     Note {
         step: "get_next_team_info: walk",
-        kernel: "WRONG: team.cpp:_get_next_team_info ends with B_BAD_TEAM_ID, then again.\n\
-                 The Rust server: B_BAD_VALUE both times.",
+        kernel: "WRONG: team.cpp:_get_next_team_info walks ids upwards (the lower id\n\
+                 first), sets *cookie = ++slot (the id + 1), and ends with B_BAD_TEAM_ID,\n\
+                 again on the next call, before _user_get_next_team_info copies the cookie\n\
+                 back: unchanged. The Rust server: the server first with cookie -2, the\n\
+                 end B_BAD_VALUE with cookie -1.",
     },
     Note {
         step: "get_thread_info: stack",
@@ -149,12 +164,15 @@ const TEAMS_NOTES: &[Note] = &[
     Note {
         step: "get_next_thread_info: walk",
         kernel: "thread.cpp:_get_next_thread_info: the main thread first, the cookie the\n\
-                 thread's id, B_BAD_VALUE past the last.",
+                 thread's id, B_BAD_VALUE past the last. WRONG: the kernel leaves the\n\
+                 cookie at the last thread's id (it returns before writing it); the Rust\n\
+                 server sets it to -1.",
     },
     Note {
         step: "get_next_thread_info: cookie -1",
         kernel: "WRONG: thread.cpp:_get_next_thread_info: no thread has id -1, so it takes\n\
-                 the thread with the next greater id: B_OK. The Rust server: B_BAD_VALUE.",
+                 the thread with the next greater id: B_OK. The Rust server: B_BAD_VALUE.\n\
+                 (The test sets the cookie to -1 itself.)",
     },
     Note {
         step: "get_next_thread_info: unknown team",
@@ -209,8 +227,8 @@ const TEAMS_NOTES: &[Note] = &[
 /// is not obvious, or where the C++ server answered otherwise. A note
 /// marked "WRONG" holds the kernel's result in the golden file where the
 /// Rust server answers otherwise: a known bug, failing until it is fixed.
-/// Cookies are opaque to callers, so their values are not checked
-/// against the kernel's.
+/// Cookies are checked too: the kernel's walks give each its value, and
+/// leave it unchanged when they fail.
 const WAITS_NOTES: &[Note] = &[
     Note {
         step: "suspend_thread: another thread",
@@ -248,12 +266,20 @@ const WAITS_NOTES: &[Note] = &[
 
 /// The steps of [`exec_and_fork`] checked against the kernel sources, as
 /// [`IMAGES_NOTES`].
-const EXEC_NOTES: &[Note] = &[Note {
-    step: "get_next_image_info: the new image",
-    kernel: "WRONG: team.cpp:exec_team drops the old images, and\n\
+const EXEC_NOTES: &[Note] = &[
+    Note {
+        step: "get_next_image_info: the new image",
+        kernel: "WRONG: team.cpp:exec_team drops the old images, and\n\
                  image.cpp:_get_next_image_info ends with B_ENTRY_NOT_FOUND. The Rust\n\
                  server: B_BAD_VALUE.",
-}];
+    },
+    Note {
+        step: "wait_for_fork_unlock: no fork",
+        kernel: "No kernel call: team.cpp:fork_team copies the team before the child\n\
+                 runs, so no child waits. That no answer comes has no event to wait on:\n\
+                 the step is bounded by the harness's REPLY_WAIT (5 s).",
+    },
+];
 
 /// A connection on a new thread of this process (a new guest thread),
 /// which runs `body`; its thread id is returned at once, before `body`
@@ -331,14 +357,10 @@ fn walk_images(t: &mut Transcript, g: &mut Client, label: &'static str, team: i6
             ],
         );
         if s != 0 {
-            walked.push(format!("end {}", word(s)));
+            walked.push(format!("end {} cookie {cookie}", word(s)));
             break;
         }
-        walked.push(format!(
-            "{} cookie {}",
-            describe_image(t, &info),
-            t.name("image", i64::from(cookie))
-        ));
+        walked.push(format!("{} cookie {cookie}", describe_image(t, &info)));
     }
     t.note(label, walked.join("; "));
 }
@@ -620,26 +642,30 @@ fn teams_and_threads(context: &Context) -> Transcript {
     let s = g.call(Call::GetTeamInfo, &[0, 8]);
     t.status("get_team_info: bad address", s);
 
+    // Teams are shown by the rank of their id (the walk's order is the
+    // ids'), and the cookie by how it relates to the team just returned.
     let mut cookie = 0i32;
     let mut walked = Vec::new();
+    let mut seen = Vec::new();
+    let ranks = {
+        let mut ids = [pid(), context.server];
+        ids.sort_unstable();
+        ids
+    };
     for _ in 0..6 {
         let mut info: haiku_team_info = zeroed();
+        let before = cookie;
         let s = g.call(
             Call::GetNextTeamInfo,
             &[address_mut(&mut cookie), address_mut(&mut info)],
         );
-        let shown = if s == 0 {
-            t.name("team", i64::from(info.team))
-        } else {
-            "nothing".to_owned()
-        };
-        let at = if cookie > 0 {
-            t.name("team", i64::from(cookie))
-        } else {
-            cookie.to_string()
-        };
-        walked.push(format!("{} {shown} cookie {at}", word(s)));
-        if s != 0 && cookie == -1 {
+        if s != 0 {
+            let at = if cookie == before {
+                "unchanged".to_owned()
+            } else {
+                cookie.to_string()
+            };
+            walked.push(format!("{} nothing cookie {at}", word(s)));
             let s = g.call(
                 Call::GetNextTeamInfo,
                 &[address_mut(&mut cookie), address_mut(&mut info)],
@@ -647,7 +673,24 @@ fn teams_and_threads(context: &Context) -> Transcript {
             walked.push(format!("again {}", word(s)));
             break;
         }
+        let team = i64::from(info.team);
+        seen.push(t.name("team", team));
+        let rank = match ranks.iter().position(|&id| id == team) {
+            Some(0) => "the lower id",
+            Some(_) => "the higher id",
+            None => "another id",
+        };
+        let at = if i64::from(cookie) == team + 1 {
+            "id + 1".to_owned()
+        } else if cookie > 0 {
+            t.name("team", i64::from(cookie))
+        } else {
+            cookie.to_string()
+        };
+        walked.push(format!("{} {rank} cookie {at}", word(s)));
     }
+    seen.sort();
+    walked.push(format!("teams {}", seen.join(", ")));
     t.note("get_next_team_info: walk", walked.join("; "));
     let mut info: haiku_team_info = zeroed();
     let s = g.call(Call::GetNextTeamInfo, &[8, address_mut(&mut info)]);
@@ -726,7 +769,11 @@ fn teams_and_threads(context: &Context) -> Transcript {
             &[0, address_mut(&mut cookie), address_mut(&mut info)],
         );
         if s != 0 {
-            walked.push(format!("end {} cookie {cookie}", word(s)));
+            walked.push(format!(
+                "end {} cookie {}",
+                word(s),
+                t.name("thread", i64::from(cookie))
+            ));
             break;
         }
         walked.push(format!(
@@ -737,6 +784,7 @@ fn teams_and_threads(context: &Context) -> Transcript {
     }
     t.note("get_next_thread_info: walk", walked.join("; "));
     let mut info: haiku_thread_info = zeroed();
+    cookie = -1;
     let s = g.call(
         Call::GetNextThreadInfo,
         &[0, address_mut(&mut cookie), address_mut(&mut info)],

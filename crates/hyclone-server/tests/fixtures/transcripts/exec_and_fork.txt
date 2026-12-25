@@ -23,4 +23,8 @@ get_team_info: the new image => 0x0 argc 4
 wait_for_fork_unlock: the child, before fork => waiting
 fork: the waiting child => 0x0
 wait_for_fork_unlock: the child, after fork => 0x0
+#
+# No kernel call: team.cpp:fork_team copies the team before the child
+# runs, so no child waits. That no answer comes has no event to wait on:
+# the step is bounded by the harness's REPLY_WAIT (5 s).
 wait_for_fork_unlock: no fork => no reply in 5 s
