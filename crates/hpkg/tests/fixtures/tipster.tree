@@ -1,0 +1,83 @@
+# The tree the C++ server, reading packages with libhpkg's parser
+# (-DHYCLONE_RUST_HPKG=OFF), extracted from tipster-1.1.1-1-x86_64.hpkg
+# into /boot/system; times and attributes from tipster.dump. Recorded
+# with `xtask hpkg-tree` (docs/rust/architecture-cxx-removal.md, D0).
+# One line per fact, tab-separated: <path> dir <mode> | file <mode>
+# <size> <FNV-1a 64> | link <target> | mtime <s> <ns> | attr <name>
+# <type> <size> <FNV-1a 64>. Paths are relative to /boot/system. A file
+# whose contents come from the host (its name, its resolver) is
+# <path> file <mode> host.
+.	dir	551
+.hpkgvfsPackages	dir	551
+.hpkgvfsPackages/tipster-1.1.1-1-x86_64.hpkg	file	444	49334	2efe882558a3ab31
+apps	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
+apps	dir	555
+apps	mtime	1551679116	0
+apps/Tipster	attr	BEOS:APP_FLAGS	1095782470	4	4d25767f9dce13f5
+apps/Tipster	attr	BEOS:APP_SIG	1296649555	26	eab429e89364619c
+apps/Tipster	attr	BEOS:ICON	1447641934	544	a993ae23a6fcadde
+apps/Tipster	attr	BEOS:TYPE	1296649555	35	8aa74765a9181286
+apps/Tipster	file	555	153840	9c0b60e0a31f1747
+apps/Tipster	mtime	1551679116	0
+cache	dir	751
+data	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
+data	dir	555
+data	mtime	1551679116	0
+data/Tipster	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
+data/Tipster	dir	555
+data/Tipster	mtime	1551679116	0
+data/Tipster/tips-de.txt	attr	BEOS:TYPE	1296649555	11	35528c7a4c906b1f
+data/Tipster/tips-de.txt	file	444	6784	4bcbf320de61c714
+data/Tipster/tips-de.txt	mtime	1551604410	0
+data/Tipster/tips-en.txt	attr	BEOS:TYPE	1296649555	11	35528c7a4c906b1f
+data/Tipster/tips-en.txt	file	444	5714	5092a7c1007fb8a2
+data/Tipster/tips-en.txt	mtime	1551604410	0
+data/Tipster/tips-es.txt	attr	BEOS:TYPE	1296649555	11	35528c7a4c906b1f
+data/Tipster/tips-es.txt	file	444	6845	f2fe081d29dd4edd
+data/Tipster/tips-es.txt	mtime	1551604410	0
+data/Tipster/tips-it.txt	attr	BEOS:TYPE	1296649555	11	35528c7a4c906b1f
+data/Tipster/tips-it.txt	file	444	6323	5b13c7057e46f00c
+data/Tipster/tips-it.txt	mtime	1551604410	0
+data/Tipster/tips-pl.txt	attr	BEOS:TYPE	1296649555	11	35528c7a4c906b1f
+data/Tipster/tips-pl.txt	file	444	6385	7a576c5370fe2e65
+data/Tipster/tips-pl.txt	mtime	1551604410	0
+data/deskbar	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
+data/deskbar	dir	555
+data/deskbar	mtime	1551679116	0
+data/deskbar/menu	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
+data/deskbar/menu	dir	555
+data/deskbar/menu	mtime	1551679116	0
+data/deskbar/menu/Applications	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
+data/deskbar/menu/Applications	dir	555
+data/deskbar/menu/Applications	mtime	1551679116	0
+data/deskbar/menu/Applications/Tipster	attr	BEOS:TYPE	1296649555	29	15bc95887b29be00
+data/deskbar/menu/Applications/Tipster	link	../../../../apps/Tipster
+data/deskbar/menu/Applications/Tipster	mtime	1551679116	0
+data/mime_db	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
+data/mime_db	dir	555
+data/mime_db	mtime	1551679116	0
+data/mime_db/application	dir	555
+data/mime_db/application	mtime	998092800	0
+data/mime_db/application/x-vnd.tipster	attr	META:ICON	1447641934	544	a993ae23a6fcadde
+data/mime_db/application/x-vnd.tipster	attr	META:L:STD_ICON	1229147982	1024	8a3cc68dfeb5547d
+data/mime_db/application/x-vnd.tipster	attr	META:M:STD_ICON	1296646990	256	7f612652764465a5
+data/mime_db/application/x-vnd.tipster	attr	META:PPATH	1297110088	32	e0339a1c569a2d5e
+data/mime_db/application/x-vnd.tipster	attr	META:PREF_APP	1297303879	26	eab429e89364619c
+data/mime_db/application/x-vnd.tipster	attr	META:S:DESC	1297302595	8	4246847aba6fe74a
+data/mime_db/application/x-vnd.tipster	attr	META:TYPE	1129534546	26	eab429e89364619c
+data/mime_db/application/x-vnd.tipster	file	444	0	cbf29ce484222325
+data/mime_db/application/x-vnd.tipster	mtime	1551679116	0
+etc	dir	755
+non-packaged	dir	751
+package-links	dir	551
+package-links/tipster-1.1.1-1	dir	551
+package-links/tipster-1.1.1-1/.self	link	../..
+package-links/tipster-1.1.1-1/haiku	link	../..
+packages	dir	751
+packages/tipster-1.1.1-1-x86_64.hpkg	file	644	49334	2efe882558a3ab31
+settings	dir	751
+settings/network	dir	755
+settings/network/hostname	file	644	host
+settings/network/hosts	file	644	host
+settings/network/resolv.conf	file	644	host
+var	dir	751
