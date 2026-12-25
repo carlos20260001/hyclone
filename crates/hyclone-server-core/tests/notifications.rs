@@ -145,6 +145,8 @@ fn elsewhere<R: Send + 'static>(
 /// the area files (without taking them, which the tests do not need).
 struct Registrar {
     shm: PathBuf,
+    /// The lock semaphore the service was registered with.
+    lock: i64,
 }
 
 /// One field of a flat message: its name and, for an `int32` or `int64`,
@@ -206,16 +208,61 @@ fn parse_message(bytes: &[u8]) -> (u32, Vec<(String, Field)>) {
 }
 
 impl Registrar {
+    /// Runs `read` holding the benaphore of the area in `file`, as the
+    /// registrar reads an area (`MessagingArea::Lock` and `Unlock` in
+    /// src/servers/registrar/MessagingArea.cpp). The server writes a
+    /// command's header before its data, under the benaphore
+    /// (`MessagingService::_AllocateCommand` and `SendMessage` in
+    /// src/system/kernel/messaging/MessagingService.cpp), so a reader
+    /// without it can find a command that is not written yet.
+    fn locked<R>(&self, client: &mut Client, file: &std::fs::File, read: impl FnOnce() -> R) -> R {
+        use std::{os::fd::AsRawFd, sync::atomic::AtomicI32};
+        let page = 4096;
+        // SAFETY: a new shared mapping of an open area file; the kernel
+        // chooses the address. It is unmapped below.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(base, libc::MAP_FAILED);
+        // SAFETY: the lock counter is the area's first word: page-aligned,
+        // inside the mapping, which lives until the munmap below, and only
+        // ever accessed atomically, by the server and by this reader.
+        let counter = unsafe { AtomicI32::from_ptr(base.cast()) };
+        if counter.fetch_add(1, Ordering::AcqRel) != 0 {
+            // The server holds it: it releases the lock semaphore when it
+            // lets go and sees this waiter.
+            assert_eq!(client.call(Call::AcquireSem, &[self.lock]), 0);
+        }
+        let result = read();
+        if counter.fetch_add(-1, Ordering::AcqRel) > 1 {
+            assert_eq!(client.call(Call::ReleaseSem, &[self.lock]), 0);
+        }
+        // SAFETY: the mapping made above; `counter` is not used after it.
+        assert_eq!(unsafe { libc::munmap(base, page) }, 0);
+        result
+    }
+
     /// Every command now in the chain that starts with area `first`.
-    fn sent(&self, first: i64) -> Vec<Sent> {
+    fn sent(&self, client: &mut Client, first: i64) -> Vec<Sent> {
         let mut sent = Vec::new();
         let mut area = first;
         for _ in 0..16 {
-            let Ok(file) = std::fs::File::open(self.shm.join(area.to_string())) else {
+            let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(self.shm.join(area.to_string()))
+            else {
                 break;
             };
             let mut bytes = vec![0u8; 16384];
-            file.read_exact_at(&mut bytes, 0).unwrap();
+            self.locked(client, &file, || file.read_exact_at(&mut bytes, 0).unwrap());
             let count = word(&bytes, 16);
             let mut at = usize::try_from(word(&bytes, 20)).unwrap_or(0);
             for _ in 0..count {
@@ -245,10 +292,16 @@ impl Registrar {
     }
 
     /// Waits until `done` holds for what was sent, and returns it.
-    fn wait(&self, first: i64, what: &str, done: impl Fn(&[Sent]) -> bool) -> Vec<Sent> {
+    fn wait(
+        &self,
+        client: &mut Client,
+        first: i64,
+        what: &str,
+        done: impl Fn(&[Sent]) -> bool,
+    ) -> Vec<Sent> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let sent = self.sent(first);
+            let sent = self.sent(client, first);
             if done(&sent) {
                 return sent;
             }
@@ -267,21 +320,27 @@ const SYSTEM_OBJECT_UPDATE: u32 = u32::from_be_bytes(*b"SOUP");
 /// Registers this process as the messaging service; returns the first
 /// area.
 fn register(client: &mut Client) -> i64 {
+    register_with_lock(client).0
+}
+
+/// The same; also returns the lock semaphore.
+fn register_with_lock(client: &mut Client) -> (i64, i64) {
     let lock = client.create_sem(b"msg lock");
     let counter = client.create_sem(b"msg counter");
     let area = client.call(Call::RegisterMessagingService, &[lock, counter]);
     assert!(area > 0, "register_messaging_service: {area}");
-    area
+    (area, lock)
 }
 
 #[test]
 fn system_notifications_reach_the_registrar_once_each() {
     let harness = Harness::new(2);
+    let mut client = harness.client();
+    let (first, lock) = register_with_lock(&mut client);
     let registrar = Registrar {
         shm: harness.shm.clone(),
+        lock,
     };
-    let mut client = harness.client();
-    let first = register(&mut client);
     let port = client.create_port(b"watcher");
     // Watch every thread of this team, and every team's creation.
     assert_eq!(
@@ -315,7 +374,7 @@ fn system_notifications_reach_the_registrar_once_each() {
         );
         me
     });
-    let sent = registrar.wait(first, "three thread events", |s| s.len() >= 3);
+    let sent = registrar.wait(&mut client, first, "three thread events", |s| s.len() >= 3);
     let events: Vec<(i64, i64)> = sent
         .iter()
         .map(|s| {
@@ -338,7 +397,11 @@ fn system_notifications_reach_the_registrar_once_each() {
     );
     elsewhere(&harness.path, |_| ());
     thread::sleep(Duration::from_millis(100));
-    assert_eq!(registrar.sent(first).len(), 3, "nothing after the stop");
+    assert_eq!(
+        registrar.sent(&mut client, first).len(),
+        3,
+        "nothing after the stop"
+    );
 }
 
 #[test]
@@ -376,18 +439,19 @@ fn registration_is_checked_and_goes_with_the_team() {
 #[test]
 fn a_hostile_registrar_cannot_break_the_server() {
     let harness = Harness::new(1);
+    let mut client = harness.client();
+    let (first, lock) = register_with_lock(&mut client);
     let registrar = Registrar {
         shm: harness.shm.clone(),
+        lock,
     };
-    let mut client = harness.client();
-    let first = register(&mut client);
     let port = client.create_port(b"watcher");
     assert_eq!(
         client.call(Call::StartWatchingSystem, &[pid(), 0x04, port, 1]),
         0
     );
     elsewhere(&harness.path, |_| ());
-    registrar.wait(first, "a command", |s| !s.is_empty());
+    registrar.wait(&mut client, first, "a command", |s| !s.is_empty());
     // Garbage in the header: offsets past the area, a huge count.
     let file = std::fs::OpenOptions::new()
         .write(true)
@@ -453,11 +517,12 @@ fn node_of(client: &mut Client, path: &[u8]) -> (i64, i64) {
 #[test]
 fn entries_created_and_removed_on_the_host_are_announced() {
     let harness = Harness::with_vfs(1);
+    let mut client = harness.client();
+    let (first, lock) = register_with_lock(&mut client);
     let registrar = Registrar {
         shm: harness.shm.clone(),
+        lock,
     };
-    let mut client = harness.client();
-    let first = register(&mut client);
     let port = client.create_port(b"node watcher");
     std::fs::create_dir_all(harness.prefix.join("watched")).unwrap();
     let (dev, dir) = node_of(&mut client, b"/watched");
@@ -471,7 +536,7 @@ fn entries_created_and_removed_on_the_host_are_announced() {
         0
     );
     std::fs::write(harness.prefix.join("watched/new"), b"x").unwrap();
-    let sent = registrar.wait(first, "the creation", |s| !s.is_empty());
+    let sent = registrar.wait(&mut client, first, "the creation", |s| !s.is_empty());
     let created = &sent[0];
     assert_eq!(created.what, NODE_MONITOR);
     assert_eq!(created.int("opcode"), Some(1));
@@ -493,7 +558,7 @@ fn entries_created_and_removed_on_the_host_are_announced() {
         i64::from(B_BAD_VALUE)
     );
     std::fs::remove_file(harness.prefix.join("watched/new")).unwrap();
-    let sent = registrar.wait(first, "the removal", |s| s.len() >= 2);
+    let sent = registrar.wait(&mut client, first, "the removal", |s| s.len() >= 2);
     assert_eq!(sent[1].int("opcode"), Some(2));
     assert_eq!(sent[1].int("node"), Some(node));
     assert_eq!(sent[1].targets, [(port32, 6)]);
@@ -505,17 +570,18 @@ fn entries_created_and_removed_on_the_host_are_announced() {
     );
     std::fs::write(harness.prefix.join("watched/later"), b"x").unwrap();
     thread::sleep(Duration::from_millis(200));
-    assert_eq!(registrar.sent(first).len(), 2);
+    assert_eq!(registrar.sent(&mut client, first).len(), 2);
 }
 
 #[test]
 fn a_watched_symlink_does_not_reach_its_target() {
     let harness = Harness::with_vfs(2);
+    let mut client = harness.client();
+    let (first, lock) = register_with_lock(&mut client);
     let registrar = Registrar {
         shm: harness.shm.clone(),
+        lock,
     };
-    let mut client = harness.client();
-    let first = register(&mut client);
     let port = client.create_port(b"node watcher");
     let outside = harness.dir.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
@@ -530,7 +596,7 @@ fn a_watched_symlink_does_not_reach_its_target() {
     std::fs::write(outside.join("secret"), b"x").unwrap();
     thread::sleep(Duration::from_millis(200));
     assert!(
-        registrar.sent(first).is_empty(),
+        registrar.sent(&mut client, first).is_empty(),
         "the host directory was watched"
     );
 }
@@ -538,11 +604,12 @@ fn a_watched_symlink_does_not_reach_its_target() {
 #[test]
 fn mounts_are_announced_and_watches_are_bounded_per_team() {
     let harness = Harness::with_vfs(2);
+    let mut client = harness.client();
+    let (first, lock) = register_with_lock(&mut client);
     let registrar = Registrar {
         shm: harness.shm.clone(),
+        lock,
     };
-    let mut client = harness.client();
-    let first = register(&mut client);
     let port = client.create_port(b"volume watcher");
     assert_eq!(
         client.call(Call::StartWatching, &[-1, -1, WATCH_MOUNT, port, 0]),
@@ -566,7 +633,7 @@ fn mounts_are_announced_and_watches_are_bounded_per_team() {
     );
     assert!(mounted > 0);
     assert_eq!(client.call(Call::Unmount, &[address(b"/mnt"), 4, 0]), 0);
-    let sent = registrar.wait(first, "mount and unmount", |s| s.len() >= 2);
+    let sent = registrar.wait(&mut client, first, "mount and unmount", |s| s.len() >= 2);
     assert_eq!(sent[0].int("opcode"), Some(6));
     assert_eq!(sent[0].int("new device"), Some(mounted));
     assert_eq!(sent[1].int("opcode"), Some(7));
