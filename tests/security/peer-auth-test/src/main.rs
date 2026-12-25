@@ -53,7 +53,9 @@ fn fill_buffer() {
 }
 
 fn buffer_intact() -> bool {
-    BUFFER.iter().all(|byte| byte.load(Ordering::SeqCst) == CANARY)
+    BUFFER
+        .iter()
+        .all(|byte| byte.load(Ordering::SeqCst) == CANARY)
 }
 
 /// The buffer's address, as the integer that goes on the wire.
@@ -226,7 +228,11 @@ fn victim() -> ExitCode {
         return ExitCode::from(2);
     }
     let answer = if buffer_intact() { b"I" } else { b"C" };
-    if stdout.write_all(answer).and_then(|()| stdout.flush()).is_err() {
+    if stdout
+        .write_all(answer)
+        .and_then(|()| stdout.flush())
+        .is_err()
+    {
         return ExitCode::from(2);
     }
     ExitCode::SUCCESS
@@ -254,7 +260,11 @@ fn fake_pid(socket: &Path, checks: &mut Checks, expect_vulnerable: bool) {
     };
 
     let connect_result = connect_as(&mut stream, victim.pid, victim.pid);
-    let info_result = call(&mut stream, Call::GetThreadInfo, [victim.pid, victim.address]);
+    let info_result = call(
+        &mut stream,
+        Call::GetThreadInfo,
+        [victim.pid, victim.address],
+    );
     drop(stream);
     let pid = victim.pid;
     let intact = victim.finish();
@@ -402,7 +412,11 @@ fn main() -> ExitCode {
     let failures = checks.failures;
     println!(
         "{} ({failures} failed)",
-        if failures == 0 { "ALL PASSED" } else { "FAILURES" }
+        if failures == 0 {
+            "ALL PASSED"
+        } else {
+            "FAILURES"
+        }
     );
     if failures == 0 {
         ExitCode::SUCCESS

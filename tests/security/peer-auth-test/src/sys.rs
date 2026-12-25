@@ -15,8 +15,20 @@ pub fn gettid() -> i64 {
 /// `ptrace_scope=1`: the stand-in for the capabilities upstream installed.
 pub fn allow_any_ptracer() -> io::Result<()> {
     // SAFETY: PR_SET_PTRACER reads only its integer arguments.
-    let status = unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, UNUSED, UNUSED, UNUSED) };
-    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    let status = unsafe {
+        libc::prctl(
+            libc::PR_SET_PTRACER,
+            libc::PR_SET_PTRACER_ANY,
+            UNUSED,
+            UNUSED,
+            UNUSED,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Names process `pid` as this one's ptracer, as an honest client does for
@@ -26,5 +38,9 @@ pub fn allow_ptracer(pid: i64) -> io::Result<()> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "negative pid"))?;
     // SAFETY: PR_SET_PTRACER reads only its integer arguments.
     let status = unsafe { libc::prctl(libc::PR_SET_PTRACER, pid, UNUSED, UNUSED, UNUSED) };
-    if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
