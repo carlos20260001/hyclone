@@ -14,8 +14,9 @@
 //! into the fixtures the Rust tests compare against. With `--check`, nothing is
 //! written: the command fails if regenerating would change a file.
 //!
-//! The package fixtures are frozen: `fixtures` checks that they agree with
-//! each other and, while `libhpkg/` is still in the tree, regenerates
+//! The package fixtures are frozen: `fixtures` checks them against their
+//! reviewed pin list (`crates/hpkg/tests/fixtures/PINNED.sha256`) and each
+//! other and, while `libhpkg/` is still in the tree, regenerates
 //! `tipster.dump` with it. `hpkg-tree <extracted system directory>` prints
 //! the golden tree manifest of the test package from a tree the libhpkg
 //! C++ server extracted. Both libhpkg paths go with libhpkg in milestone D2
@@ -349,13 +350,17 @@ fn fixtures(check: bool) -> Result<(), String> {
 
 /// The frozen package fixtures of `crates/hpkg/tests/fixtures`, all
 /// recorded with libhpkg: the test package's dump (`tipster.dump`, read by
-/// `crates/hpkg/tests/reader.rs`), its golden block sums
-/// (`dumps/*.sums`, read by `tests/hpkg/parity.sh`) and its golden tree
-/// manifest (`tipster.tree`, read by `crates/hyclone-vfs/tests/
-/// extraction.rs`). They must agree with each other: the dump's block sums
-/// are the golden's, and every file and attribute of the manifest has the
-/// size and hash its entry has in the dump. While `libhpkg/` is in the tree
-/// the dump is also regenerated with it (removed in D2, with libhpkg).
+/// `crates/hpkg/tests/reader.rs`), the compressed dumps of the test and
+/// prefix packages (`dumps/`, read by `tests/hpkg/parity.sh`) and the
+/// golden tree manifest (`tipster.tree`, read by `crates/hyclone-vfs/
+/// tests/extraction.rs`).
+///
+/// Every file there, the fuzz corpus aside, must be listed with its sha256
+/// in `PINNED.sha256`, which is only changed by hand, with a review and a
+/// stated reason; xtask never writes it. Every file and attribute of the
+/// tree manifest must also have the size and hash its entry has in the
+/// dump. While `libhpkg/` is in the tree the dump is also regenerated with
+/// it (removed in D2, with libhpkg).
 fn hpkg_fixtures(root: &Path, check: bool) -> Result<(), String> {
     let fixtures = root.join("crates/hpkg/tests/fixtures");
     let package = fixtures.join("tipster-1.1.1-1-x86_64.hpkg");
@@ -365,21 +370,9 @@ fn hpkg_fixtures(root: &Path, check: bool) -> Result<(), String> {
     } else {
         println!("libhpkg is gone: tipster.dump is frozen");
     }
+    check_pinned(&fixtures)?;
+
     let dump = fs::read_to_string(&dump_path).map_err(|e| format!("tipster.dump: {e}"))?;
-
-    let sums_path = fixtures.join("dumps/tipster-1.1.1-1-x86_64.hpkg.sums");
-    let sums =
-        fs::read_to_string(&sums_path).map_err(|e| format!("{}: {e}", sums_path.display()))?;
-    let bytes = fs::read(&package).map_err(|e| format!("{}: {e}", package.display()))?;
-    let expected = dump_sums(&bytes, &dump)?;
-    if sums != expected {
-        return Err(format!(
-            "{} does not match tipster.dump: the frozen fixtures disagree",
-            sums_path.display()
-        ));
-    }
-    println!("agrees with tipster.dump: {}", sums_path.display());
-
     let tree_path = fixtures.join("tipster.tree");
     let tree =
         fs::read_to_string(&tree_path).map_err(|e| format!("{}: {e}", tree_path.display()))?;
@@ -427,24 +420,83 @@ fn hpkg_fixtures(root: &Path, check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The block sums `tests/hpkg/parity.sh` records for `package` whose dump
-/// is `dump`.
-fn dump_sums(package: &[u8], dump: &str) -> Result<String, String> {
-    let mut out = format!(
-        "package {} {}\nlines {}\n",
-        sha256(package.to_vec())?,
-        package.len(),
-        dump.lines().count()
-    );
-    let lines: Vec<&str> = dump.split_inclusive('\n').collect();
-    for (i, block) in lines.chunks(256).enumerate() {
-        out.push_str(&format!(
-            "{} {}\n",
-            i * 256 + 1,
-            sha256(block.concat().into_bytes())?
+/// Checks every golden fixture below `fixtures` against `PINNED.sha256`:
+/// each file listed, each listed file present, each sha256 the same.
+/// Reports every mismatch.
+fn check_pinned(fixtures: &Path) -> Result<(), String> {
+    let pinned_path = fixtures.join("PINNED.sha256");
+    let pinned =
+        fs::read_to_string(&pinned_path).map_err(|e| format!("{}: {e}", pinned_path.display()))?;
+    let mut listed = std::collections::BTreeMap::new();
+    for line in pinned
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let (hash, name) = line
+            .split_once("  ")
+            .ok_or_else(|| format!("{}: {line:?}", pinned_path.display()))?;
+        if listed.insert(name.to_owned(), hash.to_owned()).is_some() {
+            return Err(format!("{}: {name} listed twice", pinned_path.display()));
+        }
+    }
+    let mut present = Vec::new();
+    list_files(fixtures, fixtures, &mut present)?;
+    let mut problems = Vec::new();
+    for name in &present {
+        let bytes = fs::read(fixtures.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        let hash = sha256(bytes)?;
+        match listed.remove(name) {
+            None => problems.push(format!("not pinned: {name} ({hash})")),
+            Some(want) if want != hash => {
+                problems.push(format!("changed: {name}: pinned {want}, now {hash}"));
+            }
+            Some(_) => {}
+        }
+    }
+    for name in listed.keys() {
+        problems.push(format!("pinned but missing: {name}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "{} does not match the fixtures (changing it needs a review and a reason):\n  {}",
+            pinned_path.display(),
+            problems.join("\n  ")
         ));
     }
-    Ok(out)
+    println!(
+        "pinned: {} files match {}",
+        present.len(),
+        pinned_path.display()
+    );
+    Ok(())
+}
+
+/// The files below `dir`, relative to `root`, sorted; the fuzz corpus and
+/// the pin list itself left out.
+fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let mut children: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    children.sort();
+    for path in children {
+        let name = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or("a fixture path that is not UTF-8")?
+            .to_owned();
+        if name == "fuzz" || name == "PINNED.sha256" {
+            continue;
+        }
+        if path.is_dir() {
+            list_files(root, &path, out)?;
+        } else {
+            out.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// The sha256 of `data`, in hex, from coreutils' `sha256sum`.
@@ -646,8 +698,7 @@ fn hpkg_tree(system: &Path) -> Result<(), String> {
 /// Paths of an extracted `/boot/system` that the manifest leaves out, each
 /// for the reason `crates/hyclone-vfs/tests/extraction.rs` gives.
 fn left_out(path: &str) -> bool {
-    path == ".hyclone.pkgfsattrs"
-        || path.starts_with(".hyclone.pkgfsattrs/")
+    path.starts_with(".hyclone.pkgfsattrs/")
         || matches!(path, "etc/passwd" | "etc/group" | "etc/shadow")
 }
 

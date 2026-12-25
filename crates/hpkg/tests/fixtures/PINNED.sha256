@@ -1,0 +1,46 @@
+# The sha256 of every golden fixture in this directory (the fuzz corpus
+# aside), checked by `xtask fixtures --check`. The goldens were recorded
+# once with libhpkg, the independent C++ reader, which milestone D2 of
+# docs/rust/architecture-cxx-removal.md deletes; after that they cannot be
+# recorded again. A test that fails against them is a bug in the Rust
+# reader until shown otherwise.
+#
+# Changing this list needs a review and a reason stated in the commit:
+# which fixture, why the old one was wrong, and the source (the package
+# format or the kernel sources) that shows the new one is right. Never
+# update it to make a failing test pass. xtask never writes it.
+cdf0bbd4d989d437bc4a1f7cdb7e7d1db507627bfd7e4fe5a22b63efbd6ac552  dumps/airos_release-20261208.1138-1-x86_64.hpkg.dump.deflate
+ff2eb8367bd4535b29c96fb5c5e221806b2d2c33e96ea14b807549091b8f4114  dumps/bash-5.3.015-1-x86_64.hpkg.dump.deflate
+cdc10431b7defb57f7d56189a5616624e73b88336237ee72cc5a676167f1a20b  dumps/bzip2-1.0.8-3-x86_64.hpkg.dump.deflate
+28632ed5a87eec7d51047b04a55b4a67b59a085e2a2d7a2e61f4d858bf74de3f  dumps/ca_root_certificates-2026_07_16-1-any.hpkg.dump.deflate
+2aa7fea6e0b1571a415b5761e9b8b823a04c0ffee54cfdfd119e5f7264be9a43  dumps/coreutils-9.11-2-x86_64.hpkg.dump.deflate
+88cd013e5aea7ac42fdbec914512b85f02f5970edc26ca28d93a375625f86d6c  dumps/expat-2.11.0-1-x86_64.hpkg.dump.deflate
+800b9fa8ea25f2eb8bcda0c9e0ea9bc89bf5bd9c131392d5eb1964b8b8fd35db  dumps/fontconfig-2.18.2-2-x86_64.hpkg.dump.deflate
+1a38555bfea4131accec288cecc924ff0506e5c4130cae276a8fc8dd949ba771  dumps/freetype-2.14.3-1-x86_64.hpkg.dump.deflate
+0e57de4bc2ba640da90774eceaac1126ea25ae0b13249a7918579221bb0d8029  dumps/gawk-5.3.0-1-x86_64.hpkg.dump.deflate
+699a08c23e74a08775a22d33fbe9396fb33b36cd9eb9bf91c601d511f32659f1  dumps/gcc_syslibs-13.3.0_2023_08_10-6-x86_64.hpkg.dump.deflate
+2525f94698359ecd00f18cf16aa36017fea9f006e0eff7dbfc046ece9cf3ecc4  dumps/gettext_libintl-1.0-1-x86_64.hpkg.dump.deflate
+fe3e33697592a5865ca49a05cd09b79535eaea5a60364020f109b9a547e1168c  dumps/graphite2-1.3.14-4-x86_64.hpkg.dump.deflate
+fb648440a6a593bb44d323fdb6bf26d8aba0557aedbc8f679605ef8e39194a9d  dumps/gzip-1.14-1-x86_64.hpkg.dump.deflate
+84328354b92e2fb481a47282b7f10ece3e65bac91ffdfbc62162750252919df2  dumps/haiku-r1~beta6_hrev60207_3540-1-x86_64.hpkg.dump.deflate
+bb5ae0e507ae700ad7898849eac28ac0908e6a0ef782230878bb5ff12c347b7d  dumps/haiku_datatranslators-r1~beta6_hrev60207_3535-1-x86_64.hpkg.dump.deflate
+0f775bb6ba38d3e35c17bea57699d7e3cad8c39b353790e1e314e374d2fa4231  dumps/harfbuzz-14.2.0-1-x86_64.hpkg.dump.deflate
+e8b1de036e1feb9097aab9cc2eb379485ccf9903abd102639ec3dd08054e8ac9  dumps/icu74-74.1-6-x86_64.hpkg.dump.deflate
+5d52f0561c7d54eea0bf1a92c403ca0fd2faf72e985f1392daad0df3dcb4ee3b  dumps/libedit-20260512_3.1-1-x86_64.hpkg.dump.deflate
+57a1243c4afabf226f7a1948cd19c44e54e1114618a1c8b5c3cee45e2b0185fb  dumps/libiconv-1.18-1-x86_64.hpkg.dump.deflate
+5bdc3d01637d6ddd2a6d9aea56a4416d0a84e2aa48d310620ab6e857df0b698a  dumps/libpng16-1.6.53-1-x86_64.hpkg.dump.deflate
+34f96e7c04439362f5fcc68c5028eaf358387d111f1e5e28f5c00ac1455aa614  dumps/libxml2-2.15.3-1-x86_64.hpkg.dump.deflate
+681496b1462bed40bb84994868f3c5ac01ff94a4685975e22c7c8d894faafa7f  dumps/ncurses6-6.6-1-x86_64.hpkg.dump.deflate
+193428fcc62d1713db8152bcbd79d99a39fc037190a1821cd4975f8d9a7754a1  dumps/noto-20260201-1-any.hpkg.dump.deflate
+5874fc6326572c49fb89d3606c7e346c58449e0640f73dccb7362aef635f9a0e  dumps/noto_sans_cjk_jp-2.004-2-any.hpkg.dump.deflate
+6f5094ab0032c747c3dea3bc87041a31f78f2445e386fb628900bbbc39333c55  dumps/openssl3-3.5.7-1-x86_64.hpkg.dump.deflate
+e9923dc6533ad9cc385ddbec9e60a897e82b61e9a8c12afbafa7edbf16b1a0fd  dumps/packages.sha256
+e523bfc75351e09890f2953cdfe6d065230057bb728bcac47a5aa670661074a7  dumps/readline-8.3.003-1-x86_64.hpkg.dump.deflate
+8c3540a355387c691cbbb5e38e872450282c7dbfb3fe41c2ad451d37a691c8ee  dumps/tar-1.35-2-x86_64.hpkg.dump.deflate
+9778e0366f74f5cca628b00de81bdd43ef5cb58170750db47d78a923ba15df02  dumps/tipster-1.1.1-1-x86_64.hpkg.dump.deflate
+d59bd14f7423c64c918752b700728f414fc13dbddcf87f1bbab2068304ade579  dumps/unzip-6.10c23-6-x86_64.hpkg.dump.deflate
+2bb33fb3b7c3c681d6380608dd5b64e3f587790f0de3138695cea34cd6efff0b  dumps/zlib-1.3.2-1-x86_64.hpkg.dump.deflate
+f144dbdffdf685eb87feb354736e1fddf27726494f8711f92f8675ddb987073f  dumps/zstd-1.5.6-2-x86_64.hpkg.dump.deflate
+549f8cb55b66da092e99c07bdd0d1ebb8d1d945169c4390ca0135807b3cbffc1  tipster-1.1.1-1-x86_64.hpkg
+6965384f63ee3f30c973d6779dd911b8e7df9179ff5a3b7aeb6038b9a86c0062  tipster.dump
+bcafa3fe7fe421a8fb62767b84cd3782d6c6f3e6dc04236f96fe849791f33bdd  tipster.tree
