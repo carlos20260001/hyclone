@@ -350,7 +350,7 @@ fn fixtures(check: bool) -> Result<(), String> {
 
 /// The frozen package fixtures of `crates/hpkg/tests/fixtures`, all
 /// recorded with libhpkg: the test package's dump (`tipster.dump`, read by
-/// `crates/hpkg/tests/reader.rs`), the compressed dumps of the test and
+/// `crates/hpkg/tests/reader.rs`), the plain-text dumps of the test and
 /// prefix packages (`dumps/`, read by `tests/hpkg/parity.sh`) and the
 /// golden tree manifest (`tipster.tree`, read by `crates/hyclone-vfs/
 /// tests/extraction.rs`).

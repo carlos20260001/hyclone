@@ -1,10 +1,11 @@
 #!/bin/sh
 # Checks the Rust package reader against golden dumps of real packages.
 #
-# The goldens (crates/hpkg/tests/fixtures/dumps/<package file>.dump.deflate)
-# are the canonical dumps (crates/hpkg/tests/common/mod.rs) that libhpkg,
-# the independent C++ reader, printed through xtask/cpp/hpkg_dump.cpp,
-# compressed with raw deflate. When recorded, libhpkg's dumps agreed line
+# The goldens (crates/hpkg/tests/fixtures/dumps/<package file>.dump) are
+# plain text: a header line naming the reader and commit they were
+# recorded with, then the canonical dump (crates/hpkg/tests/common/mod.rs)
+# that libhpkg, the independent C++ reader, printed through
+# xtask/cpp/hpkg_dump.cpp, byte for byte. When recorded, libhpkg's dumps agreed line
 # for line with the Rust reader's. dumps/packages.sha256 names the exact
 # package file each golden was recorded from. crates/hpkg/tests/fixtures/
 # PINNED.sha256 pins every golden (`xtask fixtures --check`).
@@ -16,10 +17,10 @@
 # package the reader fails on is a failure. No package at all is a failure.
 #
 # usage: parity.sh <Rust hpkg-dump> <file or directory>...
-#        parity.sh --record <libhpkg dumper> <Rust hpkg-dump> <file or directory>...
+#        parity.sh --record <libhpkg dumper> <file or directory>...
 #
-# --record writes the goldens instead of checking: the dumps are libhpkg's,
-# and the Rust tool only compresses them. It was run once, on 2026-12-25,
+# --record writes the goldens with the libhpkg dumper instead of checking,
+# heading each with the commit checked out. It was run once, on 2026-12-25,
 # with libhpkg's dumper built as xtask builds it (without
 # HpkgFileExtractorRust.cpp), on crates/hpkg/tests/fixtures/
 # tipster-1.1.1-1-x86_64.hpkg and the 30 packages that
@@ -29,18 +30,14 @@
 set -u
 record=0
 if [ "${1:-}" = --record ]; then record=1; shift; fi
-if [ $record -eq 1 ]; then
-    [ $# -ge 3 ] || { echo "usage: parity.sh --record <libhpkg dumper> <Rust hpkg-dump> <file or directory>..." >&2; exit 2; }
-    dumper=$1
-    shift
-fi
 if [ $# -lt 2 ]; then
-    echo "usage: parity.sh <Rust hpkg-dump> <file or directory>..." >&2
+    echo "usage: parity.sh [--record <libhpkg dumper> | <Rust hpkg-dump>] <file or directory>..." >&2
     exit 2
 fi
 tool=$1
 shift
-goldens=$(cd "$(dirname "$0")/../.." && pwd)/crates/hpkg/tests/fixtures/dumps
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+goldens=$repo/crates/hpkg/tests/fixtures/dumps
 list=$goldens/packages.sha256
 work=$(mktemp -d "${TMPDIR:-/tmp}/hpkgparity.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
@@ -53,10 +50,11 @@ same=0 different=0 unreadable=0 missing=0
 while read -r package; do
     name=$(basename "$package")
     sum=$(sha256sum <"$package" | cut -d' ' -f1)
-    golden=$goldens/$name.dump.deflate
+    golden=$goldens/$name.dump
     if [ $record -eq 1 ]; then
-        if "$dumper" "$package" >"$work/dump" 2>"$work/err" \
-            && "$tool" --deflate <"$work/dump" >"$golden"; then
+        if "$tool" "$package" >"$work/dump" 2>"$work/err"; then
+            { echo "# recorded with libhpkg's dumper (xtask/cpp/hpkg_dump.cpp) at $(git -C "$repo" rev-parse HEAD)"
+              cat "$work/dump"; } >"$golden"
             echo "$sum  $name" >>"$work/recorded"
             echo "recorded: $name ($(wc -l <"$work/dump") lines)"
             same=$((same + 1))

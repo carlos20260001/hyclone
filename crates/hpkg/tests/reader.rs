@@ -30,17 +30,18 @@ fn same_dump_as_the_cpp_reader() {
     );
 }
 
-/// The compressed golden `tests/hpkg/parity.sh` checks the test package
-/// against is this test's dump, so the two goldens cannot drift apart.
+/// The golden `tests/hpkg/parity.sh` checks the test package against is
+/// this test's dump after its one header line, so the two cannot drift
+/// apart.
 #[test]
 fn the_parity_golden_is_the_same_dump() {
-    let stored = include_bytes!("fixtures/dumps/tipster-1.1.1-1-x86_64.hpkg.dump.deflate");
-    let golden = miniz_oxide::inflate::decompress_to_vec_with_limit(stored, 1 << 24).unwrap();
-    assert_same_lines(
-        std::str::from_utf8(&golden).unwrap(),
-        CPP_DUMP,
-        "the parity golden (against tipster.dump)",
+    let golden = include_str!("fixtures/dumps/tipster-1.1.1-1-x86_64.hpkg.dump");
+    let (header, dump) = golden.split_once('\n').unwrap();
+    assert!(
+        header.starts_with("# recorded with libhpkg's dumper"),
+        "{header}"
     );
+    assert_eq!(dump, CPP_DUMP, "the parity golden (against tipster.dump)");
 }
 
 #[test]
