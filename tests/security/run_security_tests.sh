@@ -49,13 +49,21 @@ stop_server() {
     SERVER_PID=
 }
 
-# refuses <description> <runtime dir>: the server must exit with an error
-# within 10 s instead of serving.
+# refuses <description> <runtime dir>: the server must exit with its refusal
+# status within 10 s instead of serving. Both servers refuse an unsafe
+# runtime directory by returning 1 from main: the Rust one ExitCode::FAILURE
+# (crates/hyclone-server/src/main.rs, main: RuntimeDir::open, prepare_shm and
+# listen), the C++ one "return 1" (hyclone_server/main.cpp, main: after
+# server_init_runtime_dir; hyclone_server/sys/linux/server_main.cpp,
+# server_main: the socket). Any other status is a crash (134 an abort or a
+# panic, 139 a segfault), a missing binary (126, 127) or the timeout (124),
+# not a refusal.
+REFUSAL_STATUS=1
 refuses() {
     HPREFIX="$WORK/prefix" HYCLONE_RUNTIME_DIR="$2" \
         timeout 10 "$SERVER" --foreground >"$WORK/refuse.log" 2>&1
     status=$?
-    if [ $status -ne 0 ] && [ $status -ne 124 ] && [ ! -S "$2/server.sock" ]; then
+    if [ $status -eq $REFUSAL_STATUS ] && [ ! -S "$2/server.sock" ]; then
         pass "$1"
     else
         fail "$1 (exit status $status)"
@@ -65,12 +73,16 @@ refuses() {
 
 # --- F1: no capabilities ----------------------------------------------------
 
-if command -v getcap >/dev/null 2>&1; then
-    if [ -z "$(getcap "$SERVER" 2>/dev/null)" ]; then
-        pass "the server binary has no file capabilities"
-    else
-        fail "the server binary has file capabilities: $(getcap "$SERVER")"
-    fi
+# A missing tool or a failing run is a failure, not a skipped check.
+if ! command -v getcap >/dev/null 2>&1; then
+    fail "the file capabilities cannot be checked: getcap is not installed"
+elif ! filecaps=$(getcap "$SERVER" 2>"$WORK/getcap.err"); then
+    fail "the file capabilities cannot be checked: getcap failed"
+    sed 's/^/    /' "$WORK/getcap.err"
+elif [ -z "$filecaps" ]; then
+    pass "the server binary has no file capabilities"
+else
+    fail "the server binary has file capabilities: $filecaps"
 fi
 
 # --- F3: the runtime directory ----------------------------------------------
@@ -152,12 +164,17 @@ refuses "a non-socket file at the socket path is refused" "$WORK/run-file/hyclon
     || fail "the file at the socket path was removed"
 
 # The binary does not call mount(2) and friends at all.
-if command -v nm >/dev/null 2>&1; then
-    if nm -D --undefined-only "$SERVER" | grep -Eq ' (mount|umount|umount2|fsopen|fsmount|move_mount)(@|$)'; then
-        fail "the server binary imports mount functions"
-    else
-        pass "the server binary imports no mount functions"
-    fi
+# nm's output goes to a file first, so that a failing nm is not read as
+# "no mount functions".
+if ! command -v nm >/dev/null 2>&1; then
+    fail "the imports cannot be checked: nm is not installed"
+elif ! nm -D --undefined-only "$SERVER" >"$WORK/imports" 2>"$WORK/nm.err"; then
+    fail "the imports cannot be checked: nm failed"
+    sed 's/^/    /' "$WORK/nm.err"
+elif grep -Eq ' (mount|umount|umount2|fsopen|fsmount|move_mount)(@|$)' "$WORK/imports"; then
+    fail "the server binary imports mount functions"
+else
+    pass "the server binary imports no mount functions"
 fi
 
 echo

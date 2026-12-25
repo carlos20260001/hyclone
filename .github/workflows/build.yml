@@ -25,7 +25,8 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libgmp-dev zlib1g-dev libzstd-dev openssl python3
+          # libcap2-bin: getcap for the security suite, which fails without it.
+          sudo apt-get install -y cmake ninja-build libgmp-dev zlib1g-dev libzstd-dev openssl python3 libcap2-bin
 
       - name: Build the host side
         run: |
@@ -37,6 +38,26 @@ jobs:
       - name: Tests
         run: |
           TMPDIR=/tmp ctest --test-dir build-host --output-on-failure
+
+      - name: The Rust tests that compare with the C++ server
+        # The differential tests (crates/hyclone-server/tests/differential*.rs),
+        # requests.rs and extraction.rs compare with the C++ server only when
+        # HYCLONE_CXX_SERVER names it; without it they return early and pass.
+        # The reference is a C++ server built with HYCLONE_RUST_HPKG=OFF: the
+        # default (ON) one reads packages with the Rust reader, so
+        # extraction.rs would compare that reader with itself.
+        env:
+          HYCLONE_CXX_SERVER: ${{ github.workspace }}/build-host-libhpkg/hyclone_server/hyclone_server
+        run: |
+          cmake -S . -B build-host-libhpkg -G Ninja -DHYCLONE_BUILD_GUEST=OFF \
+            -DHYCLONE_RUST_HPKG=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          ninja -C build-host-libhpkg hyclone_server
+          # libhpkg's parser, not the Rust one.
+          nm -C "$HYCLONE_CXX_SERVER" > cxx-server-symbols.txt
+          if grep -q hyclone_hpkg_open cxx-server-symbols.txt; then echo "::error::the reference server reads packages with the Rust reader"; exit 1; fi
+          TMPDIR=/tmp cargo test --locked --offline --no-fail-fast -p hyclone-server --test 'differential*'
+          TMPDIR=/tmp cargo test --locked --offline --no-fail-fast -p hyclone-server-core --test requests
+          TMPDIR=/tmp cargo test --locked --offline --no-fail-fast -p hyclone-vfs --test extraction
 
       - name: Tests with the Rust package reader
         run: |
@@ -74,7 +95,8 @@ jobs:
           sudo apt-get update
           # libclang for bindgen; gmp, zlib and zstd for the C++ package
           # reader that xtask compiles to check the hpkg fixture.
-          sudo apt-get install -y libclang-19-dev g++ libgmp-dev zlib1g-dev libzstd-dev
+          # libcap2-bin: getcap for the security suite, which fails without it.
+          sudo apt-get install -y libclang-19-dev g++ libgmp-dev zlib1g-dev libzstd-dev libcap2-bin
 
       - name: Format
         run: |
@@ -85,7 +107,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked --offline --keep-going -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace --locked --offline
+        # --no-fail-fast: a failing test binary does not hide the ones after it.
+        run: cargo test --workspace --locked --offline --no-fail-fast
 
       - name: The Rust server passes the phase 1 security suite
         run: |
@@ -105,6 +128,35 @@ jobs:
         run: |
           ./xtask/run.sh bindgen --check
           ./xtask/run.sh fixtures --check
+
+  deny:
+    # cargo deny, as tools/run-checks.sh deny runs it in the checks image:
+    # known vulnerabilities, licences, crate sources and wildcards
+    # (deny.toml). The tool and the RustSec database are fetched at the
+    # image's pins (tools/airos-objects/Containerfile.checks), so CI and the
+    # local check use the same versions; the check itself runs offline.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install cargo-deny and the advisory database at the image's pins
+        run: |
+          pin() { v=$(sed -n "s/^ARG $1=//p" tools/airos-objects/Containerfile.checks); [ -n "$v" ] || { echo "::error::no pin $1"; exit 1; }; echo "$v"; }
+          # The toolchain the image builds cargo-deny with ("cargo +<version> install").
+          toolchain=$(sed -n 's/.*cargo +\([0-9.]*\) install .*CARGO_DENY_VERSION.*/\1/p' tools/airos-objects/Containerfile.checks)
+          [ -n "$toolchain" ] || { echo "::error::no cargo-deny toolchain in Containerfile.checks"; exit 1; }
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo +"$toolchain" install --locked --version "$(pin CARGO_DENY_VERSION)" --root "$RUNNER_TEMP/checks" cargo-deny
+          echo "$RUNNER_TEMP/checks/bin" >> "$GITHUB_PATH"
+          # deny.toml's db-path; cargo-deny names the directory after the URL.
+          db=$(pin ADVISORY_DB_DIR)
+          sudo mkdir -p /opt/advisory-dbs && sudo chown "$(id -u)" /opt/advisory-dbs
+          git init -q "$db" && git -C "$db" fetch -q --depth 1 https://github.com/rustsec/advisory-db "$(pin ADVISORY_DB_COMMIT)" \
+            && git -C "$db" checkout -q --detach FETCH_HEAD
+
+      - name: cargo deny
+        run: cargo deny --offline check
 
   guest:
     # The whole build: guest objects from the pinned system tree and
@@ -127,7 +179,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y git nasm bc autoconf automake texinfo flex bison gawk \
-            build-essential unzip wget zip zlib1g-dev libzstd-dev xorriso libtool python3 \
+            build-essential unzip wget zip zlib1g-dev libzstd-dev xorriso libtool python3 libcap2-bin \
             cmake libgmp-dev libmpfr-dev libmpc-dev
 
       - name: Cached guest objects
@@ -177,10 +229,23 @@ jobs:
           export HYCLONE_RUNTIME_DIR=/tmp/hcrun/hyclone HPREFIX=$PWD/hprefix HPATH=/boot/system/bin
           install/bin/hyclone_server --foreground > server.log 2>&1 &
           for i in $(seq 100); do [ -S /tmp/hcrun/hyclone/server.sock ] && break; sleep 0.1; done
-          timeout 120 install/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out.txt
+          # The loader's own status counts, not tee's: a crash, or the
+          # timeout (124) after the line was printed, fails the step.
+          status=0
+          set -o pipefail
+          timeout 120 install/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out.txt || status=$?
+          set +o pipefail
+          if [ $status -ne 0 ]; then echo "::error::the loader exited with status $status (124: the timeout)"; exit 1; fi
           grep -q "hello from bash" out.txt
-          ! grep -q "fatal stub" server.log
-          kill $! || true
+          # A negated command does not stop a bash -e script: test explicitly.
+          if grep "fatal stub" server.log; then echo "::error::a fatal stub was hit (server.log)"; exit 1; fi
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server.log)"; exit 1; fi
 
       - name: The system servers start and keep running (G1)
         run: |
@@ -204,10 +269,23 @@ jobs:
           export HYCLONE_RUNTIME_DIR=/tmp/hcrun-rs/hyclone HPREFIX=$PWD/hprefix-rs HPATH=/boot/system/bin
           install-rust-server/bin/hyclone_server --foreground > server-rs.log 2>&1 &
           for i in $(seq 300); do [ -S /tmp/hcrun-rs/hyclone/server.sock ] && break; sleep 0.1; done
-          timeout 120 install-rust-server/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash; id -un' | tee out-rs.txt
+          # The loader's own status counts, not tee's: a crash, or the
+          # timeout (124) after the line was printed, fails the step.
+          status=0
+          set -o pipefail
+          timeout 120 install-rust-server/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash; id -un' | tee out-rs.txt || status=$?
+          set +o pipefail
+          if [ $status -ne 0 ]; then echo "::error::the loader exited with status $status (124: the timeout)"; exit 1; fi
           grep -q "hello from bash" out-rs.txt
-          ! grep -q "fatal stub" server-rs.log
-          kill $! || true
+          # A negated command does not stop a bash -e script: test explicitly.
+          if grep "fatal stub" server-rs.log; then echo "::error::a fatal stub was hit (server-rs.log)"; exit 1; fi
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server-rs.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server-rs.log)"; exit 1; fi
           cp -a hprefix-rust hprefix-rs-g1
           DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-server $PWD/hprefix-rs-g1
           # A restart with nothing changed writes nothing.
@@ -226,12 +304,25 @@ jobs:
           export HYCLONE_RUNTIME_DIR=/tmp/hcrun-rl/hyclone HPREFIX=$PWD/hprefix-rl HPATH=/boot/system/bin
           install-rust-loader/bin/hyclone_server --foreground > server-rl.log 2>&1 &
           for i in $(seq 300); do [ -S /tmp/hcrun-rl/hyclone/server.sock ] && break; sleep 0.1; done
+          # The loader's own status counts, not tee's: a crash, or the
+          # timeout (124) after the line was printed, fails the step.
+          status=0
+          set -o pipefail
           timeout 120 install-rust-loader/bin/haiku_loader /boot/system/bin/bash \
-            -c 'echo hello from bash; yes | head -1 >/dev/null; echo "pipe ${PIPESTATUS[*]}"' | tee out-rl.txt
+            -c 'echo hello from bash; yes | head -1 >/dev/null; echo "pipe ${PIPESTATUS[*]}"' | tee out-rl.txt || status=$?
+          set +o pipefail
+          if [ $status -ne 0 ]; then echo "::error::the loader exited with status $status (124: the timeout)"; exit 1; fi
           grep -q "hello from bash" out-rl.txt
           grep -q "pipe 141 0" out-rl.txt
-          ! grep -q "fatal stub" server-rl.log
-          kill $! || true
+          # A negated command does not stop a bash -e script: test explicitly.
+          if grep "fatal stub" server-rl.log; then echo "::error::a fatal stub was hit (server-rl.log)"; exit 1; fi
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server-rl.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server-rl.log)"; exit 1; fi
           cp -a hprefix-rust hprefix-rl-g1
           DURATION=60 sh tests/guest/system_servers.sh $PWD/install-rust-loader $PWD/hprefix-rl-g1
 
@@ -239,6 +330,11 @@ jobs:
         # docs/tests/kernel-behaviour.md: each test's observed behaviour
         # against the kernel's; the differences are C3 items. Non-blocking
         # until they are fixed.
+        # TODO(test audit, batch D, 2026-12-24): make this step blocking
+        # (drop continue-on-error) once the suite's own checks are tightened
+        # (batch C of the same audit) and the remaining differences are
+        # fixed or listed as expected. Until then a failure here is visible
+        # only as a warning on the run.
         continue-on-error: true
         run: |
           cp -a hprefix-rust hprefix-rs-kb
@@ -254,10 +350,23 @@ jobs:
           export HYCLONE_RUNTIME_DIR=/tmp/hcrun-rust/hyclone HPREFIX=$PWD/hprefix-rust HPATH=/boot/system/bin
           install-rust/bin/hyclone_server --foreground > server-rust.log 2>&1 &
           for i in $(seq 100); do [ -S /tmp/hcrun-rust/hyclone/server.sock ] && break; sleep 0.1; done
-          timeout 120 install-rust/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out-rust.txt
+          # The loader's own status counts, not tee's: a crash, or the
+          # timeout (124) after the line was printed, fails the step.
+          status=0
+          set -o pipefail
+          timeout 120 install-rust/bin/haiku_loader /boot/system/bin/bash -c 'echo hello from bash' | tee out-rust.txt || status=$?
+          set +o pipefail
+          if [ $status -ne 0 ]; then echo "::error::the loader exited with status $status (124: the timeout)"; exit 1; fi
           grep -q "hello from bash" out-rust.txt
-          ! grep -q "fatal stub" server-rust.log
-          kill $! || true
+          # A negated command does not stop a bash -e script: test explicitly.
+          if grep "fatal stub" server-rust.log; then echo "::error::a fatal stub was hit (server-rust.log)"; exit 1; fi
+          # The server must still be running, and end by the TERM sent here
+          # (status 143 = 128 + 15): a failing kill means it had died.
+          server=$!
+          if ! kill $server; then echo "::error::the server died during the run (server-rust.log)"; exit 1; fi
+          status=0
+          wait $server || status=$?
+          if [ $status -ne 143 ]; then echo "::error::the server exited with status $status, not by TERM (server-rust.log)"; exit 1; fi
           # Same paths, types, modes, link targets and file contents. The one
           # file that differs is boot/system/lib/libroot.so: each server copies
           # in its own build's libroot, so each must match its own build.
