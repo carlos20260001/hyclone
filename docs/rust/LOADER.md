@@ -696,6 +696,31 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
   test calls `getgid`, a foreign function Miri does not support);
   `hyclone-kernel`'s log test, unchanged here, exceeds the time limit.
 
+### 6.2 D1: the C++ loader deleted (2026-12-25, branch `d1-loader`)
+
+Built with the default options from 9de2449 into `hyclone-deps/install-d1`
+(the installed `haiku_loader` has the marker `hyclone_loader_enter`), each
+check on a fresh copy of `hyclone-deps/prefix-fresh` inside
+`localhost/hyclone-objects-env`. D1 changed no Rust source; the loader is
+built from the same sources as before.
+
+- **Loader checks**: `0 failure(s)`.
+- **Kernel-behaviour suite**: 49 of 52 (the three of §6.1) in the second
+  full run. The first full run was 48 of 52: `mmap_cut_tests` failed once
+  with `failed to create temporary file!` (its `shm_open` in
+  `/var/shared_memory`, which launch_daemon mounts). Alone, it passed 5 of
+  5 runs with this build and 5 of 5 with the build before D1
+  (`install-m5`). Intermittent and not diagnosed: an open flake, not
+  explained by D1.
+- **G1** (60 s): `0 failure(s)`. **Restart**: `restart: 83707 entries,
+  none changed`. **Guest bash**: `id`, and `yes | head -1` with
+  `PIPESTATUS 141 0`.
+- **Security suite** (ctest `security`, `security_cxx`): `ALL SECURITY
+  TESTS PASSED` (both). Host-only build (`HYCLONE_BUILD_GUEST=OFF`): no
+  loader target or install rule; ctest 4 of 4.
+- **Gates**: `cargo fmt --check`, clippy `-D warnings`, `cargo test
+  --workspace --no-fail-fast` green.
+
 ## 7. What remains
 
 1. **The reservation model**: done (2026-12-23, §5 item 12):
