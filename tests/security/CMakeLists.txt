@@ -30,6 +30,8 @@ add_custom_target(peer_auth_test_cargo ALL
 add_executable(peer_auth_test IMPORTED GLOBAL)
 set_target_properties(peer_auth_test PROPERTIES
     IMPORTED_LOCATION "${HYCLONE_PEER_AUTH_TEST}")
+# Whatever depends on peer_auth_test builds the client first.
+add_dependencies(peer_auth_test peer_auth_test_cargo)
 
 # "security" tests the server that is installed as hyclone_server; with
 # HYCLONE_RUST_SERVER the C++ one, still built, is tested as security_cxx.
