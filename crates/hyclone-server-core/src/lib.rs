@@ -47,6 +47,7 @@ pub use ipc::MAX_MESSAGE_SIZE;
 pub use requests::{REQUEST_TIMEOUT, request_signal};
 pub use runtime::{RAMFS, RuntimeDir, SHM, SOCKET, default_path};
 pub use server::{MAX_CONNECTIONS, REAP_INTERVAL, Server};
+pub use sys::raise_open_files_limit;
 pub use team_calls::{EXEC_WAIT, MAX_DATA_SIZE, kill_signal};
 pub use thread_info::ThreadInfo;
 pub use wait_objects::{MAX_WAIT_DESCRIPTORS, MAX_WAIT_OBJECTS};

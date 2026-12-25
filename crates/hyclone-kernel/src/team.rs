@@ -5,11 +5,36 @@ use std::{
 };
 
 use crate::{
-    IdTable,
+    IdTable, Status,
     events::{TeamEvents, ThreadEvents},
     image::{Image, TeamInfo},
     interrupt::Calls,
 };
+
+/// The host's own handle on a guest thread (on Linux, the thread's pidfd,
+/// taken when the thread's claim was checked). It names the thread, not
+/// its id: a later thread with the same id is another thread.
+///
+/// The server's thread table is the truth for a guest thread's life, as
+/// the kernel's thread hash is: a thread whose handle says it has ended is
+/// gone from the table's lookups (`thread.cpp:thread_exit` makes a thread
+/// invisible to `Thread::Get` before it wakes its waiters), and it is
+/// signalled through the handle only.
+pub trait HostThread: fmt::Debug + Send + Sync {
+    /// Whether the thread has ended. Once true, it stays true. A handle
+    /// that cannot tell says it has ended. Called with the server's teams
+    /// lock held, so it must not wait (a pidfd is polled with a timeout of
+    /// 0).
+    fn ended(&self) -> bool;
+
+    /// Sends host signal `signal` to the thread, and to no other.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_THREAD_ID`: the thread has ended, or the signal cannot be
+    /// sent to it.
+    fn signal(&self, signal: i32) -> Result<(), Status>;
+}
 
 /// A team id: a guest process, and on Linux its process id.
 #[repr(transparent)]
@@ -99,13 +124,17 @@ impl Team {
 
 /// A thread of a team. Its id is the Linux thread id.
 ///
-/// The id and the team are fixed: [`Teams`] files the thread under both, so
-/// they are read through [`Thread::id`] and [`Thread::team`], and only the
-/// thread's attributes can be changed through [`Teams::thread_mut`].
+/// The id, the team and the host handle are fixed: [`Teams`] files the
+/// thread under the first two, so they are read through [`Thread::id`] and
+/// [`Thread::team`], and only the thread's attributes can be changed
+/// through [`Teams::thread_mut`].
 #[derive(Debug, Clone)]
 pub struct Thread {
     id: ThreadId,
     team: TeamId,
+    /// The host's handle on the thread; `None` for a thread filed without
+    /// one ([`Teams::add_thread`]), which never ends and takes no signal.
+    host: Option<Arc<dyn HostThread>>,
     /// The thread's name: bytes, as the guest gave them, at most
     /// [`MAX_NAME`](crate::MAX_NAME).
     pub name: Vec<u8>,
@@ -130,12 +159,14 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// A thread `id` of `team`, with no name, the normal priority, running.
+    /// A thread `id` of `team`, with no name, the normal priority, running,
+    /// and no host handle.
     #[must_use]
     pub fn new(id: ThreadId, team: TeamId) -> Self {
         Self {
             id,
             team,
+            host: None,
             name: Vec::new(),
             priority: haiku_abi::B_NORMAL_PRIORITY,
             sem: 0,
@@ -157,6 +188,18 @@ impl Thread {
     #[must_use]
     pub fn team(&self) -> TeamId {
         self.team
+    }
+
+    /// The host's handle on the thread, if it was filed with one.
+    #[must_use]
+    pub fn host(&self) -> Option<&Arc<dyn HostThread>> {
+        self.host.as_ref()
+    }
+
+    /// Whether the host's handle says the thread has ended.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.host.as_ref().is_some_and(|host| host.ended())
     }
 }
 
@@ -213,13 +256,17 @@ impl Teams {
         self.teams.range(from..).next().map(|(_, team)| team)
     }
 
-    /// The first thread of `team` with an id greater than `after`
-    /// (`get_next_thread_info`).
+    /// The first thread of `team` with an id greater than `after` that has
+    /// not ended (`get_next_thread_info`).
     #[must_use]
     pub fn next_thread_of(&self, team: TeamId, after: ThreadId) -> Option<&Thread> {
         let from = ThreadId(after.0.checked_add(1)?);
-        let id = self.teams.get(&team)?.threads.range(from..).next()?;
-        self.threads.get(id)
+        self.teams
+            .get(&team)?
+            .threads
+            .range(from..)
+            .filter_map(|id| self.threads.get(id))
+            .find(|thread| !thread.ended())
     }
 
     /// The team with `id`.
@@ -241,12 +288,32 @@ impl Teams {
         Some(team)
     }
 
-    /// Registers thread `id` of team `team`, which must exist. Returns
-    /// whether the thread was new.
+    /// Registers thread `id` of team `team`, which must exist, with no host
+    /// handle. Returns whether the thread was new.
     pub fn add_thread(&mut self, team: TeamId, id: ThreadId) -> bool {
+        self.file_thread(team, Thread::new(id, team))
+    }
+
+    /// Registers thread `id` of team `team`, which must exist, with the
+    /// host's handle on it. Returns whether the thread was new. A record
+    /// of an ended thread with this id is left too: the caller removes it
+    /// first ([`Teams::ended_thread`]).
+    pub fn add_host_thread(
+        &mut self,
+        team: TeamId,
+        id: ThreadId,
+        host: Arc<dyn HostThread>,
+    ) -> bool {
+        let mut thread = Thread::new(id, team);
+        thread.host = Some(host);
+        self.file_thread(team, thread)
+    }
+
+    fn file_thread(&mut self, team: TeamId, thread: Thread) -> bool {
         // A thread already known (in this team or another) is left as it is:
         // checked before the team's set is touched, so a refused thread is
         // never filed under a second team.
+        let id = thread.id;
         if self.threads.contains_key(&id) {
             return false;
         }
@@ -254,29 +321,51 @@ impl Teams {
             return false;
         };
         owner.threads.insert(id);
-        self.threads.insert(id, Thread::new(id, team));
+        self.threads.insert(id, thread);
         true
     }
 
-    /// The thread with `id`.
+    /// The live thread with `id`. A thread whose host handle says it has
+    /// ended is not found, as the kernel's `Thread::Get` no longer finds a
+    /// thread once `thread_exit` has made it invisible.
     #[must_use]
     pub fn thread(&self, id: ThreadId) -> Option<&Thread> {
-        self.threads.get(&id)
+        self.threads.get(&id).filter(|thread| !thread.ended())
     }
 
-    /// The thread with `id`, to change it.
+    /// The live thread with `id`, to change it ([`Teams::thread`]).
     pub fn thread_mut(&mut self, id: ThreadId) -> Option<&mut Thread> {
-        self.threads.get_mut(&id)
+        self.threads.get_mut(&id).filter(|thread| !thread.ended())
     }
 
-    /// Removes thread `id`. Returns how many threads its team has left, or
-    /// `None` if the thread was not registered.
+    /// The record of thread `id` if the thread has ended but is still
+    /// filed (its exit was not reported yet), for the caller to remove.
+    #[must_use]
+    pub fn ended_thread(&self, id: ThreadId) -> Option<&Thread> {
+        self.threads.get(&id).filter(|thread| thread.ended())
+    }
+
+    /// Removes thread `id`, live or ended. Returns how many threads its
+    /// team has left, or `None` if the thread was not registered.
     pub fn remove_thread(&mut self, id: ThreadId) -> Option<usize> {
         let thread = self.threads.remove(&id)?;
         thread.events.remove();
         let team = self.teams.get_mut(&thread.team)?;
         team.threads.remove(&id);
         Some(team.threads.len())
+    }
+
+    /// How many of team `team`'s threads have not ended (0 for no such
+    /// team): the kernel takes a thread out of its team's count
+    /// (`thread.cpp:remove_thread_from_team`) before it becomes invisible.
+    #[must_use]
+    pub fn live_thread_count(&self, team: TeamId) -> usize {
+        self.teams.get(&team).map_or(0, |team| {
+            team.threads
+                .iter()
+                .filter(|id| self.threads.get(id).is_some_and(|t| !t.ended()))
+                .count()
+        })
     }
 
     /// The number of teams.

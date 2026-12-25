@@ -63,6 +63,31 @@ the server logged a stub, or the loader printed `unimplemented syscall` or
 calls. `SHOW=1` prints each test's output; `KEEP_LOG=<file>` keeps the
 server log.
 
+Every row is judged on how the test ended as well as on its output (since
+2026-12-24): each case states the end the kernel gives, from the test's own
+code (`ends`: an exit status, by default 0; `killed` for the tests that
+block until the timeout; `fault`, SIGSEGV or a stop for the debugger, only
+for `mmap_resize_test` and `set_area_protection_test1`, whose faults the
+kernel source explains). A crash, a stop for the debugger, a kill at the
+timeout or another status fails any other row. A command of several
+programs waits for the one that matters (`wait $pid`; a bare `wait`
+returns 0) and prints the others' statuses as `[kb-part <name> <status>]`
+lines for its check. `tests/guest/kernel_checks_selftest.sh` runs the
+checks on canned transcripts, the kernel's and broken ones (a child that
+faults, a hang after the last line, a crash while blocked, out-of-order or
+failing waits, a skipped case, a failing part), with no guest; on the
+harness before that change it judged 17 broken cases wrongly.
+
+A known timing dependence of the system's test: `wait_for_objects_test`'s
+check requires the events in the kernel's order (port 2 writable,
+semaphore 1, semaphore 2, port 1's message, port 2 writable again, the
+notifier's end). The test spaces them by its notifier's `snooze(1000000)`
+calls, so the order holds only while the test thread does not stall for
+more than a second: a longer stall can merge the first write event with
+semaphore 1's into one wait, or let later events overtake one another.
+The check is not loosened for it; a failure there is first checked for
+such a stall.
+
 ## Triage
 
 Every test in `src/tests/system/kernel/` (files and subdirectories). R:
@@ -279,7 +304,7 @@ the kernel tests".
 | `mmap_read_self_test` | exit 0 | vm/vm.cpp:_user_map_file | PASS | PASS |
 | `mmap_resize_test` | SIGSEGV (not SIGBUS, as the comment says) unless a debugger takes the fault (test alone: says SIGBUS; the kernel sends SIGSEGV) | vm/vm.cpp:vm_page_fault | PASS (stops for the debugger) | PASS (stops for the debugger) |
 | `resize_area_tests` | exit 0 | vm/vm.cpp:vm_resize_area, _user_reserve_address_range; vm/VMUserAddressSpace.cpp:ResizeArea, _RandomizeAddress | PASS since the R3 rest (2026-12-23; was FAIL: loader assertion, then the reservation's size) | FAIL: loader assertion (`loader_reservedrange.cpp:54`) |
-| `set_area_protection_test1` | same-team clone with write succeeds; the forked child's clone of its parent's area, which is not `B_CLONEABLE_AREA`, fails with `B_NOT_ALLOWED` and the child exits (corrected in C3: the test's own expected values assume an older kernel) | vm/vm.cpp:vm_clone_area (no limit within one team; another team's area must be cloneable), vm_set_area_protection | FAIL: `clone_area` fails with `B_BAD_VALUE` | FAIL: `clone_area` fails with `B_BAD_VALUE` |
+| `set_area_protection_test1` | same-team clone with write succeeds; the forked child's clone of its parent's area, which is not `B_CLONEABLE_AREA`, fails with `B_NOT_ALLOWED` and the child exits 1 (lines 36–41; corrected in C3: the test's own expected values assume an older kernel); the parent's `set_area_protection` calls succeed, but `areas[3]` is its own text (line 59), and `B_READ_AREA \| B_WRITE_AREA` drops `B_EXECUTE_AREA`, so its next instruction fetch faults: SIGSEGV, or it stops for the debugger (it never reaches `wait_for_thread`, lines 141–144) | vm/vm.cpp:vm_clone_area (no limit within one team; another team's area must be cloneable), vm_set_area_protection, fix_protection (adds kernel bits only), vm_map_cache (a private map has no `protection_max`; runtime_loader/images.cpp:389–391 maps the text private); arch/x86/paging/64bit/X86PagingMethod64Bit.cpp (no `B_EXECUTE_AREA`: `X86_64_PTE_NOT_EXECUTABLE`); vm_page_fault | PASS (2026-12-24, check tightened: child refused and exits without its area lines, no parent error, the parent stops for the debugger; a probe keeping `B_EXECUTE_AREA` runs clean with the child's status 1) | FAIL: `clone_area` fails with `B_BAD_VALUE` (C3 run; not re-run) |
 | `transfer_area_test` | the receiver reads the sender's text | vm/vm.cpp:transfer_area | PASS | PASS |
 | `unreserve_area_tests` | UNRESERVE_PASS | vm/vm.cpp:vm_unreserve_address_range; vm/VMUserAddressSpace.cpp:UnreserveAddressRange | PASS since the R3 rest (2026-12-23; was FAIL: crashes after 2 of 6 cases) | FAIL: crashes after 2 of 6 cases (stops for the debugger) |
 

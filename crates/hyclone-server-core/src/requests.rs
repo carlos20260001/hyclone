@@ -27,9 +27,11 @@
 //! and only a thread of the target's own process can acknowledge it (the
 //! claim check). The acknowledgement records the request's ticket, so a
 //! handler that comes late, after its request timed out, cannot answer a
-//! later one. The signal goes through the target process's pidfd, held by
-//! the registry, to that thread alone ([`hyclone_auth::ProcessHandle::
-//! signal_thread`]).
+//! later one. The signal goes to that thread alone, through the handle
+//! its record in the thread table keeps (its thread pidfd, taken when it
+//! connected; [`hyclone_kernel::HostThread`]): never by its id, so a later
+//! thread with the same tid is never reached, and an ended thread is not
+//! found (`B_BAD_THREAD_ID`).
 //!
 //! # Locks and waits
 //!
@@ -132,32 +134,24 @@ impl Server {
 ///
 /// # Errors
 ///
-/// `B_BAD_THREAD_ID` when the thread is not registered, its process cannot
-/// be signalled, or it goes before answering; `B_TIMED_OUT`; the error an
+/// `B_BAD_THREAD_ID` when the thread is not registered, has ended, cannot
+/// be signalled, or goes before answering; `B_TIMED_OUT`; the error an
 /// abandoned request carries. A thread's negative answer is returned as
 /// the `Ok` value: what it means is the requester's business.
 pub(crate) fn send(server: &Server, target: i32, args: Vec<u8>) -> Result<i64, Status> {
-    let (team, events) = {
+    let (host, events) = {
         let teams = server.teams();
         let thread = teams
             .thread(ThreadId(target))
             .ok_or(Status::BAD_THREAD_ID)?;
-        (thread.team(), Arc::clone(&thread.events))
+        let host = thread.host().cloned().ok_or(Status::BAD_THREAD_ID)?;
+        (host, Arc::clone(&thread.events))
     };
-    // Only a process the registry holds is signalled.
-    let process = server
-        .registry
-        .handle(team.0)
-        .map_err(|_| Status::BAD_THREAD_ID)?;
     events.request(
         args,
         guest::limit(server, Timeout::After(server.requests.timeout)),
         &server.workers,
-        || {
-            process
-                .signal_thread(target, request_signal())
-                .map_err(|_| Status::BAD_THREAD_ID)
-        },
+        || host.signal(request_signal()),
     )
 }
 

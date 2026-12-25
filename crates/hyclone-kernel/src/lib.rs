@@ -71,6 +71,6 @@ pub use select::{
 };
 pub use semaphore::{Semaphore, SemaphoreInfo};
 pub use status::{Status, status_word};
-pub use team::{GuestIds, Team, TeamId, Teams, Thread, ThreadId};
+pub use team::{GuestIds, HostThread, Team, TeamId, Teams, Thread, ThreadId};
 pub use timeout::Timeout;
 pub use workers::Workers;

@@ -201,13 +201,13 @@ unsafe impl Plain for TeamInfoAbi {}
 
 impl TeamInfoAbi {
     /// What a team reports: what it registered, with the server's own id
-    /// and counts of its threads and images.
-    fn of(team: &Team) -> Self {
+    /// and counts of its threads that have not ended and of its images.
+    fn of(teams: &Teams, team: &Team) -> Self {
         let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         let info = &team.info;
         Self {
             team: team.id().0,
-            thread_count: count(team.threads().len()),
+            thread_count: count(teams.live_thread_count(team.id())),
             image_count: count(team.images.len()),
             area_count: info.area_count,
             debugger_nub_thread: info.debugger_nub_thread,
@@ -401,7 +401,8 @@ fn get_team_info(server: &Server, pid: i32, team: i32, address: i64) -> Result<(
         TeamInfoAbi::system()
     } else {
         let teams = server.teams();
-        TeamInfoAbi::of(teams.team(team_id(pid, team)).ok_or(Status::BAD_TEAM_ID)?)
+        let found = teams.team(team_id(pid, team)).ok_or(Status::BAD_TEAM_ID)?;
+        TeamInfoAbi::of(&teams, found)
     };
     // /proc is read with no lock held.
     info.fill_from_proc(&server.users);
@@ -423,10 +424,10 @@ fn get_next_team_info(server: &Server, pid: i32, cookie: i64, address: i64) -> R
     let found = if last == 0 {
         Some((-2, TeamInfoAbi::system()))
     } else {
-        server
-            .teams()
+        let teams = server.teams();
+        teams
             .next_team_after(TeamId(last))
-            .map(|team| (team.id().0, TeamInfoAbi::of(team)))
+            .map(|team| (team.id().0, TeamInfoAbi::of(&teams, team)))
     };
     let Some((next, mut info)) = found else {
         write(&process, cookie, &-1i32)?;
@@ -549,6 +550,20 @@ fn rename_thread(
 /// real-time scheduling (the server has no `CAP_SYS_NICE`; it works only
 /// within `RLIMIT_RTPRIO`), the thread stays on `SCHED_OTHER` and the
 /// priority is still recorded, as the C++ server does.
+///
+/// Linux has no pidfd form of `sched_setscheduler`, so the thread is named
+/// by its tid after the table found it live. Between that check and the
+/// call, the thread could end and its tid could name another thread; but
+/// Linux hands tids out in a cycle (`alloc_pid`, `idr_alloc_cyclic`), so
+/// the tid names another thread only once the whole cycle (`pid_max`) has
+/// wrapped in that one system call's time. Having the thread set its own
+/// policy (`sched_setscheduler(0, …)`) on a request through its handle
+/// would close even that, and is not done: the kernel's
+/// `thread.cpp:thread_set_thread_priority` acts on the thread without its
+/// help, while a request waits for the thread to run its handler, so a
+/// thread that is stopped, suspended or has the request signal blocked
+/// would cost the caller the request timeout and a `B_TIMED_OUT` the
+/// kernel never answers here; and both loaders would need a new request.
 fn set_thread_priority(server: &Server, tid: i32, priority: i32) -> Result<(), Status> {
     if server.teams().thread(ThreadId(tid)).is_none() {
         return Err(Status::BAD_THREAD_ID);
@@ -677,15 +692,21 @@ pub fn kill_signal() -> i32 {
 /// whom is `thread.cpp:thread_check_permissions`: a thread of the same
 /// team, a team running as root, or one with the target's real user.
 ///
+/// The thread is looked up in the thread table, which no longer finds an
+/// ended thread, and signalled through the handle its record keeps, never
+/// by its id (`signal.cpp:send_signal_to_thread_id`: `Thread::Get`, else
+/// `B_BAD_THREAD_ID`).
+///
 /// # Errors
 ///
 /// `B_BAD_VALUE` for an id at or below 0; `B_BAD_THREAD_ID` when the
-/// thread is not registered or cannot be signalled; `B_NOT_ALLOWED`.
+/// thread is not registered, has ended or cannot be signalled;
+/// `B_NOT_ALLOWED`.
 fn kill_thread(server: &Server, pid: i32, tid: i32) -> Result<(), Status> {
     if tid <= 0 {
         return Err(Status::BAD_VALUE);
     }
-    let team = {
+    let host = {
         let teams = server.teams();
         let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
         let target = teams.team(thread.team()).ok_or(Status::BAD_THREAD_ID)?;
@@ -695,16 +716,10 @@ fn kill_thread(server: &Server, pid: i32, tid: i32) -> Result<(), Status> {
         if !allowed {
             return Err(Status::NOT_ALLOWED);
         }
-        thread.team()
+        thread.host().cloned().ok_or(Status::BAD_THREAD_ID)?
     };
-    // Only a process the registry holds is signalled, through its pidfd.
-    let process = server
-        .registry
-        .handle(team.0)
-        .map_err(|_| Status::BAD_THREAD_ID)?;
-    process
-        .signal_thread(tid, kill_signal())
-        .map_err(|_| Status::BAD_THREAD_ID)
+    // Signalled with no lock held.
+    host.signal(kill_signal())
 }
 
 /// `unblock_thread`: stores `status` in the thread's `wait_status` word and

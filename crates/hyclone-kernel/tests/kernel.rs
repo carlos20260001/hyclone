@@ -472,6 +472,89 @@ fn teams_and_threads() {
     assert_eq!(teams.team_count(), 0);
 }
 
+/// A host handle that ends when told, and records the signals it sends.
+#[derive(Debug, Default)]
+struct TestHost {
+    ended: std::sync::atomic::AtomicBool,
+    signals: std::sync::Mutex<Vec<i32>>,
+}
+
+impl hyclone_kernel::HostThread for TestHost {
+    fn ended(&self) -> bool {
+        self.ended.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn signal(&self, signal: i32) -> Result<(), Status> {
+        if self.ended() {
+            return Err(Status::BAD_THREAD_ID);
+        }
+        self.signals.lock().unwrap().push(signal);
+        Ok(())
+    }
+}
+
+/// The thread table is the truth for a thread's life, as the kernel's
+/// thread hash is (`thread.cpp:thread_exit` makes the thread invisible to
+/// `Thread::Get` before it wakes its waiters): once its host handle says
+/// it has ended, lookups and iteration no longer find it; only
+/// `ended_thread` does, for its removal, and its id is not filed again
+/// until it is removed.
+#[test]
+fn an_ended_thread_is_gone_from_the_lookups() {
+    use hyclone_kernel::{GuestIds, Teams};
+    let mut teams = Teams::new();
+    assert!(teams.add_team(TeamId(10), GuestIds::default()));
+    let host = Arc::new(TestHost::default());
+    let other = Arc::new(TestHost::default());
+    assert!(teams.add_host_thread(TeamId(10), ThreadId(10), Arc::clone(&host) as _));
+    assert!(teams.add_host_thread(TeamId(10), ThreadId(11), Arc::clone(&other) as _));
+    let filed = teams
+        .thread(ThreadId(11))
+        .and_then(|t| t.host().cloned())
+        .unwrap();
+    filed.signal(5).unwrap();
+    assert_eq!(*other.signals.lock().unwrap(), [5]);
+
+    other
+        .ended
+        .store(true, std::sync::atomic::Ordering::Release);
+    let seen = (
+        teams.thread(ThreadId(11)).is_none(),
+        teams.thread_mut(ThreadId(11)).is_none(),
+        teams.next_thread_of(TeamId(10), ThreadId(10)).is_none(),
+        teams
+            .next_thread_of(TeamId(10), ThreadId(0))
+            .map(|t| t.id()),
+        teams.ended_thread(ThreadId(11)).map(|t| t.team()),
+        teams.ended_thread(ThreadId(10)).is_none(),
+        filed.signal(5),
+        teams.add_host_thread(TeamId(10), ThreadId(11), Arc::new(TestHost::default())),
+    );
+    assert_eq!(
+        seen,
+        (
+            true,
+            true,
+            true,
+            Some(ThreadId(10)),
+            Some(TeamId(10)),
+            true,
+            Err(Status::BAD_THREAD_ID),
+            false
+        )
+    );
+    assert_eq!(teams.remove_thread(ThreadId(11)), Some(1));
+    assert!(teams.add_host_thread(TeamId(10), ThreadId(11), Arc::new(TestHost::default())));
+    assert!(teams.thread(ThreadId(11)).is_some());
+    // A thread filed with no host handle never ends.
+    assert!(teams.add_thread(TeamId(10), ThreadId(12)));
+    assert!(
+        teams
+            .thread(ThreadId(12))
+            .is_some_and(|t| !t.ended() && t.host().is_none())
+    );
+}
+
 #[test]
 fn a_waiter_does_not_hold_the_lock_while_it_waits_for_a_slot() {
     // One slot. A waits on the semaphore with its slot given back; B, with

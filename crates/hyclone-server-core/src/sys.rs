@@ -81,6 +81,32 @@ pub(crate) fn set_scheduler(tid: i32, policy: Policy) -> io::Result<()> {
     check(unsafe { libc::sched_setscheduler(tid, policy, &raw const param) }).map(drop)
 }
 
+/// Raises this process's soft limit on open files (`RLIMIT_NOFILE`) to its
+/// hard limit, and returns the soft limit now in force. Each guest thread
+/// costs the server three descriptors: its connection's socket, the peer's
+/// pidfd and the thread's own pidfd (the thread table's handle), so the
+/// usual soft limit of 1024 is reached at a few hundred threads.
+///
+/// # Errors
+///
+/// The limit cannot be read or set.
+pub fn raise_open_files_limit() -> io::Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes the one rlimit passed, which lives on this
+    // stack frame for the call.
+    check(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) })?;
+    if limit.rlim_cur < limit.rlim_max {
+        limit.rlim_cur = limit.rlim_max;
+        // SAFETY: setrlimit reads the one rlimit passed, which lives on this
+        // stack frame for the call.
+        check(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) })?;
+    }
+    Ok(limit.rlim_cur)
+}
+
 /// `openat(dir, name, flags)` for a directory, never following a final
 /// symlink when `nofollow` is set. `dir` `None` means the working directory.
 pub(crate) fn open_dir(
@@ -749,5 +775,25 @@ mod tests {
             accept_failure(&os(libc::ECONNABORTED)),
             AcceptFailure::Retry
         );
+    }
+
+    /// The soft limit goes up to the hard one. (Lowered first by one, which
+    /// leaves the other tests of this process their descriptors.)
+    #[test]
+    fn the_open_files_limit_is_raised_to_the_hard_limit() {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes the one rlimit passed, which lives for
+        // the call.
+        let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+        assert_eq!(read, 0);
+        limit.rlim_cur = limit.rlim_cur.min(limit.rlim_max).saturating_sub(1);
+        // SAFETY: setrlimit reads the one rlimit passed, which lives for
+        // the call.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        assert_eq!(lowered, 0);
+        assert_eq!(super::raise_open_files_limit().unwrap(), limit.rlim_max);
     }
 }

@@ -1,6 +1,7 @@
 # Architecture fix: a guest thread's end and identity
 
-Status: design (2026-12-24). Written by the procedure in
+Status: M1 and M2 merged; M3 done (see "M3 status" below). Design of
+2026-12-24, written by the procedure in
 [../bug-fixing.md](../bug-fixing.md). This document is the plan for fixing the bug
 below. It defines the milestones. Subagents write the code and other
 subagents review it; see "How the work is done".
@@ -64,9 +65,23 @@ The pinned tree is `hyclone-deps/airos/src/system/kernel/`.
 - `signal.cpp:send_signal_to_thread_id`: `Thread::Get(id)` returns NULL once
   the thread is gone, and the call answers `B_BAD_THREAD_ID`. `kill_thread`
   (`thread.cpp:thread_kill_thread`) goes the same way.
-- To verify in M3: in `thread.cpp:thread_exit`, check whether the thread
-  leaves the thread hash before `wait_for_thread` waiters are woken. That
-  would mean any call on the id after `wait_for_thread` returns fails.
+- Verified in M3: in `thread.cpp:thread_exit` the thread leaves the
+  thread hash's lookups before `wait_for_thread` waiters are woken, so any
+  call on the id after `wait_for_thread` returns fails:
+  - lines 2386–2390: under `sThreadHashLock`, `thread->visible = false`
+    ("mark invisible in global hash/list, so it's no longer accessible");
+  - `TeamThreadTables.h:91–95`: `Lookup(id, visibleOnly = true)` returns
+    NULL for an invisible entry, and `Thread::Get` (thread.cpp:393–394)
+    and `Thread::GetAndLock` (412–426) look up with that default, so
+    `send_signal_to_thread_id` (signal.cpp:1619–1623) answers
+    `B_BAD_THREAD_ID` from then on;
+  - lines 2440–2458, later in the same function: `exit.sem` is set to -1,
+    the death entries are filled, and `delete_sem(cachedExitSem)` wakes
+    the waiters, whose `acquire_sem_etc` in `wait_for_thread_etc`
+    (2740–2747) returns `B_BAD_SEM_ID`, the normal exit;
+  - the entry itself is removed from the hash only in `Thread::~Thread`
+    (lines 360–362), after the last reference goes; until then it is
+    invisible, which is what every lookup sees.
 
 ## Design
 
@@ -116,6 +131,36 @@ verify it (see below). The no-cheating rule
 | M3 | **The server's thread table holds the handles** (hyclone-server-core): `kill_thread`, requests and by-id calls go through the table. An ended thread answers `B_BAD_THREAD_ID`, as `send_signal_to_thread_id` does. Verify the `thread_exit` order claim above. | A differential test of kill and request on an ended thread; kernel suite ≥ 49 of 52; the `servercalls` fuzz runs 10 minutes clean. |
 | M4 | **The loader's `wait_for_thread` order, and the thread-id decision.** After `wait_for_thread` returns, every call on the id fails. Record the decision on monotonic ids with its cost. | A guest test that calls wait_for_thread, then `kill_thread` and `send_signal`, expecting `B_BAD_THREAD_ID`. LOADER.md and ARCHITECTURE.md updated. |
 | M5 | **The R3 review follow-ups** (separate from this error, same way of working): a restarted call keeps what is left of its relative timeout (`syscall_restart_handle_timeout_pre`); records from alternate-stack handlers are pruned; the area registry is not held across the cross-process copy in `write_debugger_area`; handlers wait during uninterruptible waits as the kernel defers them; a test shows a write into the named sample area succeeding. | One commit per item, each with its test, and the reviewer's findings resolved. |
+
+### M3 status
+
+Done on branch `thread-table`:
+
+- `hyclone-kernel`: a thread's record keeps the host's handle on it (the
+  `HostThread` trait: `ended`, `signal`). `Teams::thread`, `thread_mut`
+  and `next_thread_of` no longer find a thread whose handle says it has
+  ended, as `Thread::Get` no longer finds an invisible thread;
+  `ended_thread` finds such a record for its removal.
+- `hyclone-server-core`: the claim check of `connect` (and of
+  `connect_secondary`, `request_ack`, `interrupt_call`) takes the handle
+  (`guest::claim_thread`: the thread pidfd; before Linux 6.9, the tid
+  checked against the peer at each use), and `connect` files it with the
+  thread. A record of an ended thread with the same tid is forgotten
+  first, as its disconnect would forget it. `kill_thread` and the
+  server-to-thread requests signal through the record's handle only;
+  every by-id call answers as for an unknown thread once the thread has
+  ended (`kill_thread`, requests: `B_BAD_THREAD_ID`; `transfer_area`:
+  `B_BAD_VALUE`, its answer for an unknown thread).
+- Tests: `tests/thread_table.rs` (real threads over a socket: an ended
+  thread answers as an unknown id; a reused tid is not reached through a
+  stale record, then is reached through its own once it connects),
+  `dispatch::tests` (simulated: the same with a request, and a thread that
+  ends right after its claim was checked), and the table's own rules in
+  `hyclone-kernel/tests/kernel.rs`.
+- Not changed: `team_info.thread_count` still counts filed records, ended
+  ones included, until their exit is reported; `set_thread_priority`
+  still calls `sched_setscheduler` by tid after the table check (no pidfd
+  form), which narrows but does not close HARDENING.md's open item.
 
 Order: M1 then M2 (the seam first), then M3 and M4. M5 can run in parallel
 with M3 and M4 if its files do not overlap theirs.

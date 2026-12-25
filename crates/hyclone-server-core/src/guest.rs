@@ -1,7 +1,8 @@
 //! The guests as the server core sees them: a connection's [`Peer`], the
 //! processes the server holds ([`Guests`]) and access to one's memory
 //! ([`Process`]), plus the few things the server asks of the system about
-//! a guest (its parent, its threads' scheduling) and how long it may wait.
+//! a guest (its parent, its threads' scheduling) and how long it may wait,
+//! and the host's handle on a guest thread ([`claim_thread`]).
 //!
 //! In the server these are `hyclone_auth`'s types themselves, with nothing
 //! in between, and the functions below are the plain system calls and the
@@ -17,9 +18,10 @@
 //! `cfg(fuzzing)` (and asserts [`crate::fuzzing::SIMULATED_GUESTS`] is
 //! `false`), so a release server has no way to reach a simulated guest.
 
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
-use hyclone_kernel::Timeout;
+use hyclone_auth::{AuthError, ThreadHandle};
+use hyclone_kernel::{HostThread, Status, Timeout};
 
 use crate::{server::Server, sys::Policy};
 
@@ -28,6 +30,89 @@ pub(crate) use hyclone_auth::{Peer, ProcessHandle as Process, Registry as Guests
 
 #[cfg(any(test, fuzzing))]
 pub(crate) use crate::simulated::{Guests, Peer, Process};
+
+/// A real guest thread as the server's thread table holds it: its own
+/// thread pidfd, taken when its claim was checked, so it names that thread
+/// and no later one with its tid. Kernels before 6.9 have no thread
+/// pidfds: the thread is then the peer's tid checked against the peer's
+/// pidfd at each use (`Peer::owns_thread`, `tgkill`), which cannot tell a
+/// later thread of the peer with the same tid from it.
+#[derive(Debug)]
+enum KernelThread {
+    Handle(ThreadHandle),
+    ByTid { peer: hyclone_auth::Peer, tid: i32 },
+}
+
+impl HostThread for KernelThread {
+    fn ended(&self) -> bool {
+        match self {
+            // A pidfd that cannot be polled says nothing of the thread: it
+            // is taken as ended, so that nothing reaches it.
+            Self::Handle(handle) => handle.ended().unwrap_or(true),
+            // By tid: a thread of the peer that got this tid after the
+            // claimed one ended passes this check (no thread pidfds).
+            Self::ByTid { peer, tid } => !peer.owns_thread(*tid),
+        }
+    }
+
+    fn signal(&self, signal: i32) -> Result<(), Status> {
+        match self {
+            Self::Handle(handle) => handle.send_signal(signal),
+            // By tid (`tgkill`): this can reach a later thread of the peer
+            // that reused the tid, which only thread pidfds rule out.
+            Self::ByTid { peer, tid } => peer.pidfd().send_thread_signal(*tid, signal),
+        }
+        .map_err(|_| Status::BAD_THREAD_ID)
+    }
+}
+
+/// Why a claimed thread got no handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The thread is not a live thread of the peer.
+    NotPeers,
+    /// The server has no file descriptor left for the thread's pidfd
+    /// (`EMFILE`, `ENFILE`).
+    NoDescriptors,
+}
+
+/// Whether `error` is the system's want of file descriptors.
+fn out_of_descriptors(error: &AuthError) -> bool {
+    matches!(error, AuthError::Os { source, .. }
+        if matches!(source.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)))
+}
+
+/// The host's handle on `tid`, if it is a live thread of the authenticated
+/// `peer`: taken by the claim check itself, to keep for the thread's life.
+pub(crate) fn claim_kernel_thread(
+    peer: &hyclone_auth::Peer,
+    tid: i32,
+) -> Result<Arc<dyn HostThread>, Refusal> {
+    let thread = match peer.thread(tid) {
+        Ok(handle) => KernelThread::Handle(handle),
+        Err(error) if out_of_descriptors(&error) => return Err(Refusal::NoDescriptors),
+        Err(error) if error.is_unsupported() && peer.owns_thread(tid) => KernelThread::ByTid {
+            peer: peer.clone(),
+            tid,
+        },
+        Err(_) => return Err(Refusal::NotPeers),
+    };
+    Ok(Arc::new(thread))
+}
+
+/// The host's handle on `tid`, if it is a live thread of `peer`'s process
+/// (the claim check of `connect` and the calls like it).
+#[cfg(not(any(test, fuzzing)))]
+pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>, Refusal> {
+    claim_kernel_thread(peer, tid)
+}
+
+/// The host's handle on `tid`, if it is a live thread of `peer`'s process
+/// (real or simulated).
+#[cfg(any(test, fuzzing))]
+pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>, Refusal> {
+    peer.claim_thread(tid)
+}
 
 /// Whether `server` serves simulated guests: never, outside tests and fuzz
 /// builds.
