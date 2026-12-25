@@ -23,7 +23,7 @@ use hyclone_proto::{REPLY_SIZE, REQUEST_SIZE, Request, encode_reply};
 use hyclone_vfs::{UserMap, Vfs};
 
 use crate::{
-    area::{AreaTable, SharedMemory},
+    area::{AreaTable, Pins, SharedMemory},
     debug::Debug,
     dispatch,
     fs_calls::IoContexts,
@@ -110,6 +110,9 @@ pub struct Server {
     /// Areas and the files backing shared ones (see `area`). Lock order:
     /// `teams` before `areas`; never held together with `objects`.
     pub(crate) areas: Mutex<AreaTable>,
+    /// The areas a cross-process copy writes into now (see `area`): a
+    /// leaf, taken after `areas` or alone.
+    pub(crate) area_pins: Pins,
     /// The shared-memory directory, if the server has one (tests may not).
     pub(crate) shm: Option<Arc<SharedMemory>>,
     /// App-load notifications (R2c); its own lock, a leaf.
@@ -159,6 +162,7 @@ impl Server {
             connections: Mutex::new(HashMap::new()),
             objects: Mutex::new(Objects::default()),
             areas: Mutex::new(AreaTable::new()),
+            area_pins: Pins::default(),
             shm: None,
             app_loads: AppLoads::default(),
             requests: Requests::default(),

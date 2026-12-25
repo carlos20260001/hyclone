@@ -556,9 +556,14 @@ fn target_address(
 /// the caller's threads (`note_nub_message`), while that profile is live or
 /// once after its stop (the nub writes the samples when it handles the
 /// stop): `B_NOT_ALLOWED` otherwise. Only inside the area and at most
-/// [`MAX_AREA_WRITE`] bytes (`B_BAD_VALUE`). The area registry stays locked
-/// across the copy, so the area cannot be deleted or resized between the
-/// check and the write (monika unregisters an area before it unmaps it).
+/// [`MAX_AREA_WRITE`] bytes (`B_BAD_VALUE`). The area is checked again and
+/// pinned under the area registry's lock, and the copy runs with the area
+/// pinned and no lock held (`area::Pins`): until it ends, the debugger's
+/// calls that would delete, resize or unmap the area wait, and monika
+/// unregisters an area before it unmaps it, so the copy writes only into
+/// the area the check found. (A first version held the registry across the
+/// copy, so a copy that waited on the debugger's page faults stopped every
+/// team's area calls.)
 pub(crate) fn write_debugger_area(
     server: &Server,
     pid: i32,
@@ -584,20 +589,24 @@ pub(crate) fn write_debugger_area(
         .map(|(&key, &p)| (key, p))
         .ok_or(Status::NOT_ALLOWED)?;
     // Checked before the caller's memory is read, and again, with the
-    // registry held, for the write.
+    // registry held, as the area is pinned for the write.
     target_address(&server.areas(), (area, debugger), offset, length)?;
     let mut data = vec![0u8; length];
     caller(server, pid)?
         .read_bytes(size(buffer), &mut data)
         .map_err(|_| Status::BAD_ADDRESS)?;
     let target = caller(server, debugger)?;
-    {
+    let (address, pin) = {
         let areas = server.areas();
         let address = target_address(&areas, (area, debugger), offset, length)?;
-        target
-            .write_bytes(address, &data)
-            .map_err(|_| Status::BAD_ADDRESS)?;
-    }
+        let pin = server
+            .area_pins
+            .pin(&areas, (debugger, area), address, length);
+        (address, pin)
+    };
+    let written = target.write_bytes(address, &data);
+    drop(pin);
+    written.map_err(|_| Status::BAD_ADDRESS)?;
     // The samples of a stopped profile are written once.
     if !profile.1.active {
         let mut profiles = server.debug.profiles();
@@ -806,6 +815,102 @@ mod tests {
         // The debugger's removal ends the profiles.
         assert_eq!(remove_team_debugger(&server, 1, 2), Ok(()));
         assert!(server.debug.profiles().is_empty());
+    }
+
+    /// The copy of `write_debugger_area` runs with the area registry free,
+    /// and the debugger's `unregister_area` of the sample area meanwhile
+    /// returns only once the copy has written the area.
+    #[test]
+    fn the_copy_into_the_sample_area_holds_the_area_not_the_registry() {
+        use std::{sync::Barrier, thread};
+
+        use hyclone_proto::ServercallId;
+
+        use crate::{
+            guest::Peer,
+            simulated::{Simulated, WriteHook},
+        };
+
+        const MEMORY: usize = 0x10_0000;
+        let server = Arc::new(Server::simulated(2));
+        let ids = hyclone_auth::Ids {
+            uid: 0,
+            euid: 0,
+            gid: 0,
+            egid: 0,
+        };
+        let mut processes = Vec::new();
+        for pid in [1, 2] {
+            let mut memory = vec![0u8; 2 * 4096];
+            memory[4096..4104].copy_from_slice(b"samples!");
+            let process = Arc::new(Simulated::new(
+                (pid, None),
+                vec![pid],
+                ids,
+                (MEMORY, memory),
+                None,
+            ));
+            let world = server.registry.world().unwrap();
+            world.spawn(Arc::clone(&process));
+            server
+                .registry
+                .attach(&Peer::Simulated(Arc::clone(&process)))
+                .unwrap();
+            processes.push(process);
+        }
+        debugging(&server);
+        let nub = server
+            .teams()
+            .team(TeamId(2))
+            .unwrap()
+            .info
+            .debugger_nub_port;
+        let samples = area(&server, 1, MEMORY, 1);
+        note_nub_message(&server, 1, nub, 2000, &nub_message(2, samples));
+
+        // The copy into the debugger waits in the middle until `go`.
+        let (entered, go) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let hook: WriteHook = {
+            let (entered, go) = (Arc::clone(&entered), Arc::clone(&go));
+            Arc::new(move || {
+                entered.wait();
+                go.wait();
+            })
+        };
+        processes[0].set_write_hook(hook);
+        let source = i64::try_from(MEMORY + 4096).unwrap();
+        let writer = {
+            let server = Arc::clone(&server);
+            thread::spawn(move || write_debugger_area(&server, 2, samples, 0, (source, 8)))
+        };
+        entered.wait();
+        let registry_free = server.areas.try_lock().is_ok();
+        let unregister = {
+            let (server, debugger) = (Arc::clone(&server), Arc::clone(&processes[0]));
+            thread::spawn(move || {
+                let workers = server.workers.clone();
+                let done = workers.run(|| {
+                    crate::area::dispatch(
+                        &server,
+                        1,
+                        ServercallId::UnregisterArea,
+                        [i64::from(samples), 0, 0, 0, 0, 0],
+                    )
+                });
+                let mut seen = [0u8; 8];
+                debugger.read_bytes(MEMORY, &mut seen).unwrap();
+                (done, seen)
+            })
+        };
+        go.wait();
+        let written = writer.join().unwrap();
+        let (unregistered, seen) = unregister.join().unwrap();
+        assert!(registry_free, "the area registry was held across the copy");
+        assert_eq!(written, Ok(()));
+        assert_eq!(unregistered, Some(Ok(0)));
+        assert_eq!(&seen, b"samples!", "the area went before the copy ended");
+        assert!(server.areas().get(samples).is_none());
+        assert_eq!(remove_team_debugger(&server, 1, 2), Ok(()));
     }
 
     #[test]

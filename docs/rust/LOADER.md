@@ -162,6 +162,17 @@ outside `sys` (§4).
 - `signals::wait` is the only place the guest's mask comes back: the reply
   of a servercall, a user mutex wait, a thread join, a child's end. Only at
   the outermost level, so a wait under a lock stays blocked.
+- Only the reply of a servercall whose wait a signal ends
+  (`protocol::signals_interrupt`: the semaphore and port waits,
+  `block_thread`, `wait_for_objects`, the calls the kernel makes wait with
+  `B_CAN_INTERRUPT`). Every other servercall waits with only `SIGKILLTHR`
+  and `SIGREQUEST` open (`signals::wait_for_kill`): `send_data` and
+  `receive_data` wait with `B_KILL_CAN_INTERRUPT`, and the kernel runs the
+  handlers of signals that came during such a wait once the call returns
+  (`thread.h:thread_is_interrupted`, `signal.cpp:handle_signals`). (A first
+  version opened the guest's mask for every reply, so a handler that jumped
+  out of `receive_data` left the server's call waiting, and the message
+  sent next went to that call.)
 - A new thread starts with its creator's guest mask
   (`thread.cpp:create_thread`), not the host's blocked one it inherits.
   `exec` restores the guest's mask before `execve`, and `spawn` passes it
@@ -268,8 +279,24 @@ connection (the two would read each other's replies), so:
   as the kernel ends an interrupted call before the handler runs; when
   the handler has `SA_RESTART`, returns, and the call comes back
   `B_INTERRUPTED`, the call is made again, as `handle_signals` restarts
-  it (with its whole relative timeout: the kernel restarts with what is
-  left, `syscall_restart_handle_timeout_pre`). Without `SA_RESTART` the
+  it, keeping what is left of a relative timeout: the restart sends the
+  time the timeout ends at as an absolute one, as
+  `syscall_restart_handle_timeout_pre` gives it to a restarted call
+  (`hyclone_loader_core::timeout::restarted`). The kernel's other users of
+  `syscall_restart_handle_timeout_pre`: `_user_mutex_lock`,
+  `_user_mutex_switch_lock` and `_user_mutex_sem_acquire` are the loader's
+  mutex hostcalls and monika's futex, and `_user_wait_for_thread_etc` of a
+  thread the loader's futex wait: each fixes an absolute end at entry
+  (`Deadline`, or monika's absolute `FUTEX_WAIT_BITSET`), and the host
+  restarts a futex wait with its expiry. `wait_for_thread_etc` of a child
+  team waits on a pidfd with `poll`, which the host never restarts: it
+  used to retry with the whole timeout, and now retries with what is left
+  until an end fixed at entry. `_user_snooze_etc` and `_user_sigwait` are
+  monika's host `clock_nanosleep` and `rt_sigtimedwait`, which end with
+  `B_INTERRUPTED` after any handler instead of restarting (§7 item 7,
+  `syscall_restart_test`). `_user_switch_sem_etc`, `_user_writev_port_etc`
+  and `_user_event_queue_wait` are neither servercalls nor hostcalls.
+  Without `SA_RESTART` the
   call answers `B_INTERRUPTED`. `interrupt_call`'s fourth word names the
   connection: bit 0 a kill, bits 8 to 15 the level.
 - **A handler's call, or a call after a jump.** The loader counts the
@@ -279,7 +306,16 @@ connection (the two would read each other's replies), so:
   record (the trampoline's frame, and whether it ran on the alternate
   stack) is dropped once a later call or handler runs above that frame on
   the same stack, the thread's own (bounds recorded at
-  `register_thread`) or the alternate one. A call in progress with no
+  `register_thread`) or the alternate one. The records of handlers on the
+  alternate stack go by the count instead: the loader notes how many
+  handlers ran when the first one on the alternate stack started, and
+  once a call or handler runs on the thread's own stack the count goes
+  back to that, however many there were (Linux delivers every signal on
+  the alternate stack while the thread runs on it, so none of them can
+  still run). (A first version dropped such a record only while the new
+  call also ran on the alternate stack; three jumps out of waits from an
+  `SA_ONSTACK` handler then took every level, and beyond eight records
+  nothing was dropped.) A call in progress with no
   handler above it any more was left by that jump: it was interrupted
   when the handler started (so it can take nothing, a semaphore count
   for example, meant for a later wait), and its connection, which still
@@ -446,21 +482,21 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/proc.rs:107` | `spawn` | the attributes are initialised and destroyed here; the path |
 | `crates/haiku-loader/src/sys/proc.rs:146` | `reap` | a zeroed siginfo_t is valid; waitid fills it. |
 | `crates/haiku-loader/src/sys/proc.rs:157` | `reap` | waitid succeeded for an exited child, so si_status is |
-| `crates/haiku-loader/src/sys/proc.rs:176` | `wait_end` | pidfd_open returns a new descriptor this function owns and |
-| `crates/haiku-loader/src/sys/proc.rs:206` | `clock` | clock_gettime writes the local timespec. |
-| `crates/haiku-loader/src/sys/proc.rs:232` | `local_zone` | time and localtime_r write locals; tm_zone, when set, points |
-| `crates/haiku-loader/src/sys/proc.rs:254` | `usage` | getrusage fills the zeroed local. |
-| `crates/haiku-loader/src/sys/proc.rs:267` | `sysconf` | sysconf has no preconditions. |
-| `crates/haiku-loader/src/sys/proc.rs:281` | `machine` | uname fills the zeroed local; the field is terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:310` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
-| `crates/haiku-loader/src/sys/proc.rs:321` | `openpt` | returns a new descriptor or -1. |
-| `crates/haiku-loader/src/sys/proc.rs:327` | `grantpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:333` | `unlockpt` | acts on a descriptor number only. |
-| `crates/haiku-loader/src/sys/proc.rs:340` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
-| `crates/haiku-loader/src/sys/proc.rs:353` | `exit` | _exit ends the process; nothing of it runs again. |
-| `crates/haiku-loader/src/sys/proc.rs:358` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
-| `crates/haiku-loader/src/sys/proc.rs:372` | `printf` | an unsafe function: its contract is the # Safety section above, |
-| `crates/haiku-loader/src/sys/proc.rs:380` | `printf` | the caller's printf contract (above); vdprintf only formats |
+| `crates/haiku-loader/src/sys/proc.rs:186` | `wait_end` | pidfd_open returns a new descriptor this function owns and |
+| `crates/haiku-loader/src/sys/proc.rs:216` | `clock` | clock_gettime writes the local timespec. |
+| `crates/haiku-loader/src/sys/proc.rs:242` | `local_zone` | time and localtime_r write locals; tm_zone, when set, points |
+| `crates/haiku-loader/src/sys/proc.rs:264` | `usage` | getrusage fills the zeroed local. |
+| `crates/haiku-loader/src/sys/proc.rs:277` | `sysconf` | sysconf has no preconditions. |
+| `crates/haiku-loader/src/sys/proc.rs:291` | `machine` | uname fills the zeroed local; the field is terminated. |
+| `crates/haiku-loader/src/sys/proc.rs:320` | `sem_open` | a terminated name; sem_open's variadic mode and count are |
+| `crates/haiku-loader/src/sys/proc.rs:331` | `openpt` | returns a new descriptor or -1. |
+| `crates/haiku-loader/src/sys/proc.rs:337` | `grantpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:343` | `unlockpt` | acts on a descriptor number only. |
+| `crates/haiku-loader/src/sys/proc.rs:350` | `ptsname` | ptsname_r writes at most buf.len() bytes, terminated. |
+| `crates/haiku-loader/src/sys/proc.rs:363` | `exit` | _exit ends the process; nothing of it runs again. |
+| `crates/haiku-loader/src/sys/proc.rs:368` | `exit` | glibc's vdprintf, declared as <stdio.h> does (a va_list is |
+| `crates/haiku-loader/src/sys/proc.rs:382` | `printf` | an unsafe function: its contract is the # Safety section above, |
+| `crates/haiku-loader/src/sys/proc.rs:390` | `printf` | the caller's printf contract (above); vdprintf only formats |
 | `crates/haiku-loader/src/sys/profile.rs:39` | `thread_cpu_clock` | a timer_t is the host kernel's timer id, which any thread of |
 | `crates/haiku-loader/src/sys/profile.rs:48` | `start` | an all-zero sigevent is a valid value (integers and a |
 | `crates/haiku-loader/src/sys/profile.rs:55` | `start` | both pointers are to live locals for the call; |
@@ -471,14 +507,14 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/profile.rs:146` | `interrupted` | the caller's contract: a live ucontext_t, whose |
 | `crates/haiku-loader/src/sys/signals.rs:13` | `EMPTY` | sigset_t is an array of integers; all zero bits is the empty set |
 | `crates/haiku-loader/src/sys/signals.rs:35` | `blockable` | `set` is a local sigset_t; sigfillset and sigdelset only |
-| `crates/haiku-loader/src/sys/signals.rs:49` | `kill_only` | `set` is a local sigset_t; sigdelset only writes into it. |
-| `crates/haiku-loader/src/sys/signals.rs:65` | `without_internal` | `set` is a local sigset_t; sigdelset only writes into it. |
-| `crates/haiku-loader/src/sys/signals.rs:82` | `block` | both pointers are to live locals or the caller's set for the |
-| `crates/haiku-loader/src/sys/signals.rs:89` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
-| `crates/haiku-loader/src/sys/signals.rs:159` | `guest_mask` | a null set only reads the mask into the local `old`. |
-| `crates/haiku-loader/src/sys/signals.rs:168` | `on_altstack` | a zeroed stack_t is a valid value; sigaltstack with no new |
-| `crates/haiku-loader/src/sys/signals.rs:184` | `install` | the action is fully initialised (zeroed, then the handler, a |
-| `crates/haiku-loader/src/sys/signals.rs:199` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
+| `crates/haiku-loader/src/sys/signals.rs:47` | `without` | `set` is a local sigset_t; sigdelset only writes into it. |
+| `crates/haiku-loader/src/sys/signals.rs:69` | `without_internal` | `set` is a local sigset_t; sigdelset only writes into it. |
+| `crates/haiku-loader/src/sys/signals.rs:86` | `block` | both pointers are to live locals or the caller's set for the |
+| `crates/haiku-loader/src/sys/signals.rs:93` | `set_mask` | `set` is a valid sigset_t for the call; no old mask is asked. |
+| `crates/haiku-loader/src/sys/signals.rs:181` | `guest_mask` | a null set only reads the mask into the local `old`. |
+| `crates/haiku-loader/src/sys/signals.rs:190` | `on_altstack` | a zeroed stack_t is a valid value; sigaltstack with no new |
+| `crates/haiku-loader/src/sys/signals.rs:206` | `install` | the action is fully initialised (zeroed, then the handler, a |
+| `crates/haiku-loader/src/sys/signals.rs:221` | `die_by` | sigaction with a zeroed action (SIG_DFL, no flags) and a |
 | `crates/haiku-loader/src/sys/sock.rs:28` | `new` | sockaddr_un is plain integers; all zero is a valid value. |
 | `crates/haiku-loader/src/sys/sock.rs:55` | `close` | the loader's own descriptor, owned by `self`, which is |
 | `crates/haiku-loader/src/sys/sock.rs:75` | `floor` | sysconf has no preconditions. |
@@ -685,7 +721,9 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
    The server accepts that write only into the area the debugger itself
    named in its `START_PROFILER` message to the nub port, which it reads
    as the message passes through `write_port`, while the profile is live
-   or once after its stop, with the area registry held across the copy.
+   or once after its stop, with the area pinned for the copy (the
+   debugger's calls that would delete, resize or unmap it wait for the copy;
+   the area registry is not held across it).
    Left: the kernel's `B_DEBUGGER_MESSAGE_PROFILER_UPDATE` when the buffer
    reaches its flush threshold (it stops the thread until the debugger
    continues it, `profiling_flush`), image events, and the final update
@@ -735,3 +773,42 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
      thread-local storage today) and to loop with the time left; a host
      pipe's writer also waits for a page, not for its bytes
      (`fs/fifo.cpp`).
+8. **The fork check's intermittent failure** (written here, not in
+   docs/rust/architecture-flakes-fix.md, which another branch is
+   writing). `tests/guest/programs/loader.c`'s "fork while another thread
+   takes the signal lock" ends its process about once in 200 runs under a
+   CPU hog, with `_kern_debugger: mutex was not actually locked!` from
+   the parent's main thread (`tests/guest/loader_check_loop.sh ... fork
+   200`: 1 of 200 on this branch, 1 of 200 on d3505f6; the failing run's
+   output, server log and stderr are kept).
+   - *Cause (confirmed):* a race in the guest's libroot, not in HyClone.
+     A new thread runs `__heap_thread_init` as it starts
+     (`libroot/os/thread.c:thread_entry`), whose first call turns the
+     heap multi-threaded (`posix/malloc/openbsd/wrapper.c:
+     init_threaded_malloc`, `_malloc_init(1)` sets `malloc_mt`) while it
+     holds only heap mutex 0. `mopts_nmutexes()` is 2 before and 8 after.
+     `fork` (`posix/unistd/fork.c`) locks `mopts_nmutexes()` mutexes in
+     `__heap_before_fork` and unlocks `mopts_nmutexes()` mutexes, read
+     again, in `__heap_after_fork_parent`; when the new thread's
+     initialisation falls between the two, the parent unlocks mutexes 2
+     to 7, which it never locked. The probe (prints tagged `[DEBUG-flk]`
+     of the fork index and whether the other thread had reached its
+     loop) shows every failing run at its first or second fork, with the
+     other thread not yet in its loop (10 failures in a 400-run loop,
+     their logs kept); a loader cause (the user mutex table) would fail
+     at any fork.
+   - *Ruled out:* the loader's user mutex hand-off. Reading it against
+     `locks/user_mutex.cpp:user_mutex_unblock` found a difference that
+     is a bug of its own: with no waiter queued, `Table::unblock` clears
+     `B_USER_MUTEX_LOCKED`, where the kernel clears only
+     `B_USER_MUTEX_WAITING`, and with a waiter it hands the mutex over
+     without checking that no one took it meanwhile (the kernel returns
+     when `LOCKED` was already set). It needs a waiter that leaves
+     without the mutex between an unlock and its unblock; nothing in this
+     check does that. Not fixed here.
+   - *Left:* the check forks before the other thread has started its
+     sigaction loop, which the check does not mean to test. Waiting for
+     that thread to be in its loop before the first fork (an event the
+     thread sets) takes the libroot race out of the check; the race
+     itself is libroot's (the same code runs on the system), to report
+     upstream.

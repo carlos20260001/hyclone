@@ -16,14 +16,21 @@
 //!
 //! # Locks
 //!
-//! `Server::areas` is the third registry. The order is **teams → areas**;
-//! the areas lock is a leaf: it is never held together with the objects
-//! lock (ports and semaphores), nor across guest memory I/O, a file being
+//! `Server::areas` is the third registry. The order is **teams → areas →
+//! pins**; the areas lock is never held together with the objects lock
+//! (ports and semaphores), nor across guest memory I/O, a file being
 //! created, copied or removed, or a wait. Calls that create an area hold
 //! the teams lock around its registration, so a team being removed cannot
 //! miss it ([`Server::remove_team_locked`] takes a team's areas under the
-//! teams lock). No area call blocks on another call, so no call gives its
-//! worker slot back.
+//! teams lock).
+//!
+//! An area the server copies into from another process
+//! (`write_debugger_area`) is *pinned* for the copy ([`Pins`]), which runs
+//! with no lock held. While it is pinned, `unregister_area`, `resize_area`
+//! and an `unmap_memory` over it wait for the copy to end, with no lock
+//! held and the worker slot given back: the guest unmaps an area's memory
+//! only after one of these calls returns, so the copy writes only into the
+//! area the check found. These are the only area calls that wait.
 //!
 //! # Ownership
 //!
@@ -68,7 +75,7 @@ use std::{
         },
     },
     path::Path,
-    sync::{Arc, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
 };
 
 use haiku_abi::{
@@ -158,6 +165,122 @@ impl Released {
 impl Drop for Released {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+/// The areas cross-process copies write into now, each with its team and
+/// range (see the module's documentation): a copy pins its area while it
+/// holds the areas lock and unpins it when the copy ends; the calls that
+/// would take an area's memory away look at the pins under the areas lock
+/// and wait while theirs is pinned. Its lock is a leaf, taken after the
+/// areas lock or alone.
+#[derive(Debug, Default)]
+pub(crate) struct Pins {
+    pinned: Mutex<Vec<Pinned>>,
+    unpinned: Condvar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pinned {
+    area: i32,
+    team: i32,
+    start: usize,
+    end: usize,
+}
+
+/// What a call would take from `team`'s memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    /// Area `id` (`unregister_area`, `resize_area`).
+    Area(i32),
+    /// The range `[start, end)` (`unmap_memory`).
+    Range(usize, usize),
+}
+
+impl Pinned {
+    fn blocks(&self, team: i32, taken: Taken) -> bool {
+        self.team == team
+            && match taken {
+                Taken::Area(id) => self.area == id,
+                Taken::Range(start, end) => start < self.end && self.start < end,
+            }
+    }
+}
+
+/// A pinned area, unpinned on drop.
+#[derive(Debug)]
+pub(crate) struct Pin<'a> {
+    pins: &'a Pins,
+    pinned: Pinned,
+}
+
+impl Drop for Pin<'_> {
+    fn drop(&mut self) {
+        let mut pinned = self.pins.lock();
+        if let Some(at) = pinned.iter().position(|p| *p == self.pinned) {
+            pinned.swap_remove(at);
+        }
+        drop(pinned);
+        self.pins.unpinned.notify_all();
+    }
+}
+
+impl Pins {
+    fn lock(&self) -> MutexGuard<'_, Vec<Pinned>> {
+        self.pinned.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Pins `team`'s area `area`, `length` bytes at `address`, while its
+    /// record is checked under the areas lock (`_areas`, held).
+    pub(crate) fn pin(
+        &self,
+        _areas: &AreaTable,
+        (team, area): (i32, i32),
+        address: usize,
+        length: usize,
+    ) -> Pin<'_> {
+        let pinned = Pinned {
+            area,
+            team,
+            start: address,
+            end: address.saturating_add(length),
+        };
+        self.lock().push(pinned);
+        Pin { pins: self, pinned }
+    }
+
+    fn blocks(pinned: &[Pinned], team: i32, taken: Taken) -> bool {
+        pinned.iter().any(|p| p.blocks(team, taken))
+    }
+}
+
+/// Runs `change` on the areas once no copy writes into what it takes from
+/// `team` ([`Pins`]): under the areas lock, after the pins were checked
+/// under it too; otherwise waits for an unpin with no lock held and the
+/// worker slot given back, and checks again.
+fn when_unpinned<R>(
+    server: &Server,
+    team: i32,
+    taken: Taken,
+    change: impl FnOnce(&mut AreaTable) -> R,
+) -> R {
+    loop {
+        let mut areas = server.areas();
+        let pinned = server.area_pins.lock();
+        if !Pins::blocks(&pinned, team, taken) {
+            drop(pinned);
+            return change(&mut areas);
+        }
+        drop(areas);
+        server.workers.blocking(|| {
+            drop(
+                server
+                    .area_pins
+                    .unpinned
+                    .wait_while(pinned, |p| Pins::blocks(p, team, taken))
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        });
     }
 }
 
@@ -386,7 +509,11 @@ pub(crate) fn dispatch(
         ServercallId::SetAreaProtection => {
             done(server.areas().set_protection(pid, int(a1), uint(a2)))
         }
-        ServercallId::ResizeArea => done(server.areas().resize(pid, int(a1), size(a2))),
+        ServercallId::ResizeArea => {
+            done(when_unpinned(server, pid, Taken::Area(int(a1)), |areas| {
+                areas.resize(pid, int(a1), size(a2))
+            }))
+        }
         ServercallId::AreaFor => Ok(i64::from(server.areas().area_for(pid, size(a1)))),
         ServercallId::UnmapMemory => done(unmap_memory(server, pid, size(a1), size(a2))),
         ServercallId::SetMemoryProtection => done(server.areas().protect_range(
@@ -420,13 +547,18 @@ fn register_area(server: &Server, pid: i32, address: i64, mapping: u32) -> Resul
 }
 
 fn unregister_area(server: &Server, pid: i32, id: i32) -> Result<(), Status> {
-    let files = server.areas().unregister(pid, id)?;
+    let files = when_unpinned(server, pid, Taken::Area(id), |areas| {
+        areas.unregister(pid, id)
+    })?;
     drop(server.released(files));
     Ok(())
 }
 
 fn unmap_memory(server: &Server, pid: i32, address: usize, length: usize) -> Result<(), Status> {
-    let files = server.areas().unmap_range(pid, address, length)?;
+    let end = address.saturating_add(length);
+    let files = when_unpinned(server, pid, Taken::Range(address, end), |areas| {
+        areas.unmap_range(pid, address, length)
+    })?;
     drop(server.released(files));
     Ok(())
 }
@@ -842,7 +974,37 @@ mod tests {
         os::fd::OwnedFd,
     };
 
-    use super::copy_data;
+    use super::{AreaTable, Pinned, Pins, Taken, copy_data};
+
+    #[test]
+    fn a_pin_holds_its_area_and_its_range_for_its_team_only() {
+        let pinned = Pinned {
+            area: 5,
+            team: 1,
+            start: 0x1000,
+            end: 0x2000,
+        };
+        assert!(pinned.blocks(1, Taken::Area(5)));
+        assert!(!pinned.blocks(1, Taken::Area(6)));
+        assert!(!pinned.blocks(2, Taken::Area(5)));
+        assert!(pinned.blocks(1, Taken::Range(0x1fff, 0x3000)));
+        assert!(pinned.blocks(1, Taken::Range(0, 0x1001)));
+        assert!(!pinned.blocks(1, Taken::Range(0x2000, 0x3000)));
+        assert!(!pinned.blocks(1, Taken::Range(0, 0x1000)));
+        assert!(!pinned.blocks(2, Taken::Range(0, 0x3000)));
+    }
+
+    #[test]
+    fn a_dropped_pin_holds_nothing_and_two_pins_of_one_area_count() {
+        let pins = Pins::default();
+        let areas = AreaTable::new();
+        let first = pins.pin(&areas, (1, 5), 0x1000, 8);
+        let second = pins.pin(&areas, (1, 5), 0x1000, 8);
+        drop(first);
+        assert!(Pins::blocks(&pins.lock(), 1, Taken::Area(5)));
+        drop(second);
+        assert!(!Pins::blocks(&pins.lock(), 1, Taken::Area(5)));
+    }
 
     #[test]
     fn a_copy_keeps_data_and_holes() {

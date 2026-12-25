@@ -4,8 +4,10 @@
 //!
 //! Each thread connects on its first call, names the server as its
 //! ptracer, and keeps its connection until it ends. A call blocks the
-//! guest's signals except while it waits for the reply; a handler that
-//! interrupts that wait without `SA_RESTART` makes the call tell the server
+//! guest's signals except while it waits for the reply of a call whose wait
+//! a signal ends (`protocol::signals_interrupt`; any other call's handlers
+//! run once it returns, as the kernel's); a handler that interrupts that
+//! wait without `SA_RESTART` makes the call tell the server
 //! (`interrupt_call`, ARCHITECTURE.md §25).
 //!
 //! A guest handler that runs during that wait and makes calls of its own
@@ -27,7 +29,10 @@
 //! call in progress started is a handler's, on the next level. A handler
 //! that jumps out never reports its return: its record is dropped once the
 //! thread runs above its trampoline's frame on the same stack (the
-//! thread's own, or the alternate signal stack); a call in progress with no
+//! thread's own, or the alternate signal stack), and the records of every
+//! handler on the alternate stack once the thread runs on its own stack
+//! (Linux delivers every signal on the alternate stack while the thread is
+//! on it, so none of them can still run); a call in progress with no
 //! handler above it any more was left by that jump, and is abandoned (its
 //! connection replaced; it was interrupted when the handler started).
 //! When the stack cannot tell (a handler that switched to a stack of its
@@ -43,10 +48,16 @@ use std::{
     },
 };
 
-use hyclone_loader_core::protocol::{self, Calls, NO_SERVER, Received, Transport};
+use hyclone_loader_core::{
+    protocol::{self, Calls, NO_SERVER, Received, Transport},
+    timeout,
+};
 use hyclone_proto::ServercallId;
 
-use crate::sys::{proc, signals, sock};
+use crate::{
+    requests,
+    sys::{proc, signals, sock},
+};
 
 /// The levels of calls that may wait on top of each other on a thread:
 /// the primary connection's (0), and a signal handler's on each secondary
@@ -74,6 +85,10 @@ thread_local! {
         const { [const { Cell::new(false) }; HANDLER_RECORDS] };
     /// The thread's own stack (start, end), 0s when unknown.
     static STACK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    /// How many handlers ran when the first one on the alternate signal
+    /// stack started, while one may still run there: that one and every
+    /// handler above it run on the alternate stack.
+    static ALT_FROM: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// How many nested handlers' frames are kept (deeper ones are counted
@@ -91,11 +106,25 @@ fn on_thread_stack(address: usize) -> bool {
     start <= address && address < end
 }
 
-/// Drops the records of handlers that jumped out: while the innermost
-/// recorded handler's trampoline frame lies below `here` on the same stack,
-/// that frame is gone. Async-signal-safe.
+/// Drops the records of handlers that jumped out. Async-signal-safe.
+///
+/// - Linux delivers every signal on the alternate stack while the thread
+///   runs on it (`SA_ONSTACK` or not), so the handlers that ran on it run
+///   on top of each other from the first one ([`ALT_FROM`]) up. Code on
+///   the thread's own stack shows all of them are gone, however many there
+///   were: the count goes back to what it was before the first one.
+/// - Then, while the innermost recorded handler's trampoline frame lies
+///   below `here` on the same stack, that frame is gone.
 fn prune(here: usize) {
-    let mut alt = None;
+    let here_alt = signals::on_altstack();
+    if let Some(from) = ALT_FROM.get()
+        && !here_alt
+        && on_thread_stack(here)
+    {
+        HANDLERS.set(HANDLERS.get().min(from));
+        ALT_FROM.set(None);
+    }
+    let mut alt = Some(here_alt);
     loop {
         let depth = HANDLERS.get();
         let Some(top) = depth.checked_sub(1).filter(|&t| t < HANDLER_RECORDS) else {
@@ -136,8 +165,11 @@ pub extern "C" fn signal_handler_enter(restart: bool, frame: *mut std::ffi::c_vo
         });
         interrupt(top, cell_get(&CALLS, top), false);
     }
+    let alt = signals::on_altstack();
+    if alt && ALT_FROM.get().is_none() {
+        ALT_FROM.set(Some(depth));
+    }
     if depth < HANDLER_RECORDS {
-        let alt = signals::on_altstack();
         HANDLER_FRAMES.with(|f| f.get(depth).map(|c| c.set(frame)));
         HANDLER_ALT.with(|f| f.get(depth).map(|c| c.set(alt)));
     }
@@ -147,7 +179,11 @@ pub extern "C" fn signal_handler_enter(restart: bool, frame: *mut std::ffi::c_vo
 /// Hostcall `signal_handler_leave`: the innermost guest handler returned.
 /// Async-signal-safe.
 pub extern "C" fn signal_handler_leave() {
-    HANDLERS.set(HANDLERS.get().saturating_sub(1));
+    let depth = HANDLERS.get().saturating_sub(1);
+    HANDLERS.set(depth);
+    if ALT_FROM.get().is_some_and(|from| depth <= from) {
+        ALT_FROM.set(None);
+    }
 }
 
 /// The innermost level with a call in progress.
@@ -235,6 +271,9 @@ fn addr() -> Option<&'static sock::Addr> {
 struct Thread {
     fd: RawFd,
     level: usize,
+    /// The call's wait is one a signal does not end
+    /// ([`protocol::signals_interrupt`]): the guest's handlers wait for it.
+    for_kill: bool,
 }
 
 impl Transport for Thread {
@@ -244,7 +283,11 @@ impl Transport for Thread {
 
     fn receive(&mut self, buf: &mut [u8]) -> Received {
         let fd = self.fd;
-        signals::wait(|| sock::receive(fd, buf))
+        if self.for_kill {
+            signals::wait_for_kill(requests::request_signal(), || sock::receive(fd, buf))
+        } else {
+            signals::wait(|| sock::receive(fd, buf))
+        }
     }
 
     fn interrupt(&mut self, call: u64, kill: bool) {
@@ -286,7 +329,11 @@ fn raw_call(level: usize, id: ServercallId, args: &[i64]) -> Option<i64> {
     cell_set(&CALLS, level, before.saturating_add(1));
     let mut calls = Calls(before);
     protocol::call(
-        &mut Thread { fd, level },
+        &mut Thread {
+            fd,
+            level,
+            for_kill: !protocol::signals_interrupt(id),
+        },
         &mut calls,
         &protocol::request(id, args),
     )
@@ -503,12 +550,29 @@ pub fn call(id: ServercallId, args: &[i64]) -> i64 {
     }
     let outer = LEVEL.replace(level);
     set_waiting(level, HANDLERS.get().saturating_add(1));
+    // When the call started, for a relative timeout a restart must keep
+    // only what is left of.
+    let started = timeout::timeout_arguments(id).map(|_| proc::monotonic_us());
+    let mut again: Option<[i64; hyclone_proto::MAX_ARGS]> = None;
     let result = loop {
         set_restart(level, 0);
-        let result = raw_call(level, id, args);
+        let result = match &again {
+            Some(restarted) => raw_call(level, id, restarted.as_slice()),
+            None => raw_call(level, id, args),
+        };
         // Interrupted for a handler with SA_RESTART that returned: the
-        // call is made again, as the kernel restarts it.
+        // call is made again, as the kernel restarts it, with its relative
+        // timeout made absolute (`syscall_restart_handle_timeout_pre`).
         if restart_of(level) == 2 && result == Some(i64::from(haiku_abi::B_INTERRUPTED)) {
+            if let Some(started) = started
+                && again.is_none()
+            {
+                again = Some(timeout::restarted(
+                    id,
+                    protocol::request(id, args).args,
+                    started,
+                ));
+            }
             continue;
         }
         break result;
