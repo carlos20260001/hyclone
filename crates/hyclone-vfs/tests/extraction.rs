@@ -290,22 +290,26 @@ fn fnv1a(data: &[u8]) -> u64 {
 /// Paths the manifest leaves out, each for a documented reason
 /// (ARCHITECTURE.md §22b).
 fn left_out(path: &str) -> bool {
-    // The attribute store: the attributes are compared through the VFS.
-    path == ".hyclone.pkgfsattrs"
-        || path.starts_with(".hyclone.pkgfsattrs/")
+    // The attribute store's contents: the attributes are compared through
+    // the VFS. The directory itself is compared.
+    path.starts_with(".hyclone.pkgfsattrs/")
         // Not extraction: the C++ user map writes default `passwd` and
         // `group` files (not ported, §16), and the Rust set-up creates
         // `shadow` private (§22.2).
         || matches!(path, "etc/passwd" | "etc/group" | "etc/shadow")
 }
 
-/// Files written from the host's own (its name, its resolver): their type
-/// and mode are compared, not their contents.
-fn from_the_host(path: &str) -> bool {
-    matches!(
-        path,
-        "settings/network/hostname" | "settings/network/hosts" | "settings/network/resolv.conf"
-    )
+/// The host file that the prefix set-up copies to `path`, if it is one:
+/// the host's name and resolver (`setup.rs`, `NETWORK_FILES`). Their
+/// contents depend on the host, so the manifest records them as `host`,
+/// and the test compares them with the live host file, read at test time.
+fn from_the_host(path: &str) -> Option<&'static str> {
+    match path {
+        "settings/network/hostname" => Some("/etc/hostname"),
+        "settings/network/hosts" => Some("/etc/hosts"),
+        "settings/network/resolv.conf" => Some("/etc/resolv.conf"),
+        _ => None,
+    }
 }
 
 /// The manifest's type lines of the tree below `system`: one per path,
@@ -323,10 +327,13 @@ fn tree_lines(system: &Path) -> Vec<String> {
             format!("{name}\tlink\t{}", fs::read_link(path).unwrap().display())
         } else if meta.is_dir() {
             format!("{name}\tdir\t{mode:o}")
-        } else if from_the_host(name) {
-            format!("{name}\tfile\t{mode:o}\thost")
         } else {
             let bytes = fs::read(path).unwrap();
+            if from_the_host(name).is_some_and(|host| fs::read(host).ok() == Some(bytes.clone())) {
+                return Some(format!("{name}\tfile\t{mode:o}\thost"));
+            }
+            // Anything else, a host file's copy that differs from it too,
+            // by its contents.
             format!(
                 "{name}\tfile\t{mode:o}\t{}\t{:016x}",
                 bytes.len(),
@@ -351,13 +358,28 @@ fn tree_lines(system: &Path) -> Vec<String> {
 
 #[test]
 fn the_tree_is_the_golden_one() {
-    let golden: Vec<&str> = GOLDEN_TREE
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .collect();
     let scratch = Scratch::new();
     let vfs = scratch.vfs();
     let system = scratch.system();
+    // A host file this host does not have is not copied: then its copy
+    // must be absent, and its golden line is not expected.
+    let golden: Vec<&str> = GOLDEN_TREE
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| {
+            let path = l.split('\t').next().unwrap_or_default();
+            match from_the_host(path) {
+                Some(host) if fs::read(host).is_err() => {
+                    assert!(
+                        fs::symlink_metadata(system.join(path)).is_err(),
+                        "{path} copied from {host}, which cannot be read"
+                    );
+                    false
+                }
+                _ => true,
+            }
+        })
+        .collect();
 
     // Ours: the tree, then the time and each attribute the golden names,
     // read back (a missing one gives no line, so it shows as a difference).

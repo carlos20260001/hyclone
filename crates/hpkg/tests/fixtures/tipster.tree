@@ -10,6 +10,7 @@
 .	dir	551
 .hpkgvfsPackages	dir	551
 .hpkgvfsPackages/tipster-1.1.1-1-x86_64.hpkg	file	444	49334	2efe882558a3ab31
+.hyclone.pkgfsattrs	dir	755
 apps	attr	BEOS:TYPE	1296649555	31	b9661112f2b3e9b4
 apps	dir	555
 apps	mtime	1551679116	0
