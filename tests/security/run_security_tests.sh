@@ -3,6 +3,9 @@
 #
 # usage: run_security_tests.sh <hyclone_server> <peer_auth_test>
 #
+# peer_auth_test is the attacker client, built from
+# tests/security/peer-auth-test (cargo build -p peer-auth-test).
+#
 # Runs unprivileged. Every server instance gets its own prefix and runtime
 # directory under a fresh temporary directory; nothing outside it is touched.
 # The temporary directory must have a short path (Unix socket paths are
