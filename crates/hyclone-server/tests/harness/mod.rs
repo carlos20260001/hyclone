@@ -75,7 +75,10 @@ impl Running {
         loop {
             let mut line = String::new();
             let read = log.read_line(&mut line).unwrap();
-            assert!(read > 0, "{tag}: the server ended before listening:\n{seen}");
+            assert!(
+                read > 0,
+                "{tag}: the server ended before listening:\n{seen}"
+            );
             seen.push_str(&line);
             if line.contains(" listening in ") {
                 break;
@@ -83,7 +86,10 @@ impl Running {
         }
         thread::spawn(move || std::io::copy(&mut log, &mut std::io::sink()));
         let running = Self { child, dir };
-        assert!(running.socket().exists(), "{tag}: no socket after listening");
+        assert!(
+            running.socket().exists(),
+            "{tag}: no socket after listening"
+        );
         running
     }
 
@@ -354,7 +360,6 @@ impl Transcript {
     }
 }
 
-
 /// The servers run one at a time: `PR_SET_PTRACER` names one tracer per
 /// process, so two servers at once could not both reach this process.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -420,7 +425,10 @@ pub fn check(name: &str, sequence: fn(&Context) -> Transcript, notes: &[Note]) {
         sequence(&server.context()).steps
     };
     for (label, _) in &steps {
-        assert!(!label.contains(" => "), "a label holds the separator: {label}");
+        assert!(
+            !label.contains(" => "),
+            "a label holds the separator: {label}"
+        );
     }
     for note in notes {
         assert!(

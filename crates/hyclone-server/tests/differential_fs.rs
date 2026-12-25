@@ -12,7 +12,9 @@ mod harness;
 use std::{fs, ops::Range, path::Path};
 
 use haiku_abi::{HAIKU_AT_FDCWD, haiku_fs_info, haiku_stat};
-use harness::{Client, Context, Note, Transcript, address, address_mut, length, size_word, text, zeroed};
+use harness::{
+    Client, Context, Note, Transcript, address, address_mut, length, size_word, text, zeroed,
+};
 use hyclone_proto::ServercallId as Call;
 
 /// The name of node `ino` (hashed inodes may be negative, which the
@@ -589,12 +591,10 @@ fn team_info(context: &Context) -> Transcript {
 /// is not obvious, or where the C++ server answered otherwise. A note
 /// marked "WRONG" holds the kernel's result in the golden file where the
 /// Rust server answers otherwise: a known bug, failing until it is fixed.
-const VOLUMES_NOTES: &[Note] = &[
-    Note {
-        step: "next_device: after the last",
-        kernel: "fs/vfs.cpp:fs_next_device: past the last mount, B_BAD_VALUE.",
-    },
-];
+const VOLUMES_NOTES: &[Note] = &[Note {
+    step: "next_device: after the last",
+    kernel: "fs/vfs.cpp:fs_next_device: past the last mount, B_BAD_VALUE.",
+}];
 
 /// The steps of [`mounts`] checked against the kernel sources whose result
 /// is not obvious, or where the C++ server answered otherwise. A note
@@ -602,14 +602,12 @@ const VOLUMES_NOTES: &[Note] = &[
 /// Rust server answers otherwise: a known bug, failing until it is fixed.
 /// The C++ server ended when a packagefs was mounted on a directory not
 /// named `system`, so the sequence mounts none there.
-const MOUNTS_NOTES: &[Note] = &[
-    Note {
-        step: "unmount: twice",
-        kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path now names a directory that is no\n\
+const MOUNTS_NOTES: &[Note] = &[Note {
+    step: "unmount: twice",
+    kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path now names a directory that is no\n\
                  mount's root, B_BAD_VALUE (or B_ENTRY_NOT_FOUND if it is missing), never\n\
                  ENODEV. The Rust server: ENODEV.",
-    },
-];
+}];
 
 /// The steps of [`team_info`] checked against the kernel sources whose result
 /// is not obvious, or where the C++ server answered otherwise. A note

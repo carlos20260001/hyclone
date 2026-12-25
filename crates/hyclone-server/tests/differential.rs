@@ -13,7 +13,9 @@ use haiku_abi::{
     B_ABSOLUTE_TIMEOUT, B_DO_NOT_RESCHEDULE, B_RELATIVE_TIMEOUT, B_TIMEOUT, haiku_port_info,
     haiku_port_message_info,
 };
-use harness::{Client, Context, Note, Transcript, address, address_mut, length, pid, system_time, word};
+use harness::{
+    Client, Context, Note, Transcript, address, address_mut, length, pid, system_time, word,
+};
 use hyclone_proto::ServercallId as Call;
 
 /// The steps checked against the kernel sources whose result is not

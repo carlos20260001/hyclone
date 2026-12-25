@@ -24,8 +24,8 @@ use haiku_abi::{
     haiku_team_info, haiku_thread_info, haiku_thread_state_B_THREAD_SUSPENDED, user_thread,
 };
 use harness::{
-    Client, Context, Note, Transcript, address, address_mut, length, pid, put, size_word, text, tid,
-    word, zeroed,
+    Client, Context, Note, Transcript, address, address_mut, length, pid, put, size_word, text,
+    tid, word, zeroed,
 };
 use hyclone_proto::ServercallId as Call;
 
@@ -248,14 +248,12 @@ const WAITS_NOTES: &[Note] = &[
 
 /// The steps of [`exec_and_fork`] checked against the kernel sources, as
 /// [`IMAGES_NOTES`].
-const EXEC_NOTES: &[Note] = &[
-    Note {
-        step: "get_next_image_info: the new image",
-        kernel: "WRONG: team.cpp:exec_team drops the old images, and\n\
+const EXEC_NOTES: &[Note] = &[Note {
+    step: "get_next_image_info: the new image",
+    kernel: "WRONG: team.cpp:exec_team drops the old images, and\n\
                  image.cpp:_get_next_image_info ends with B_ENTRY_NOT_FOUND. The Rust\n\
                  server: B_BAD_VALUE.",
-    },
-];
+}];
 
 /// A connection on a new thread of this process (a new guest thread),
 /// which runs `body`; its thread id is returned at once, before `body`
@@ -1164,7 +1162,6 @@ fn exec_and_fork(context: &Context) -> Transcript {
     t.status("wait_for_fork_unlock: no fork", never);
     t
 }
-
 
 #[test]
 fn the_images_transcript_matches_its_golden() {

@@ -18,9 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harness::{Client, Context, Note, Transcript, address, address_mut, elsewhere, length, pid, tid};
+use harness::{
+    Client, Context, Note, Transcript, address, address_mut, elsewhere, length, pid, tid,
+};
 use hyclone_proto::ServercallId as Call;
-
 
 fn word(bytes: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
@@ -358,7 +359,6 @@ const NODES_NOTES: &[Note] = &[
     },
 ];
 
-
 fn debugger(ctx: &Context) -> Transcript {
     let mut t = Transcript::new();
     let mut g = Client::connect(&ctx.socket);
@@ -397,14 +397,11 @@ fn debugger(ctx: &Context) -> Transcript {
 /// is not obvious, or where the C++ server answered otherwise. A note
 /// marked "WRONG" holds the kernel's result in the golden file where the
 /// Rust server answers otherwise: a known bug, failing until it is fixed.
-const DEBUGGER_NOTES: &[Note] = &[
-    Note {
-        step: "install_team_debugger of no team",
-        kernel: "debug/user_debugger.cpp:install_team_debugger: prepare_debugger_change\n\
+const DEBUGGER_NOTES: &[Note] = &[Note {
+    step: "install_team_debugger of no team",
+    kernel: "debug/user_debugger.cpp:install_team_debugger: prepare_debugger_change\n\
                  finds no team, B_BAD_TEAM_ID.",
-    },
-];
-
+}];
 
 #[test]
 fn the_system_notifications_transcript_matches_its_golden() {

@@ -841,7 +841,6 @@ fn leaving_and_forking(context: &Context) -> Transcript {
     t
 }
 
-
 #[test]
 fn the_area_records_transcript_matches_its_golden() {
     harness::check("area_records", records, RECORDS_NOTES);
@@ -854,5 +853,9 @@ fn the_area_files_transcript_matches_its_golden() {
 
 #[test]
 fn the_areas_leaving_and_forking_transcript_matches_its_golden() {
-    harness::check("areas_leaving_and_forking", leaving_and_forking, LEAVING_NOTES);
+    harness::check(
+        "areas_leaving_and_forking",
+        leaving_and_forking,
+        LEAVING_NOTES,
+    );
 }
