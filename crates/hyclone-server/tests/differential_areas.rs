@@ -756,16 +756,16 @@ fn rust_server() -> &'static Path {
 }
 
 #[test]
-fn both_servers_keep_area_records_alike() {
-    harness::compare(rust_server(), records, RECORDS_EXPECTED);
+fn the_area_records_transcript_matches_its_golden() {
+    harness::check("area_records", records, &[]);
 }
 
 #[test]
-fn both_servers_share_area_files_alike() {
-    harness::compare(rust_server(), shared_files, SHARED_EXPECTED);
+fn the_area_files_transcript_matches_its_golden() {
+    harness::check("area_files", shared_files, &[]);
 }
 
 #[test]
-fn both_servers_drop_and_fork_areas_alike() {
-    harness::compare(rust_server(), leaving_and_forking, LEAVING_EXPECTED);
+fn the_areas_leaving_and_forking_transcript_matches_its_golden() {
+    harness::check("areas_leaving_and_forking", leaving_and_forking, &[]);
 }

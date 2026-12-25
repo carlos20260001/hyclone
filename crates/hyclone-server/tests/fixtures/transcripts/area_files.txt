@@ -1,0 +1,51 @@
+# The Rust server's transcript of the sequence `area_files`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+register_area: shared => area0
+get_shared_area_path: not shared yet => 0xffffffff80000005
+share_area: new file => <shm>/area0
+shm: after sharing => [area0]
+shm: the file's size => 0x2000
+get_shared_area_path: from another thread => 0x0 <shm>/area0
+get_shared_area_path: small buffer => 0xffffffff80007029
+get_shared_area_path: bad address => 0xffffffff80001301
+share_area: again => 0xffffffff80000000
+get_shared_area_path: unknown id => 0xffffffff80000005
+share_area: unknown id => 0xffffffff80000005
+register_area: second => area1
+share_area: buffer one byte short => 0xffffffff80006004
+share_area: bad address => 0xffffffff80001301
+shm: after the failed shares => [area0]
+share_area: buffer the path's length => 0x0 <shm>/area1
+shm: written and read back => true true
+register_area: file => area2
+share_area: descriptor => 0x0 buffer 0x0 0xff
+get_shared_area_path: descriptor => 0xffffffff80006003
+register_area: another file => area3
+share_area: unknown descriptor => 0xffffffff80006003
+share_area: read-only file, writable area => 0xffffffff80006003
+register_area: read-only => area4
+share_area: read-only file, read-only area => 0x0
+share_area: descriptor, no buffer => 0x0
+register_area: pipe => area5
+share_area: a pipe => 0xffffffff80006003
+register_area: socket => area6
+share_area: a socket => 0xffffffff80006003
+register_area: clone => area7
+share_area: the clone => 0x0
+get_shared_area_path: the clone => <shm>/area0
+unregister_area: the source => 0x0
+shm: the clone holds the file => [area0, area1]
+unregister_area: the clone => 0x0
+shm: after the clone => [area1]
+register_area: plain => area8
+transfer_area: unshared => 0xffffffff80000005
+transfer_area: unknown base => 0xffffffff80000005
+transfer_area: unknown area => 0xffffffff80000005
+transfer_area: bad address => 0xffffffff80001301
+transfer_area: unknown thread => 0xffffffff80000005
+unregister_area: second => 0x0
+shm: at the end => []

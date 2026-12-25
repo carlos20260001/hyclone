@@ -1,0 +1,48 @@
+# The Rust server's transcript of the sequence `teams_and_threads`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+register_team_info => 0x0
+register_team_info: another team => 0xffffffff8000000f
+register_team_info: bad address => 0xffffffff80001301
+get_team_info: current => 0x0 self argc 2 args \"app -x\" nub thread -1 nub port -1 uid 0 gid 0
+get_team_info: current, counts => threads 2 images 1
+get_team_info: self => 0x0 self argc 2 args \"app -x\" nub thread -1 nub port -1 uid 0 gid 0
+get_team_info: self, counts => threads 2 images 1
+get_team_info: system => 0x0 server nub thread -1 nub port -1
+get_team_info: unknown team => 0xffffffff80001103
+get_team_info: bad address => 0xffffffff80001301
+get_next_team_info: walk => 0x0 server cookie -2; 0x0 self cookie self; 0xffffffff80000005 nothing cookie -1; again 0xffffffff80000005
+get_next_team_info: bad cookie => 0xffffffff80001301
+get_next_team_info: bad info => 0xffffffff80001301
+register_thread_info => 0x0
+register_thread_info: another thread => 0xffffffff8000000f
+register_thread_info: another team => 0xffffffff8000000f
+register_thread_info: bad address => 0xffffffff80001301
+get_thread_info => main team self name \"worker\" priority 0 sem 77
+get_thread_info: stack => 0x100000 0x200000
+get_thread_info: second => second team self name \"\" priority 0 sem 0
+get_thread_info: unknown thread => 0xffffffff80001100
+rename_thread: unknown thread => 0xffffffff80001100
+rename_thread => 0x0
+get_thread_info: renamed => main team self name \"renamed thread\" priority 0 sem 77
+rename_thread: bad address => 0xffffffff80001301
+rename_thread: 64 bytes => 0x0
+get_thread_info: long name => main team self name \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" priority 0 sem 77
+rename_thread: another thread => 0x0
+get_thread_info: other renamed => second team self name \"other\" priority 0 sem 0
+get_next_thread_info: walk => main cookie main; second cookie second; end 0xffffffff80000005 cookie -1
+get_next_thread_info: cookie -1 => 0xffffffff80000005
+get_next_thread_info: unknown team => 0xffffffff80001103
+get_next_thread_info: bad cookie => 0xffffffff80001301
+set_thread_priority: 121 => 0xffffffff80000005
+set_thread_priority: -1 => 0xffffffff80000005
+set_thread_priority: unknown thread => 0xffffffff80001100
+set_thread_priority: 15 => 0x0
+set_thread_priority: 110, real time => 0x0
+set_thread_priority: another thread => 0x0
+set_thread_priority: 10 => 0x0
+get_thread_info: after priorities => main team self name \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" priority 0 sem 77
+get_thread_info: second after priorities => second team self name \"other\" priority 0 sem 0

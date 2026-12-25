@@ -1,16 +1,21 @@
-//! What the differential tests share (ARCHITECTURE.md §18–§20): a server
-//! process on its own runtime directory, a guest connection that survives a
-//! call the server never answers, the transcript a request sequence
-//! records, and the comparison of the Rust server's transcript with the C++
-//! server's.
+//! What the server's transcript tests share (ARCHITECTURE.md §18–§20): a
+//! server process on its own runtime directory, a guest connection that
+//! survives a call the server never answers, the transcript a request
+//! sequence records, and its comparison with a golden transcript.
 //!
-//! The C++ server is named by `HYCLONE_CXX_SERVER` (a built
-//! `hyclone_server`); without it a test only checks that the Rust server
-//! runs its sequence, and says the comparison was skipped.
+//! The golden transcripts (`tests/fixtures/transcripts/*.txt`) were first
+//! recorded from the Rust server, compared once with the C++ server it
+//! replaced, and reviewed step by step against the kernel sources, which
+//! decide what is right: each step where the two servers differed, or
+//! whose result is not obvious, carries a [`Note`] citing the kernel file
+//! and function. A run compares strictly: every step's label and result,
+//! and the notes. Setting `HYCLONE_UPDATE_GOLDEN=1` ([`UPDATE`]) rewrites
+//! the files from the run instead, for a deliberate change; its diff is
+//! then reviewed against the kernel like the first recording.
 //!
-//! Ids differ by design (the servers number objects, areas and images
-//! differently), so the transcript names them by order of appearance; this
-//! process's pid is written `self`, the server's `server`.
+//! Ids are numbered by the server, so the transcript names them by order
+//! of appearance; this process's pid is written `self`, the server's
+//! `server`.
 
 #![allow(
     dead_code,
@@ -19,13 +24,13 @@
 
 use std::{
     collections::HashMap,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Mutex, PoisonError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
@@ -43,13 +48,13 @@ impl Running {
         std::fs::create_dir_all(dir.join("prefix")).unwrap();
         std::fs::create_dir_all(dir.join("run")).unwrap();
         std::fs::set_permissions(dir.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let child = Command::new(binary)
+        let mut child = Command::new(binary)
             .arg("--foreground")
             .env("HPREFIX", dir.join("prefix"))
             .env("HYCLONE_RUNTIME_DIR", dir.join("run/hyclone"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         // The server reads and writes this process's memory, which Yama
@@ -62,16 +67,23 @@ impl Running {
             named == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL),
             "PR_SET_PTRACER failed"
         );
-        let running = Self { child, dir };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !running.socket().exists() {
-            assert!(
-                Instant::now() < deadline,
-                "{tag}: no socket at {}",
-                running.socket().display()
-            );
-            thread::sleep(Duration::from_millis(20));
+        // The server logs "listening in" once its socket listens: wait for
+        // that line (or the end of its log, if it fails first), then keep
+        // draining the log so the server never blocks on it.
+        let mut log = BufReader::new(child.stderr.take().unwrap());
+        let mut seen = String::new();
+        loop {
+            let mut line = String::new();
+            let read = log.read_line(&mut line).unwrap();
+            assert!(read > 0, "{tag}: the server ended before listening:\n{seen}");
+            seen.push_str(&line);
+            if line.contains(" listening in ") {
+                break;
+            }
         }
+        thread::spawn(move || std::io::copy(&mut log, &mut std::io::sink()));
+        let running = Self { child, dir };
+        assert!(running.socket().exists(), "{tag}: no socket after listening");
         running
     }
 
@@ -342,56 +354,134 @@ impl Transcript {
     }
 }
 
+
 /// The servers run one at a time: `PR_SET_PTRACER` names one tracer per
 /// process, so two servers at once could not both reach this process.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// Runs `sequence` on `binary` and returns its steps.
-fn transcript_of(
-    binary: &Path,
-    tag: &str,
-    sequence: fn(&Context) -> Transcript,
-) -> Vec<(&'static str, String)> {
-    let server = Running::start(binary, tag);
-    sequence(&server.context()).steps
+/// Set to `1`, the golden transcripts are rewritten from this run instead
+/// of compared with it.
+pub const UPDATE: &str = "HYCLONE_UPDATE_GOLDEN";
+
+/// What a step of a golden transcript is checked against, when its result
+/// is not obvious: the kernel source (file and function) that decides it,
+/// and what the C++ server answered instead, if it differed.
+pub struct Note {
+    /// The step's label.
+    pub step: &'static str,
+    /// The citation, one or more lines.
+    pub kernel: &'static str,
 }
 
-/// Runs `sequence` on the Rust server and, if `HYCLONE_CXX_SERVER` names
-/// one, on the C++ server, and compares: every step must give the same
-/// result, except those labelled in `expected`.
-pub fn compare(rust: &Path, sequence: fn(&Context) -> Transcript, expected: &[&str]) {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    let ours = transcript_of(rust, "rust", sequence);
-    let Some(cxx) = std::env::var_os("HYCLONE_CXX_SERVER") else {
-        eprintln!("HYCLONE_CXX_SERVER is not set: the comparison with the C++ server is skipped");
-        return;
-    };
-    let theirs = transcript_of(Path::new(&cxx), "cxx", sequence);
+/// Where the golden transcript `name` lives.
+pub fn golden_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/transcripts")
+        .join(format!("{name}.txt"))
+}
 
-    let mut unexpected = Vec::new();
-    let mut same = 0;
-    for ((label, rust), (cxx_label, cxx)) in ours.iter().zip(&theirs) {
-        assert_eq!(label, cxx_label, "the sequences diverged");
-        if rust == cxx {
-            same += 1;
-            println!("same      {label}: {rust}");
-        } else if expected.contains(label) {
-            println!("expected  {label}: rust {rust} | c++ {cxx}");
-        } else {
-            println!("DIFFERENT {label}: rust {rust} | c++ {cxx}");
-            unexpected.push(*label);
+/// The golden file's text for `steps`: a header, then each step as
+/// `label => result`, each note as `#` lines above its step.
+fn render(name: &str, steps: &[(&'static str, String)], notes: &[Note]) -> String {
+    let mut out = format!(
+        "# The Rust server's transcript of the sequence `{name}`, reviewed\n\
+         # against the kernel sources (hyclone-deps/airos/src/system/kernel).\n\
+         # Each step is `label => result`; ids are named by order of\n\
+         # appearance. The notes come from the test's source. Rewrite with\n\
+         # {UPDATE}=1 (crates/hyclone-server/tests/harness/mod.rs), then\n\
+         # review the diff against the kernel before committing it.\n"
+    );
+    let mut noted = Vec::new();
+    for (label, result) in steps {
+        if !noted.contains(label) {
+            noted.push(*label);
+            for note in notes.iter().filter(|note| note.step == *label) {
+                out.push_str("#\n");
+                for line in note.kernel.lines() {
+                    out.push_str("# ");
+                    out.push_str(line.trim());
+                    out.push('\n');
+                }
+            }
         }
+        out.push_str(&format!("{label} => {}\n", result.escape_debug()));
     }
-    println!("{same} of {} steps the same", ours.len());
-    assert_eq!(ours.len(), theirs.len());
-    for label in expected {
+    out
+}
+
+/// Runs `sequence` on the Rust server and compares its transcript with the
+/// golden transcript `name` (under `tests/fixtures/transcripts/`): every
+/// step, its label, its result and the notes, exactly. With
+/// [`UPDATE`]` =1` the golden file is rewritten instead.
+pub fn check(name: &str, sequence: fn(&Context) -> Transcript, notes: &[Note]) {
+    let steps = {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let server = Running::start(Path::new(env!("CARGO_BIN_EXE_hyclone_server")), name);
+        sequence(&server.context()).steps
+    };
+    for (label, _) in &steps {
+        assert!(!label.contains(" => "), "a label holds the separator: {label}");
+    }
+    for note in notes {
         assert!(
-            ours.iter().any(|(step, _)| step == label),
-            "an expected difference names no step: {label}"
+            steps.iter().any(|(step, _)| *step == note.step),
+            "a note names no step: {}",
+            note.step
         );
     }
-    assert!(
-        unexpected.is_empty(),
-        "unexpected differences: {unexpected:?}"
+    let ours = render(name, &steps, notes);
+    let path = golden_path(name);
+    if std::env::var_os(UPDATE).is_some_and(|v| v == "1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &ours).unwrap();
+        println!("{UPDATE}=1: rewrote {}", path.display());
+        return;
+    }
+    let golden = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no golden transcript at {} ({e}); record one with {UPDATE}=1",
+            path.display()
+        )
+    });
+    if golden == ours {
+        println!("{} steps as in {}", steps.len(), path.display());
+        return;
+    }
+    // Every difference, and only the differences, by step.
+    let entries = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (want, got) = (entries(&golden), entries(&ours));
+    let mut report = Vec::new();
+    for at in 0..want.len().max(got.len()) {
+        let (w, g) = (want.get(at), got.get(at));
+        if w != g {
+            report.push(format!(
+                "step {at}:\n  golden {}\n  now    {}",
+                w.map_or("(none)", String::as_str),
+                g.map_or("(none)", String::as_str)
+            ));
+        }
+    }
+    let comments = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    };
+    if comments(&golden) != comments(&ours) {
+        report.push("the notes differ from the test's source".to_owned());
+    }
+    if report.is_empty() {
+        report.push("a note stands above another step than in the test's source".to_owned());
+    }
+    panic!(
+        "the transcript differs from {} in {} place(s):\n{}",
+        path.display(),
+        report.len(),
+        report.join("\n")
     );
 }

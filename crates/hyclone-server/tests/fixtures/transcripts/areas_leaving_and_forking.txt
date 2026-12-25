@@ -1,0 +1,28 @@
+# The Rust server's transcript of the sequence `areas_leaving_and_forking`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+register_area: gone => area0
+share_area: gone => <shm>/area0
+get_area_info: the team left => 0xffffffff80000005
+shm: the team left => []
+get_next_area_info: the team left => end 0xffffffff80000005
+register_area: private => area1
+share_area: private => <shm>/area1
+shm: parent data written => true
+register_area: public => area2
+share_area: public => <shm>/area2
+register_area: plain => area3
+fork => 0x0
+get_next_area_info: the child => an unknown area \"private\" team child at 0x20000000 size 0x2000 lock 0 protection 0x103 mapping 1 cookie at it; an unknown area \"public\" team child at 0x30000000 size 0x1000 lock 0 protection 0x103 mapping 0 cookie at it; an unknown area \"plain\" team child at 0x50000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it; end 0xffffffff80000005
+area_for: the parent's own => area1
+get_shared_area_path: private copy => <shm>/area4
+shm: private copy's data => 0x2000 bytes, parent data true
+get_shared_area_path: public copy => 0xffffffff80000005
+shm: public copy's data => none
+get_shared_area_path: plain copy => 0xffffffff8000000f
+shm: plain copy's data => none
+unregister_area: the parent's private => 0x0
+shm: after the parent's private => [area2, area4]

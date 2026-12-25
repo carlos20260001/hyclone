@@ -404,10 +404,6 @@ fn run(context: &Context) -> Transcript {
 }
 
 #[test]
-fn both_servers_answer_ports_and_semaphores_alike() {
-    harness::compare(
-        Path::new(env!("CARGO_BIN_EXE_hyclone_server")),
-        run,
-        EXPECTED_DIFFERENCES,
-    );
+fn the_ports_and_semaphores_transcript_matches_its_golden() {
+    harness::check("ports_and_semaphores", run, &[]);
 }

@@ -9,7 +9,7 @@
 
 mod harness;
 
-use std::{fs, path::Path};
+use std::{fs, ops::Range, path::Path};
 
 use haiku_abi::{HAIKU_AT_FDCWD, haiku_fs_info, haiku_stat};
 use harness::{Client, Context, Transcript, address, address_mut, length, size_word, text, zeroed};
@@ -460,8 +460,10 @@ fn mounts(context: &Context) -> Transcript {
 
 /// A flat message's fields as `name=value` (int32, int64 and strings;
 /// the cwd node named), its padding left out.
-fn decode(t: &mut Transcript, message: &[u8]) -> String {
+fn decode(t: &mut Transcript, message: &[u8]) -> (String, Vec<(Range<usize>, String)>) {
     let mut fields = Vec::new();
+    // The bytes of values the host decides, and the names shown for them.
+    let mut host = Vec::new();
     let mut at = 28;
     while at + 20 <= message.len() {
         let kind = &message[at..at + 4];
@@ -472,10 +474,32 @@ fn decode(t: &mut Transcript, message: &[u8]) -> String {
         let data = at + header_size;
         let value = match kind {
             k if k == u32::from_be_bytes(*b"LONG").to_ne_bytes() => {
-                i32::from_ne_bytes(word(message, data)).to_string()
+                let value = i32::from_ne_bytes(word(message, data));
+                // The team's id, its host process group and session: named
+                // after this process's, which they must be.
+                let named = match name.as_str() {
+                    "id" => Some(t.name("team", i64::from(value))),
+                    // SAFETY: getpgid and getsid of this process have no
+                    // preconditions.
+                    "process group" if value == unsafe { libc::getpgid(0) } => {
+                        Some("self's".to_owned())
+                    }
+                    // SAFETY: as above.
+                    "session" if value == unsafe { libc::getsid(0) } => Some("self's".to_owned()),
+                    _ => None,
+                };
+                match named {
+                    Some(named) => {
+                        host.push((data..data + 4, format!("<{name}: {named}>")));
+                        named
+                    }
+                    None => value.to_string(),
+                }
             }
             k if k == u32::from_be_bytes(*b"LLNG").to_ne_bytes() => {
-                node_name(t, i64::from_ne_bytes(word(message, data)))
+                let node = node_name(t, i64::from_ne_bytes(word(message, data)));
+                host.push((data..data + 8, format!("<{name}: {node}>")));
+                node
             }
             _ => {
                 let size = usize::try_from(i32::from_ne_bytes(word(message, data))).unwrap();
@@ -488,7 +512,7 @@ fn decode(t: &mut Transcript, message: &[u8]) -> String {
         fields.push(format!("{name}={value}"));
         at = (at + field_size).next_multiple_of(4);
     }
-    fields.join(", ")
+    (fields.join(", "), host)
 }
 
 /// `get_extended_team_info` of the caller.
@@ -542,10 +566,19 @@ fn team_info(context: &Context) -> Transcript {
             continue;
         }
         let used = usize::try_from(needed).unwrap().min(buffer.len());
-        let fields = decode(&mut t, &buffer[..used]);
+        let (fields, host) = decode(&mut t, &buffer[..used]);
         t.note(label, format!("{needed} needed: {fields}"));
         if !raw.is_empty() {
-            let hex: String = buffer[..used].iter().map(|b| format!("{b:02x}")).collect();
+            // Every byte, except those of a value the host decides, which
+            // are shown by the name `decode` checked them against.
+            let mut hex = String::new();
+            let mut at = 0;
+            for (range, name) in host {
+                hex.extend(buffer[at..range.start].iter().map(|b| format!("{b:02x}")));
+                hex.push_str(&name);
+                at = range.end;
+            }
+            hex.extend(buffer[at..used].iter().map(|b| format!("{b:02x}")));
             t.note(raw, hex);
         }
     }
@@ -572,16 +605,16 @@ fn rust_server() -> &'static Path {
 }
 
 #[test]
-fn both_servers_show_the_volumes_alike() {
-    harness::compare(rust_server(), volumes, VOLUMES_EXPECTED);
+fn the_volumes_transcript_matches_its_golden() {
+    harness::check("volumes", volumes, &[]);
 }
 
 #[test]
-fn both_servers_mount_alike() {
-    harness::compare(rust_server(), mounts, MOUNTS_EXPECTED);
+fn the_mounts_transcript_matches_its_golden() {
+    harness::check("mounts", mounts, &[]);
 }
 
 #[test]
-fn both_servers_describe_a_team_alike() {
-    harness::compare(rust_server(), team_info, TEAM_INFO_EXPECTED);
+fn the_team_info_transcript_matches_its_golden() {
+    harness::check("team_info", team_info, &[]);
 }

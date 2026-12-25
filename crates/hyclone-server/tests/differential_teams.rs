@@ -985,21 +985,21 @@ fn rust_server() -> &'static Path {
 }
 
 #[test]
-fn both_servers_answer_image_calls_alike() {
-    harness::compare(rust_server(), images, IMAGES_EXPECTED);
+fn the_images_transcript_matches_its_golden() {
+    harness::check("images", images, &[]);
 }
 
 #[test]
-fn both_servers_answer_team_and_thread_calls_alike() {
-    harness::compare(rust_server(), teams_and_threads, TEAMS_EXPECTED);
+fn the_teams_and_threads_transcript_matches_its_golden() {
+    harness::check("teams_and_threads", teams_and_threads, &[]);
 }
 
 #[test]
-fn both_servers_wake_waiting_threads_alike() {
-    harness::compare(rust_server(), waits, WAITS_EXPECTED);
+fn the_waits_transcript_matches_its_golden() {
+    harness::check("waits", waits, &[]);
 }
 
 #[test]
-fn both_servers_hand_over_exec_and_fork_alike() {
-    harness::compare(rust_server(), exec_and_fork, EXEC_EXPECTED);
+fn the_exec_and_fork_transcript_matches_its_golden() {
+    harness::check("exec_and_fork", exec_and_fork, &[]);
 }

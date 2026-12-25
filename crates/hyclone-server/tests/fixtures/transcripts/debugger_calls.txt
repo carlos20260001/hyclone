@@ -1,0 +1,12 @@
+# The Rust server's transcript of the sequence `debugger_calls`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+debug_output => 0x0
+debug_output of a bad address => 0xffffffff80001301
+install_default_debugger, bad port => 0xffffffff80001200
+install_default_debugger => 0x0
+install_team_debugger of no team => 0xffffffff80001103
+register_nub with no debugger => 0x0

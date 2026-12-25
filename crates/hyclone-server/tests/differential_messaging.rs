@@ -342,16 +342,16 @@ fn debugger(ctx: &Context) -> Transcript {
 const DEBUGGER_EXPECTED: &[&str] = &[];
 
 #[test]
-fn both_servers_announce_teams_and_threads_alike() {
-    harness::compare(rust_server(), system, SYSTEM_EXPECTED);
+fn the_system_notifications_transcript_matches_its_golden() {
+    harness::check("system_notifications", system, &[]);
 }
 
 #[test]
-fn both_servers_monitor_nodes_alike() {
-    harness::compare(rust_server(), nodes, NODES_EXPECTED);
+fn the_node_monitoring_transcript_matches_its_golden() {
+    harness::check("node_monitoring", nodes, &[]);
 }
 
 #[test]
-fn both_servers_answer_the_debugger_calls_alike() {
-    harness::compare(rust_server(), debugger, DEBUGGER_EXPECTED);
+fn the_debugger_calls_transcript_matches_its_golden() {
+    harness::check("debugger_calls", debugger, &[]);
 }

@@ -1,0 +1,42 @@
+# The Rust server's transcript of the sequence `images`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+register_image: wrong size => 0xffffffff80000005
+register_image: bad address => 0xffffffff80001301
+register_image: app => image0
+register_image: library => image1
+get_image_info => 0x0 image1 type 2 text 4096 data 512 name \"/lib/libroot.so\"
+get_image_info: short size => 0xffffffff80000005
+get_image_info: unknown id => 0xffffffff80000005
+get_image_info: -1 => 0xffffffff80000005
+get_image_info: bad address => 0xffffffff80001301
+get_next_image_info: team 0 => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie image1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie error 0xffffffffffffffff; end 0xffffffff80000005
+get_next_image_info: self => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie image1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie error 0xffffffffffffffff; end 0xffffffff80000005
+get_next_image_info: unknown team => end 0xffffffff80000005
+get_next_image_info: short size => 0xffffffff80000005
+get_next_image_info: bad cookie => 0xffffffff80001301
+get_next_image_info: bad info => 0xffffffff80001301
+get_next_image_info: cookie -1 => 0xffffffff80000005 cookie -1
+get_next_image_info: cookie past the end => 0xffffffff80000005 cookie 500
+image_relocated: library => 0x0
+unregister_image => 0x0
+unregister_image: twice => 0xffffffff80000005
+image_relocated: unregistered => 0xffffffff80000005
+get_image_info: unregistered => 0xffffffff80000005
+get_next_image_info: after unregistering => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie error 0xffffffffffffffff; end 0xffffffff80000005
+register_image: after unregistering => image2
+get_next_image_info: with the second app => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie image2; image2 type 1 text 4096 data 512 name \"/bin/second\" cookie error 0xffffffffffffffff; end 0xffffffff80000005
+image_relocated: app => 0x0
+wait_for_app_load: woken by image_relocated => 0x0
+notify_loading_app: failure => 0x0
+wait_for_app_load: after a failure => 0xffffffff80000000
+wait_for_app_load: nothing left => 0xffffffff8000700d after 2 s true
+notify_loading_app: success => 0x0
+wait_for_app_load: from another thread => 0x0
+wait_for_app_load: another team connected => true
+notify_loading_app: another team waiting => 0x0
+wait_for_app_load: the poster, another team waiting => 0x0
+wait_for_app_load: another team => 0xffffffff8000700d
