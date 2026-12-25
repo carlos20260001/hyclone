@@ -127,8 +127,9 @@ depends on it:
   the protocol, `hyclone-proto` generates its table from this header; at
   the end (R5) the direction flips and the Rust table becomes the source.
 - **`tests/security/peer_auth_test.cpp`**: a test client, not product code;
-  it tests whichever server runs. Rewrite it in Rust when the C++ server is
-  gone, or keep it as a language-neutral client.
+  it tests whichever server runs. Rewritten in Rust (D3,
+  `tests/security/peer-auth-test`) with the same nine checks, each shown
+  red on a mutated server; the C++ file is deleted.
 - **The guest objects** (built from the system's own sources) are not
   HyClone's C++ and are never removed by this plan.
 
