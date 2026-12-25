@@ -1689,6 +1689,12 @@ stay until that call returned, and its debugger never be told.
   team as the team (the C++ server swaps them, so a team's thread
   listener heard nothing: seen in the differential harness); listeners
   are their team's, bounded at 4096 a team.
+- **Listener ports**: `start_watching_system` accepts a port id that
+  does not exist, as `system_info.cpp:StartListening` does (only a
+  negative id is refused). A listener keeps the port it named, not just
+  the id: one on a port that did not exist, or that was deleted, hears
+  nothing, even when a port created later is given that id (in the
+  kernel the registrar would deliver to that later port).
 - **Delivery** is asynchronous through the bounded queue and one thread;
   the C++ server writes in the notifying call, holding the service's
   lock, waiting there for the registrar's benaphore. The area pool is

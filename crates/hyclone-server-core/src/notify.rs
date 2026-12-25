@@ -37,10 +37,19 @@
 //!   `B_ENTRY_NOT_FOUND`); in the C++ server any team that names its port
 //!   and token can. Two teams naming the same port, token and object have
 //!   a listener each; a message still goes to a target once.
+//! - A listener keeps the port it named as that port's identity, not only
+//!   its id. `system_info.cpp:SystemNotificationService::StartListening`
+//!   accepts any port id that is not negative, so a listener may name a
+//!   port that does not exist; the kernel then queues its notifications
+//!   for an id nobody owns, and the registrar drops them. Here they are
+//!   dropped before they are queued, and stay dropped if a port with that
+//!   id is created later (by any team): a team's notifications never reach
+//!   a port that did not exist when it asked. A listener on a deleted port
+//!   hears nothing either, as in the kernel (the write fails there).
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use hyclone_kernel::{Message, Port, Semaphore, Status, Timeout, Workers};
@@ -140,13 +149,26 @@ impl Event {
 }
 
 /// One system listener.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct Listener {
     port: i32,
     token: i32,
     flags: u32,
     /// The team that started it.
     team: i32,
+    /// The port `port` named when it was started: `None` when none did
+    /// (its notifications are dropped), else the port itself, so a later
+    /// port that is given the same id does not hear it.
+    target: Option<Weak<Port>>,
+}
+
+impl Listener {
+    /// Whether the port it named still exists.
+    fn reaches_its_port(&self) -> bool {
+        self.target
+            .as_ref()
+            .is_some_and(|port| port.strong_count() > 0)
+    }
 }
 
 /// The system listeners, by the object they watch (a team id, or -1 for
@@ -159,20 +181,24 @@ pub(crate) struct SystemListeners {
 
 impl SystemListeners {
     /// `StartListening`: adds `flags` to `team`'s listener for `object`,
-    /// `port` and `token`, or makes one.
+    /// `port` and `token`, or makes one. `target` is the port with id
+    /// `port` now, if there is one; an existing listener takes it too.
     fn start(
         &mut self,
         team: i32,
         object: i32,
         flags: u32,
         (port, token): (i32, i32),
+        target: Option<&Arc<Port>>,
     ) -> Result<(), Status> {
+        let target = target.map(Arc::downgrade);
         let list = self.by_object.entry(object).or_default();
         if let Some(listener) = list
             .iter_mut()
             .find(|l| l.port == port && l.token == token && l.team == team)
         {
             listener.flags |= flags;
+            listener.target = target;
             return Ok(());
         }
         let count = self.per_team.entry(team).or_default();
@@ -188,6 +214,7 @@ impl SystemListeners {
             token,
             flags,
             team,
+            target,
         });
         Ok(())
     }
@@ -242,13 +269,17 @@ impl SystemListeners {
     }
 
     /// The targets for an event of `team` selected by `flags`: the
-    /// listeners of the team and of every team (-1), each target once.
+    /// listeners of the team and of every team (-1) whose port still
+    /// exists, each target once.
     fn targets(&self, team: i32, flags: u32) -> Vec<(i32, i32)> {
         let mut targets = Vec::new();
         for object in [team, -1] {
             for listener in self.by_object.get(&object).into_iter().flatten() {
                 let target = (listener.port, listener.token);
-                if listener.flags & flags != 0 && !targets.contains(&target) {
+                if listener.flags & flags != 0
+                    && listener.reaches_its_port()
+                    && !targets.contains(&target)
+                {
                     targets.push(target);
                 }
             }
@@ -358,7 +389,10 @@ pub(crate) fn announce(server: &Server, event: Event) {
     notices.push(event);
 }
 
-/// `start_watching_system(object, flags, port, token)`.
+/// `start_watching_system(object, flags, port, token)`, as
+/// `system_info.cpp:SystemNotificationService::StartListening`: only a
+/// negative port id is refused, so a port that does not exist is B_OK (its
+/// notifications are dropped, see the module's notes).
 pub(crate) fn start_watching(
     server: &Server,
     pid: i32,
@@ -366,16 +400,14 @@ pub(crate) fn start_watching(
     flags: u32,
     (port, token): (i32, i32),
 ) -> Result<(), Status> {
-    // The port first, as the C++ server checks it.
-    if !server.port_exists(port) {
-        return Err(Status::BAD_PORT_ID);
-    }
     if (object < 0 && object != -1) || port < 0 {
         return Err(Status::BAD_VALUE);
     }
     if flags & WATCH_ALL == 0 || flags & !WATCH_ALL != 0 {
         return Err(Status::BAD_VALUE);
     }
+    // Taken before the teams lock, which is not held with the objects'.
+    let target = server.objects().port(port);
     // Under the teams lock: a team being removed takes its listeners with
     // it, so none is added after.
     let teams = server.teams();
@@ -385,7 +417,7 @@ pub(crate) fn start_watching(
     server
         .notify
         .system()
-        .start(pid, object, flags, (port, token))
+        .start(pid, object, flags, (port, token), target.as_ref())
 }
 
 /// `stop_watching_system(object, flags, port, token)`.
@@ -404,24 +436,37 @@ pub(crate) fn stop_watching(
 
 #[cfg(test)]
 mod tests {
-    use hyclone_kernel::Status;
+    use std::sync::Arc;
+
+    use hyclone_kernel::{Port, Status};
 
     use super::{
         Event, MAX_LISTENERS, SystemListeners, TeamEvent, ThreadEvent, WATCH_TEAM_CREATION,
         WATCH_TEAM_DELETION, WATCH_THREAD_CREATION,
     };
 
+    /// A port that exists while the test holds it (the listeners' ids are
+    /// the tests' own; the port is what they reach).
+    fn live_port() -> Arc<Port> {
+        Arc::new(Port::new(1, 1, "p").unwrap())
+    }
+
     #[test]
     fn listeners_are_matched_by_team_and_flags() {
+        let port = live_port();
         let mut listeners = SystemListeners::default();
-        listeners.start(1, 5, WATCH_TEAM_CREATION, (10, 0)).unwrap();
         listeners
-            .start(1, -1, WATCH_TEAM_DELETION, (11, 0))
+            .start(1, 5, WATCH_TEAM_CREATION, (10, 0), Some(&port))
             .unwrap();
         listeners
-            .start(2, -1, WATCH_TEAM_DELETION, (11, 0))
+            .start(1, -1, WATCH_TEAM_DELETION, (11, 0), Some(&port))
             .unwrap();
-        listeners.start(1, 5, WATCH_TEAM_DELETION, (10, 0)).unwrap();
+        listeners
+            .start(2, -1, WATCH_TEAM_DELETION, (11, 0), Some(&port))
+            .unwrap();
+        listeners
+            .start(1, 5, WATCH_TEAM_DELETION, (10, 0), Some(&port))
+            .unwrap();
         // Team 5's deletion: its own listener and the -1 one, once each.
         assert_eq!(
             listeners.targets(5, WATCH_TEAM_DELETION),
@@ -448,20 +493,25 @@ mod tests {
 
     #[test]
     fn a_team_has_a_bounded_number_of_listeners() {
+        let port = live_port();
         let mut listeners = SystemListeners::default();
         for token in 0..MAX_LISTENERS {
             let token = i32::try_from(token).unwrap();
             listeners
-                .start(3, -1, WATCH_TEAM_CREATION, (1, token))
+                .start(3, -1, WATCH_TEAM_CREATION, (1, token), Some(&port))
                 .unwrap();
         }
         assert_eq!(
-            listeners.start(3, 7, WATCH_TEAM_CREATION, (1, 0)),
+            listeners.start(3, 7, WATCH_TEAM_CREATION, (1, 0), Some(&port)),
             Err(Status::NO_MEMORY)
         );
         // Others are not affected, and adding flags still works.
-        listeners.start(4, 7, WATCH_TEAM_CREATION, (1, 0)).unwrap();
-        listeners.start(3, -1, WATCH_TEAM_DELETION, (1, 0)).unwrap();
+        listeners
+            .start(4, 7, WATCH_TEAM_CREATION, (1, 0), Some(&port))
+            .unwrap();
+        listeners
+            .start(3, -1, WATCH_TEAM_DELETION, (1, 0), Some(&port))
+            .unwrap();
         listeners.remove_team(3);
         listeners.remove_team(4);
         assert!(listeners.is_empty());
@@ -478,5 +528,93 @@ mod tests {
             Event::Team(TeamEvent::Exec, 100).system().map(|s| s.4),
             Some(WATCH_TEAM_CREATION | WATCH_TEAM_DELETION)
         );
+    }
+
+    /// A server with teams `teams`, for the calls' tests.
+    fn server(teams: &[i32]) -> crate::server::Server {
+        let server = crate::server::Server::new(1);
+        {
+            let mut table = server.teams();
+            for &team in teams {
+                table.add_team(
+                    hyclone_kernel::TeamId(team),
+                    hyclone_kernel::GuestIds::default(),
+                );
+            }
+        }
+        server
+    }
+
+    fn add_port(server: &crate::server::Server, team: i32) -> i32 {
+        let port = Arc::new(Port::new(team, 1, "p").unwrap());
+        server.objects().add_port(port).unwrap()
+    }
+
+    /// `system_info.cpp:SystemNotificationService::StartListening` refuses
+    /// only a negative port id; a port that does not exist is B_OK, and
+    /// its notifications go nowhere, even to a port another team creates
+    /// with that id later.
+    #[test]
+    fn a_listener_on_a_port_that_does_not_exist_reaches_no_later_port() {
+        let (a, b) = (60, 61);
+        let server = server(&[a, b]);
+        let before = add_port(&server, a);
+        let unknown = before + 1;
+        assert!(server.objects().port(unknown).is_none());
+        assert_eq!(
+            super::start_watching(&server, a, -1, WATCH_TEAM_CREATION, (unknown, 1)),
+            Ok(())
+        );
+        assert_eq!(
+            super::start_watching(&server, a, -1, WATCH_TEAM_CREATION, (-1, 1)),
+            Err(Status::BAD_VALUE)
+        );
+        assert_eq!(server.notify.system().targets(a, WATCH_TEAM_CREATION), []);
+        // Team b's next port is given that id; it hears nothing of a's.
+        assert_eq!(add_port(&server, b), unknown);
+        assert_eq!(server.notify.system().targets(a, WATCH_TEAM_CREATION), []);
+        assert_eq!(server.notify.system().targets(b, WATCH_TEAM_CREATION), []);
+        // A listener on a port that exists is heard; once it is deleted,
+        // not any more.
+        assert_eq!(
+            super::start_watching(&server, a, -1, WATCH_TEAM_CREATION, (before, 2)),
+            Ok(())
+        );
+        assert_eq!(
+            server.notify.system().targets(b, WATCH_TEAM_CREATION),
+            [(before, 2)]
+        );
+        drop(server.objects().remove_port(before));
+        assert_eq!(server.notify.system().targets(b, WATCH_TEAM_CREATION), []);
+    }
+
+    /// Listeners on ports that do not exist count against the team's
+    /// bound: past [`MAX_LISTENERS`] the call is refused with B_NO_MEMORY,
+    /// and every listener goes with its team.
+    #[test]
+    fn listeners_on_unknown_ports_are_bounded_and_go_with_their_team() {
+        let (a, b) = (62, 63);
+        let server = server(&[a, b]);
+        for token in 0..MAX_LISTENERS {
+            let token = i32::try_from(token).unwrap();
+            assert_eq!(
+                super::start_watching(&server, a, -1, WATCH_TEAM_CREATION, (999_999, token)),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            super::start_watching(&server, a, -1, WATCH_TEAM_CREATION, (999_998, 0)),
+            Err(Status::NO_MEMORY)
+        );
+        // Another team is not affected.
+        assert_eq!(
+            super::start_watching(&server, b, -1, WATCH_TEAM_CREATION, (999_999, 0)),
+            Ok(())
+        );
+        for team in [a, b] {
+            let orphans = server.remove_team_locked(&mut server.teams(), team);
+            drop(orphans);
+        }
+        assert!(server.notify.system().is_empty());
     }
 }
