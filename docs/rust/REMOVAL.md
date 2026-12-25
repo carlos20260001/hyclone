@@ -76,23 +76,11 @@ each guarded by a gate.
 
 ### Known breaks of the C++ fallbacks (accepted)
 
-The project owner keeps the C++ loader and server building only; they no
-longer get parity work (2026-12-23). Known breaks of the fallback
-(`-DHYCLONE_RUST_LOADER=OFF`, `-DHYCLONE_RUST_SERVER=OFF`), recorded as
-accepted:
+The project owner keeps the C++ server building only; it no longer gets
+parity work (2026-12-23). Known breaks of the fallback
+(`-DHYCLONE_RUST_SERVER=OFF`), recorded as accepted (the C++ loader's,
+with its fallback `-DHYCLONE_RUST_LOADER=OFF`, went with it in 9de2449):
 
-- **C++ loader with today's monika, reservations** (R3 rest, 2026-12-23):
-  monika follows the kernel's reservation model (docs/rust/LOADER.md §5
-  item 12), which the C++ loader's table (`loader_reservedrange.cpp`) does
-  not keep. Among the effects: `_moni_set_memory_protection` refuses with
-  `ENOMEM` any range that collides with a reservation, and under the C++
-  loader an area created inside a reservation stays inside it (as one of
-  its "mappings"), so `mprotect` of such an area fails; unreserving and
-  resizing behave as neither model.
-- **C++ loader, signal handlers' calls**: the C++ loader leaves the
-  `signal_handler_enter`/`signal_handler_leave` hostcalls null, so a guest
-  handler's servercall during a servercall shares the primary connection,
-  as before.
 - **C++ server**: `connect_secondary`, `remove_team_debugger` and
   `write_debugger_area` answer `ENOSYS` (as `interrupt_call`,
   `kill_thread` and `wait_for_objects` before them).
@@ -118,8 +106,9 @@ One commit per group, containing:
 Some C/C++ must outlive its own replacement, because other C/C++ still
 depends on it:
 
-- **`shared_headers/`**: the guest-facing ABI headers. monika and the loader
-  (C++) include them, and `xtask bindgen` generates `haiku-abi` from them.
+- **`shared_headers/`**: the guest-facing ABI headers. monika (C++)
+  includes them, and `xtask bindgen` generates `haiku-abi` from them, which
+  the Rust loader uses.
   They stay while any C/C++ is built (R4), then become `haiku-abi`'s own
   source of truth or are replaced by Rust definitions checked against the
   system's headers.
@@ -159,7 +148,7 @@ the switch does not close.
 | Debugger calls | `hyclone_server/server_debug.cpp` (+ header), the debugger parts of `system.cpp` (disconnect) and `process.cpp` | ~300 | `hyclone-server-core` (`debug.rs`) | **C** (Rust twin complete, R2f; differential harness 6 of 6; a debuggee process test) | As above | R2f |
 | Rest of the server | `hyclone_server/**` not listed above (user map, `main.cpp`, `server_dispatch.cpp`, `shutdown.cpp`, `server_prefix.cpp`, …) | ~2300 | `hyclone-vfs` (`users.rs`), `hyclone-server-core` (`ids.rs`, `runtime.rs`), `hyclone-server` (detaching, `launch_daemon`) | **R1** (`HYCLONE_RUST_SERVER`, off; R2g, ARCHITECTURE.md §24) | R1→R2: CI green on both settings for ten runs, then the flip in its own commit | R2g |
 | `hpkgvfs_analyze` | `hpkgvfs_analyze/**` | ~1700 | `crates/hpkgvfs` (the library, `src/lib`); the `hpkgvfs_analyze` tool itself (a debugging front end) is not ported | **C** (library replaced and tested against the C++ server's extraction, §22b) | C→R0 with packagefs; the tool goes with the library (no other user) | R2e |
-| Loader | `haiku_loader/**` | ~5200 | `crates/hyclone-loader-core`, `crates/haiku-loader` (docs/rust/LOADER.md) | **R2** (`HYCLONE_RUST_LOADER`, on by default since 2026-12-23 by the owner's decision, before the ten CI runs; guest bash on both servers, G1, the security suite, the restart test and the kernel-behaviour suite pass with it, LOADER.md §6) | R1→R2: CI green on both settings for ten runs; HARDENING.md R3's open items closed or accepted | R3 |
+| Loader | `haiku_loader/**` | ~5200 | `crates/hyclone-loader-core`, `crates/haiku-loader` (docs/rust/LOADER.md) | **R3** (deleted in 9de2449, with the `HYCLONE_RUST_LOADER` option, by the owner's decision of 2026-12-25, waiving the four weeks on the default; architecture-cxx-removal.md D1). Nothing else included or compiled it; no test compared against it, so no comparison was frozen or removed. Guest builds install the Rust loader from `cmake/RustLoader.cmake`; the loader checks, the kernel suite, G1, restart, guest bash and the security suite pass (LOADER.md §6.2) | — | R3, D1 |
 | monika | `monika/**` (and its `.S` files) | ~7700 | R4 | **C** | R4 | R4 |
 | `xtask` C++ dumpers | `xtask/cpp/*` | ~160 | — (test tools) | tool | Removed with the code they dump, after its goldens are frozen | with each group |
 
