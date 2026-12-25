@@ -37,10 +37,9 @@ Lines are code lines in `.c`, `.cpp`, `.h` and `.S` files (`git ls-files`,
 | `haiku_loader/` | 6 325 | 55 | `crates/haiku-loader`, `hyclone-loader-core` | Its `CMakeLists.txt` installs the Rust loader; that rule moves (D1). monika does not include its headers. |
 | `libhpkg/` | 4 722 | 53 | `crates/hpkg` | Used by the C++ server, `hpkgvfs_analyze` and `xtask/cpp/hpkg_dump.cpp`. |
 | `hpkgvfs_analyze/` | 1 864 | 7 | `crates/hpkgvfs` (the library) | The tool itself, a debugging front end, isn't ported (REMOVAL.md). |
-| `crates/hyclone-server-ffi` | 569 (Rust) | 5 | — | The bridge from the C++ server to the Rust reader. Its only caller is `libhpkg/src/HpkgFileExtractorRust.cpp`. |
 | `xtask/cpp/hpkg_dump.cpp` | small | 1 | the frozen `hpkg` fixtures | It compiles libhpkg. |
 
-Total: about 30 000 lines of C/C++, plus the FFI crate.
+Total: about 30 000 lines of C/C++.
 
 Removing them also removes:
 - the build options `HYCLONE_RUST_SERVER`, `HYCLONE_RUST_LOADER` and `HYCLONE_RUST_HPKG`, with their fallback code (both settings collapse to the Rust one);
@@ -59,7 +58,11 @@ Removing them also removes:
   1. **Loader ↔ monika:** the commpage, hostcall and servercall tables, and the symbols the Rust loader looks up in monika by name (LOADER.md §4, `dl::call_*`). Defined in `shared_headers/`, checked by `haiku-abi`'s layout tests and the `crates/haiku-abi/tests/constants.rs` size assertions.
   2. **Server ↔ guest protocol:** `servercall_defs.h` and `hyclone-proto`, checked by the fixture `crates/hyclone-proto/tests/fixtures/servercalls.txt`.
   3. **`xtask/cpp/servercalls_table.cpp` and `convert_table.cpp`:** they compile `shared_headers/` and monika's conversion tables, not deleted code, so they stay with their fixtures.
-  4. **Later (R4, not part of this plan):** a C interface from monika into `hyclone-convert`, once monika can call Rust (REMOVAL.md, "Value conversions").
+  4. **`crates/hyclone-server-ffi`, the C-ABI bridge from C/C++ into Rust: kept** (owner, 2026-12-25). C++ monika needs a bridge of this kind to call Rust code, for example `hyclone-convert` (REMOVAL.md, "Value conversions"). Its current exports serve the package reader:
+     - `hyclone_hpkg_open`, `_close`, `_attributes`, `_read_heap` and `_heap_size`;
+     - their only caller today is `libhpkg/src/HpkgFileExtractorRust.cpp`; nothing in monika links it yet (checked 2026-12-25).
+
+     D2 removes that libhpkg caller only. The crate stays: it keeps building, with its own tests and its `xtask bindgen` header check, in the default build. Its exports stay until it is repurposed as monika's bridge, which is a separate design.
 - **`tests/security/peer_auth_test.cpp`:** a test client, not product code; it tests whichever server runs. Port it to a Rust test client in D3, or keep it. A decision is needed; the recommendation is to port it, so the security suite has no C++ client left.
 
 ## Freezing the comparisons (before anything is deleted)
@@ -90,7 +93,7 @@ merging. No test may be weakened (see docs/bug-fixing.md rule 5).
 |---|---|---|
 | D0 | **Freeze the comparisons** (the table above): golden transcripts, golden tree manifests, golden hpkg dumps, each reviewed against the kernel sources. Tests read the fixtures instead of `HYCLONE_CXX_SERVER`. | Each frozen test is shown red on a deliberately wrong Rust result (a mutation), and green on the real one. `HYCLONE_CXX_SERVER` is no longer read anywhere. The C++ code is still present. |
 | D1 | **Delete the C++ loader** (`haiku_loader/`): move the Rust loader's build and install into its own CMake file, remove `HYCLONE_RUST_LOADER`, and remove the C++-loader sections of the docs. | The default build installs the Rust loader (check the marker `hyclone_loader_enter`). The loader checks, the kernel suite (≥ 49 of 52), G1, restart, guest bash and security pass. |
-| D2 | **Delete the C++ server, libhpkg, `hpkgvfs_analyze`, `hyclone-server-ffi` and `hpkg_dump.cpp`.** Move the Rust server's build and install; remove `HYCLONE_RUST_SERVER` and `HYCLONE_RUST_HPKG`; remove `security_cxx`, the CI C++ steps and the vendored crates only `hyclone-server-ffi` used. | The host-only and guest builds are green without them. The whole verification matrix passes. `cargo deny` passes, and no unused vendored crate is left. |
+| D2 | **Delete the C++ server, libhpkg (including its `HpkgFileExtractorRust.cpp` caller), `hpkgvfs_analyze` and `hpkg_dump.cpp`. Keep `crates/hyclone-server-ffi`.** Move the Rust server's build and install; remove `HYCLONE_RUST_SERVER` and `HYCLONE_RUST_HPKG`; remove `security_cxx` and the CI C++ steps. The FFI crate's library keeps building in the default build. | The host-only and guest builds are green. The whole verification matrix passes, including `cargo test -p hyclone-server-ffi` and the `xtask bindgen` header check. `cargo deny` passes. |
 | D3 | **`peer_auth_test.cpp`:** port it to a Rust test client (recommended), or keep it as a C++ client. The owner decides. | The security suite is unchanged in what it checks. Every check it had is still there, shown red on a server that accepts a forged peer. |
 | D4 | **Docs:** REMOVAL.md rows to R3, with commits; ARCHITECTURE.md, GOALS.md (R5 progress), README (build requirements: a C++ compiler only for monika and the guest glue), and the wiki generator's inputs. | No doc names a removed file as present. |
 
@@ -102,5 +105,5 @@ alongside D1. D4 is done within each milestone and checked at the end.
 
 - **Losing coverage silently.** That is why D0 comes first and every comparison is shown red on a mutation.
 - **Build logic hidden in the deleted CMake files:** the install rules, ctest registration, and `HYCLONE_BUILD_GUEST`'s split. D1 and D2 move these before deleting.
-- **Vendored crates.** Removing `hyclone-server-ffi` may leave crates in `vendor/` that nothing uses. Remove them in the same commit, and keep `cargo deny` and `--locked --offline` builds green.
+- **The FFI crate without a caller.** Once libhpkg is gone, nothing calls `hyclone-server-ffi` until monika does. Keep it built and tested in the default build and in CI, so it can't rot unseen.
 - **Disk and CI time** drop (no C++ server build). The guest cross-toolchain is still needed for monika.
