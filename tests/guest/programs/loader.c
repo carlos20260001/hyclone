@@ -100,6 +100,7 @@ check_fork_under_signal_lock(void)
 		if (status == 0)
 			ok++;
 		else {
+			printf("     child %d of %d (pid %d): status %#x\n", i, rounds, (int)child, status);
 			kill(child, SIGKILL);
 			waitpid(child, NULL, 0);
 		}
@@ -756,10 +757,21 @@ check_handler_after_uninterruptible_wait(void)
 }
 
 int
-main(void)
+main(int argc, char** argv)
 {
 	/* Line-buffered, so a run that hangs still shows its checks so far. */
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	/* One check alone, for a loop (tests/guest/loader_check_loop.sh). */
+	if (argc > 1) {
+		if (strcmp(argv[1], "fork") == 0)
+			check_fork_under_signal_lock();
+		else {
+			printf("unknown check %s\n", argv[1]);
+			return 2;
+		}
+		printf("%d failure(s)\n", failures);
+		return failures != 0;
+	}
 	check_descriptors();
 	check_fork_under_signal_lock();
 	check_two_waiters();

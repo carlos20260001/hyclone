@@ -773,3 +773,42 @@ into `hyclone-deps/install-r3b`, each check on a fresh copy of
      thread-local storage today) and to loop with the time left; a host
      pipe's writer also waits for a page, not for its bytes
      (`fs/fifo.cpp`).
+8. **The fork check's intermittent failure** (written here, not in
+   docs/rust/architecture-flakes-fix.md, which another branch is
+   writing). `tests/guest/programs/loader.c`'s "fork while another thread
+   takes the signal lock" ends its process about once in 200 runs under a
+   CPU hog, with `_kern_debugger: mutex was not actually locked!` from
+   the parent's main thread (`tests/guest/loader_check_loop.sh ... fork
+   200`: 1 of 200 on this branch, 1 of 200 on d3505f6; the failing run's
+   output, server log and stderr are kept).
+   - *Cause (confirmed):* a race in the guest's libroot, not in HyClone.
+     A new thread runs `__heap_thread_init` as it starts
+     (`libroot/os/thread.c:thread_entry`), whose first call turns the
+     heap multi-threaded (`posix/malloc/openbsd/wrapper.c:
+     init_threaded_malloc`, `_malloc_init(1)` sets `malloc_mt`) while it
+     holds only heap mutex 0. `mopts_nmutexes()` is 2 before and 8 after.
+     `fork` (`posix/unistd/fork.c`) locks `mopts_nmutexes()` mutexes in
+     `__heap_before_fork` and unlocks `mopts_nmutexes()` mutexes, read
+     again, in `__heap_after_fork_parent`; when the new thread's
+     initialisation falls between the two, the parent unlocks mutexes 2
+     to 7, which it never locked. The probe (prints tagged `[DEBUG-flk]`
+     of the fork index and whether the other thread had reached its
+     loop) shows every failing run at its first or second fork, with the
+     other thread not yet in its loop (10 failures in a 400-run loop,
+     their logs kept); a loader cause (the user mutex table) would fail
+     at any fork.
+   - *Ruled out:* the loader's user mutex hand-off. Reading it against
+     `locks/user_mutex.cpp:user_mutex_unblock` found a difference that
+     is a bug of its own: with no waiter queued, `Table::unblock` clears
+     `B_USER_MUTEX_LOCKED`, where the kernel clears only
+     `B_USER_MUTEX_WAITING`, and with a waiter it hands the mutex over
+     without checking that no one took it meanwhile (the kernel returns
+     when `LOCKED` was already set). It needs a waiter that leaves
+     without the mutex between an unlock and its unblock; nothing in this
+     check does that. Not fixed here.
+   - *Left:* the check forks before the other thread has started its
+     sigaction loop, which the check does not mean to test. Waiting for
+     that thread to be in its loop before the first fork (an event the
+     thread sets) takes the libroot race out of the check; the race
+     itself is libroot's (the same code runs on the system), to report
+     upstream.
