@@ -387,6 +387,50 @@ fn honest_client(socket: &Path, checks: &mut Checks) {
     }
 }
 
+/// A connection the server is closing must not take a newer connection
+/// with it. A server that names connections by their socket gets a closed
+/// socket's number back from the kernel at the next accept, so this
+/// alternates a closed connection with an honest one many times and checks
+/// every honest call.
+fn reconnect_after_close(socket: &Path, checks: &mut Checks) {
+    const ROUNDS: u32 = 2000;
+    let pid = i64::from(std::process::id());
+    let tid = sys::gettid();
+    let mut broken = 0u32;
+    let mut unanswered_disconnects = 0u32;
+    for _ in 0..ROUNDS {
+        // Opened and closed at once. Whether it connected does not count:
+        // the honest connection below is what is checked.
+        drop(UnixStream::connect(socket));
+
+        let Ok(mut stream) = UnixStream::connect(socket) else {
+            broken += 1;
+            continue;
+        };
+        let connected = matches!(connect_as(&mut stream, pid, tid), Ok(0));
+        let answered =
+            connected && matches!(call(&mut stream, Call::GetServerPid, []), Ok(pid) if pid > 0);
+        if !answered {
+            broken += 1;
+        }
+        // Only the calls above count; the disconnect just ends the team.
+        // Its failures are counted, to print one line, not one per round.
+        if call(&mut stream, Call::Disconnect, []).is_err() {
+            unanswered_disconnects += 1;
+        }
+    }
+    if unanswered_disconnects != 0 {
+        println!("  note: {unanswered_disconnects} disconnects got no reply");
+    }
+    if broken != 0 {
+        println!("  {broken} of {ROUNDS} honest connections were broken by a closed one");
+    }
+    checks.check(
+        broken == 0,
+        "closing a connection leaves the next connection on its socket number alone",
+    );
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some(VICTIM_FLAG) {
@@ -407,6 +451,7 @@ fn main() -> ExitCode {
         fake_tid(&socket, &mut checks);
         fake_request_ack(&socket, &mut checks);
         honest_client(&socket, &mut checks);
+        reconnect_after_close(&socket, &mut checks);
     }
 
     let failures = checks.failures;
