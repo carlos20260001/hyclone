@@ -38,6 +38,56 @@ const SHAREABLE: u32 = RW | B_CLONEABLE_AREA.cast_unsigned();
 /// no kernel call of their own.
 const RECORDS_NOTES: &[Note] = &[
     Note {
+        step: "set_memory_protection: around the area",
+        kernel: "WRONG: vm.cpp:_user_set_memory_protection's first pass finds no area at\n\
+                 0x2f0000, below the area, and returns B_NO_MEMORY before changing\n\
+                 anything. The Rust server: B_OK. (The whole-area and one-page steps are\n\
+                 covered by one area and pass that check.)",
+    },
+    Note {
+        step: "get_area_info: protected around",
+        kernel: "WRONG: unchanged by the refused call, as \"whole protected\" left it.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
+    },
+    Note {
+        step: "get_area_info",
+        kernel: "WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
+    },
+    Note {
+        step: "get_area_info: resized, protected",
+        kernel: "WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
+    },
+    Note {
+        step: "get_area_info: locked",
+        kernel: "WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
+    },
+    Note {
+        step: "get_area_info: whole protected",
+        kernel: "WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
+    },
+    Note {
+        step: "get_next_area_info: no extended",
+        kernel: "WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
+    },
+    Note {
         step: "get_area_info: unknown id",
         kernel: "vm.cpp:_get_area_info: AddressSpaceReadLocker::SetFromArea answers\n\
                  B_BAD_VALUE for an unknown area.",
@@ -62,14 +112,22 @@ const RECORDS_NOTES: &[Note] = &[
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
     },
     Note {
         step: "get_next_area_info: self",
         kernel: "WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
     },
     Note {
         step: "get_next_area_info: unknown team",
@@ -85,7 +143,11 @@ const RECORDS_NOTES: &[Note] = &[
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
     },
     Note {
         step: "get_next_area_info: after the head",
@@ -96,7 +158,11 @@ const RECORDS_NOTES: &[Note] = &[
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
     },
     Note {
         step: "get_next_area_info: after the tail",
@@ -107,7 +173,11 @@ const RECORDS_NOTES: &[Note] = &[
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
     },
     Note {
         step: "get_next_area_info: after unmapping",
@@ -115,14 +185,22 @@ const RECORDS_NOTES: &[Note] = &[
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
     },
     Note {
         step: "get_next_area_info: after unmapping the tail",
         kernel: "WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.",
     },
     Note {
         step: "get_next_area_info: after everything",
@@ -168,7 +246,14 @@ const LEAVING_NOTES: &[Note] = &[
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
-                 the Rust server ends it with B_BAD_VALUE.",
+                 the Rust server ends it with B_BAD_VALUE.\n\
+                 WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and\n\
+                 _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds\n\
+                 (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with\n\
+                 write. The Rust server reports the user bits only.\n\
+                 The public copy also has B_SHARED_AREA (0x2000): its source is a shared\n\
+                 file mapping (vm.cpp:_vm_map_file adds it for REGION_NO_PRIVATE_MAP), and\n\
+                 vm.cpp:vm_copy_area keeps the source's protection.",
     },
     Note {
         step: "get_shared_area_path: plain copy",
