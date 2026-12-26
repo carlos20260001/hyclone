@@ -1081,22 +1081,13 @@ mod tests {
         }
     }
 
-    /// NULL and the first pages are refused, as is anything at or above the
-    /// host's `TASK_SIZE`; the main thread's stack, above the system's own
-    /// `USER_TOP`, is not.
+    /// An argument word goes through `guest::is_user_address` (whose own
+    /// test checks its bounds); a negative word is no address.
     #[test]
-    fn user_addresses_are_what_a_linux_process_can_map() {
+    fn argument_words_are_checked_as_addresses() {
         assert!(!is_user_address(0));
-        assert!(!is_user_address(1));
-        assert!(!is_user_address(8));
-        assert!(!is_user_address(0xfff));
         assert!(is_user_address(0x1000_0000));
-        #[cfg(target_arch = "x86_64")]
-        {
-            assert!(is_user_address(0x7fff_ffe0_0000));
-            assert!(is_user_address(0x7fff_ffff_efff));
-            assert!(!is_user_address(0x7fff_ffff_f000));
-        }
+        assert!(is_user_address(0x7fff_ffe0_0000));
         assert!(!is_user_address(-1));
         assert!(!is_user_address(i64::MIN));
     }
