@@ -190,6 +190,9 @@ impl Resolution {
     fn stat(&self, users: &UserMap) -> Result<Stat, Status> {
         let node = self.node.as_ref().ok_or(ENTRY_NOT_FOUND)?;
         let mut stat = Stat::from_host(&node.stat, self.mount.id, users);
+        if let Some(volume) = &self.mount.packages {
+            stat.ino = volume.inode(node.stat.st_dev, node.stat.st_ino);
+        }
         for bind in self.binds.iter().rev() {
             stat = stat.through_bind(bind.id);
         }
@@ -681,6 +684,11 @@ impl Vfs {
     #[must_use]
     pub fn entry_ref(&self, key: RefKey) -> Option<VfsPath> {
         self.refs().get(key).cloned()
+    }
+
+    /// Forgets the entry ref of a node that is gone.
+    pub(crate) fn forget_ref(&self, key: RefKey) {
+        self.refs().remove(key);
     }
 
     /// The information of the volume `dev`.
