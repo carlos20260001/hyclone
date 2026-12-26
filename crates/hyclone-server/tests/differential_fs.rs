@@ -605,15 +605,14 @@ const VOLUMES_NOTES: &[Note] = &[Note {
 const MOUNTS_NOTES: &[Note] = &[
     Note {
         step: "unmount: twice",
-        kernel: "WRONG: fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,\n\
-                     B_BAD_VALUE. The Rust server: ENODEV.",
+        kernel: "fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,\n\
+                     B_BAD_VALUE.",
     },
     Note {
         step: "read_stat: after activation",
-        kernel: "WRONG: packagefs Volume.cpp:_CreateUnpackingNode gives every node of an\n\
+        kernel: "packagefs Volume.cpp:_CreateUnpackingNode gives every node of an\n\
                  activated package a new id (fNextNodeID++), so the file is a new node,\n\
-                 node7. The Rust server gives it the old id in some runs (8 of 15) and a\n\
-                 new one in the others: nondeterministic.",
+                 node7.",
     },
 ];
 

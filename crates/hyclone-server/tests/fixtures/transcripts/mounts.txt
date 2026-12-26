@@ -10,8 +10,8 @@ read_fs_info: the ramfs => dev0: \"ramfs\" \"shared_memory\" flags 0x0
 read_stat: the ramfs root => 40700 dev0 node0
 unmount: the ramfs => 0x0
 #
-# WRONG: fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,
-# B_BAD_VALUE. The Rust server: ENODEV.
+# fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,
+# B_BAD_VALUE.
 unmount: twice => 0xffffffff80000005
 mount: packagefs with a bad type => 0xffffffff80000005
 mount: packagefs, custom => dev1
@@ -27,10 +27,9 @@ CHANGE_ACTIVATION: deactivate => 0x0
 read_stat: after deactivation => 0xffffffff80006003
 CHANGE_ACTIVATION: activate => 0x0
 #
-# WRONG: packagefs Volume.cpp:_CreateUnpackingNode gives every node of an
+# packagefs Volume.cpp:_CreateUnpackingNode gives every node of an
 # activated package a new id (fNextNodeID++), so the file is a new node,
-# node7. The Rust server gives it the old id in some runs (8 of 15) and a
-# new one in the others: nondeterministic.
+# node7.
 read_stat: after activation => 100555 153840 bytes dev1 node7
 unmount: the packagefs => 0x0
 host: the extracted files after unmounting => apps false, state false, packages true

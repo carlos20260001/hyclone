@@ -13,9 +13,8 @@ register_messaging_service => area0
 # MessagingService::RegisterService: a registered service is B_BAD_VALUE.
 register_messaging_service again => 0xffffffff80000005
 #
-# WRONG: system_info.cpp:SystemNotificationService::StartListening checks
-# only that the port id is not negative: B_OK. The Rust server:
-# B_BAD_PORT_ID.
+# system_info.cpp:SystemNotificationService::StartListening checks
+# only that the port id is not negative: B_OK.
 start_watching_system, bad port => 0x0
 #
 # StartListening: an object below -1 is B_BAD_VALUE.

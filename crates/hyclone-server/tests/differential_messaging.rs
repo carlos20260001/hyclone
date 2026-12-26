@@ -217,9 +217,8 @@ const SYSTEM_NOTES: &[Note] = &[
     },
     Note {
         step: "start_watching_system, bad port",
-        kernel: "WRONG: system_info.cpp:SystemNotificationService::StartListening checks\n\
-                 only that the port id is not negative: B_OK. The Rust server:\n\
-                 B_BAD_PORT_ID.",
+        kernel: "system_info.cpp:SystemNotificationService::StartListening checks\n\
+                 only that the port id is not negative: B_OK.",
     },
     Note {
         step: "start_watching_system, bad object",
