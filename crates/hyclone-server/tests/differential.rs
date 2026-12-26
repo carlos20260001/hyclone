@@ -291,7 +291,7 @@ fn run(context: &Context) -> Transcript {
     let s = g.call(Call::FindPort, &[address(b"mail"), 4]);
     t.status("find_port: a prefix", s);
     let s = g.call(Call::FindPort, &[address(b"mailbox\0"), 8]);
-    t.status("find_port: with the NUL", s);
+    t.found("find_port: with the NUL", "port", s);
     let long = [b'x'; 40];
     let s = g.call(Call::FindPort, &[address(&long), 40]);
     t.status("find_port: 40 bytes", s);
@@ -304,7 +304,9 @@ fn run(context: &Context) -> Transcript {
     };
     let s = write(&mut g, 7, b"hello", 0, 0);
     t.status("write_port", s);
-    let s = write(&mut g, 8, b"", 0, 0);
+    // A real buffer of no bytes: an empty literal's address is dangling
+    // (1), below USER_BASE (port.cpp:_user_write_port_etc).
+    let s = write(&mut g, 8, &b"hello"[..0], 0, 0);
     t.status("write_port: empty", s);
     let s = write(&mut g, 9, b"x", timeout, 0);
     t.status("write_port: full, no wait", s);
