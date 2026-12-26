@@ -117,9 +117,13 @@ register_area: split middle => area4
 set_memory_protection: middle => 0x0
 #
 # WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives
-# the changed pages their own protection (allocate_area_page_protections),
-# so the walk shows the one area with its own protection. The Rust server
-# splits it in three (the C++ server in two, dropping one piece).
+# the changed pages their own protection: allocate_area_page_protections
+# (vm.cpp:579-598) copies the area's R/W/X bits into each page's slot and
+# clears them, and the kernel bits, from the area; nothing sets them back
+# while page_protections exists (vm.cpp:~6813), and fill_area_info copies
+# area->protection (vm.cpp:5239): the one area shows protection 0x0. The
+# Rust server splits it in three (the C++ server in two, dropping one
+# piece).
 # WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
@@ -128,14 +132,18 @@ set_memory_protection: middle => 0x0
 # _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
 # (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
 # write. The Rust server reports the user bits only.
-get_next_area_info: after the middle => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area4 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
+get_next_area_info: after the middle => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area4 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x0 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 register_area: split head => area5
 set_memory_protection: head => 0x0
 #
 # WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives
-# the changed pages their own protection (allocate_area_page_protections),
-# so the walk shows the one area with its own protection. The Rust server
-# splits it in three (the C++ server in two, dropping one piece).
+# the changed pages their own protection: allocate_area_page_protections
+# (vm.cpp:579-598) copies the area's R/W/X bits into each page's slot and
+# clears them, and the kernel bits, from the area; nothing sets them back
+# while page_protections exists (vm.cpp:~6813), and fill_area_info copies
+# area->protection (vm.cpp:5239): the one area shows protection 0x0. The
+# Rust server splits it in three (the C++ server in two, dropping one
+# piece).
 # WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
@@ -144,14 +152,18 @@ set_memory_protection: head => 0x0
 # _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
 # (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
 # write. The Rust server reports the user bits only.
-get_next_area_info: after the head => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area5 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
+get_next_area_info: after the head => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area5 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x0 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 register_area: split tail => area6
 set_memory_protection: tail => 0x0
 #
 # WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives
-# the changed pages their own protection (allocate_area_page_protections),
-# so the walk shows the one area with its own protection. The Rust server
-# splits it in three (the C++ server in two, dropping one piece).
+# the changed pages their own protection: allocate_area_page_protections
+# (vm.cpp:579-598) copies the area's R/W/X bits into each page's slot and
+# clears them, and the kernel bits, from the area; nothing sets them back
+# while page_protections exists (vm.cpp:~6813), and fill_area_info copies
+# area->protection (vm.cpp:5239): the one area shows protection 0x0. The
+# Rust server splits it in three (the C++ server in two, dropping one
+# piece).
 # WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
@@ -160,7 +172,7 @@ set_memory_protection: tail => 0x0
 # _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
 # (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
 # write. The Rust server reports the user bits only.
-get_next_area_info: after the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area6 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
+get_next_area_info: after the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area6 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x0 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 register_area: unmap => area7
 unmap_memory: middle => 0x0
 #

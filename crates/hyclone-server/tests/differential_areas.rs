@@ -137,9 +137,13 @@ const RECORDS_NOTES: &[Note] = &[
     Note {
         step: "get_next_area_info: after the middle",
         kernel: "WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives\n\
-                 the changed pages their own protection (allocate_area_page_protections),\n\
-                 so the walk shows the one area with its own protection. The Rust server\n\
-                 splits it in three (the C++ server in two, dropping one piece).\n\
+                 the changed pages their own protection: allocate_area_page_protections\n\
+                 (vm.cpp:579-598) copies the area's R/W/X bits into each page's slot and\n\
+                 clears them, and the kernel bits, from the area; nothing sets them back\n\
+                 while page_protections exists (vm.cpp:~6813), and fill_area_info copies\n\
+                 area->protection (vm.cpp:5239): the one area shows protection 0x0. The\n\
+                 Rust server splits it in three (the C++ server in two, dropping one\n\
+                 piece).\n\
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
@@ -152,9 +156,13 @@ const RECORDS_NOTES: &[Note] = &[
     Note {
         step: "get_next_area_info: after the head",
         kernel: "WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives\n\
-                 the changed pages their own protection (allocate_area_page_protections),\n\
-                 so the walk shows the one area with its own protection. The Rust server\n\
-                 splits it in three (the C++ server in two, dropping one piece).\n\
+                 the changed pages their own protection: allocate_area_page_protections\n\
+                 (vm.cpp:579-598) copies the area's R/W/X bits into each page's slot and\n\
+                 clears them, and the kernel bits, from the area; nothing sets them back\n\
+                 while page_protections exists (vm.cpp:~6813), and fill_area_info copies\n\
+                 area->protection (vm.cpp:5239): the one area shows protection 0x0. The\n\
+                 Rust server splits it in three (the C++ server in two, dropping one\n\
+                 piece).\n\
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
@@ -167,9 +175,13 @@ const RECORDS_NOTES: &[Note] = &[
     Note {
         step: "get_next_area_info: after the tail",
         kernel: "WRONG: vm.cpp:_user_set_memory_protection keeps the area whole and gives\n\
-                 the changed pages their own protection (allocate_area_page_protections),\n\
-                 so the walk shows the one area with its own protection. The Rust server\n\
-                 splits it in three (the C++ server in two, dropping one piece).\n\
+                 the changed pages their own protection: allocate_area_page_protections\n\
+                 (vm.cpp:579-598) copies the area's R/W/X bits into each page's slot and\n\
+                 clears them, and the kernel bits, from the area; nothing sets them back\n\
+                 while page_protections exists (vm.cpp:~6813), and fill_area_info copies\n\
+                 area->protection (vm.cpp:5239): the one area shows protection 0x0. The\n\
+                 Rust server splits it in three (the C++ server in two, dropping one\n\
+                 piece).\n\
                  WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);\n\
                  the Rust server writes the base.\n\
                  WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;\n\
