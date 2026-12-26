@@ -467,6 +467,18 @@ impl Guests {
         }
     }
 
+    /// `hyclone_auth::start_time_of`, or what tells the simulated process
+    /// with `pid` from another: its address.
+    pub(crate) fn identity_of(&self, pid: i32) -> Option<u64> {
+        match self {
+            Self::Kernel(_) => hyclone_auth::start_time_of(pid),
+            Self::Simulated(world) => world
+                .process(pid)
+                .filter(|process| process.is_alive())
+                .and_then(|process| u64::try_from(Arc::as_ptr(&process).expose_provenance()).ok()),
+        }
+    }
+
     /// `hyclone_auth::parent_of`, or the simulated process's parent.
     pub(crate) fn parent_of(&self, pid: i32) -> Option<i32> {
         match self {

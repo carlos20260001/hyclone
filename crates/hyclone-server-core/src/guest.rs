@@ -159,6 +159,19 @@ pub(crate) fn parent_of(server: &Server, pid: i32) -> Option<i32> {
     server.registry.parent_of(pid)
 }
 
+/// What tells process `pid` apart from any other that has or had its pid:
+/// its start time, as the system reports it.
+#[cfg(not(any(test, fuzzing)))]
+pub(crate) fn identity_of(_: &Server, pid: i32) -> Option<u64> {
+    hyclone_auth::start_time_of(pid)
+}
+
+/// The same, or the simulated process's own identity.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn identity_of(server: &Server, pid: i32) -> Option<u64> {
+    server.registry.identity_of(pid)
+}
+
 /// Sets thread `tid`'s scheduling policy ([`crate::sys::set_scheduler`]).
 ///
 /// # Errors

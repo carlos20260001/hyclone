@@ -145,11 +145,35 @@ pub(crate) fn team_removed_locked(server: &Server, pid: i32) {
     server.io().remove(&pid);
 }
 
-/// A new team was filed by its first `connect` (not a fork child, not an
-/// `exec`): its loader may set its root and working directory until its
-/// first `setcwd`. The caller holds the teams lock.
+/// A new team started by the host was filed by its first `connect` (see
+/// `lineage`): its loader may set its root and working directory until
+/// its first `setcwd`. The caller holds the teams lock.
 pub(crate) fn team_started_locked(server: &Server, pid: i32) {
     server.io().entry(pid).or_default().starting = true;
+}
+
+/// A new team that inherits `root` and `cwd` (from its parent, or from its
+/// own process's earlier team) was filed: no start of its own. The caller
+/// holds the teams lock.
+pub(crate) fn team_inherited_locked(
+    server: &Server,
+    pid: i32,
+    root: VfsPath,
+    cwd: Option<VfsPath>,
+) {
+    let mut io = server.io();
+    let context = io.entry(pid).or_default();
+    context.root = root;
+    context.cwd = cwd;
+    context.starting = false;
+}
+
+/// Team `pid`'s root and working directory (`/` and none if it has no I/O
+/// context yet).
+pub(crate) fn root_and_cwd(server: &Server, pid: i32) -> (VfsPath, Option<VfsPath>) {
+    server.io().get(&pid).map_or((VfsPath::root(), None), |io| {
+        (io.root.clone(), io.cwd.clone())
+    })
 }
 
 /// Gives a forked child a copy of its parent's I/O context (descriptors,

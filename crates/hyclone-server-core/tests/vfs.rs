@@ -648,6 +648,35 @@ fn the_loaders_change_root_comes_only_before_the_program() {
     assert_eq!((status, root.as_slice()), (0, &b"/a/b"[..]));
 }
 
+/// A process whose team went with its last connection (a raw
+/// `disconnect`) and which connects again is the same process: it gets no
+/// new start, and keeps its root and ids (`lineage`).
+#[test]
+fn connecting_again_does_not_start_the_team_over() {
+    let h = Harness::new();
+    fs::create_dir_all(h.host("a/b")).unwrap();
+    let mut c = h.client();
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/a"), 2, 0]), 0);
+    assert_eq!(c.set_cwd_raw("/a"), 0);
+    assert_eq!(c.call(Call::Setreuid, &[1000, -1, 1, 0, 0]), 0);
+    assert_eq!(c.call(Call::Disconnect, &[]), 0);
+    drop(c);
+
+    let mut c = h.client();
+    assert_eq!(
+        c.call(Call::ChangeRoot, &[address(b"/"), 1, 0]),
+        err(B_NOT_ALLOWED)
+    );
+    let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+    assert_eq!((status, root.as_slice()), (0, &b"/a"[..]));
+    assert_eq!(c.call(Call::Getuid, &[0]), 1000);
+    assert_eq!(c.call(Call::Getuid, &[1]), 1000);
+    assert_eq!(
+        c.call(Call::Setreuid, &[0, -1, 1, 0, 0]),
+        err(B_NOT_ALLOWED)
+    );
+}
+
 #[test]
 fn hostile_lengths_and_addresses() {
     let h = Harness::new();
