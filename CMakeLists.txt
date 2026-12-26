@@ -125,50 +125,21 @@ if(HYCLONE_RUST_SERVER)
         VERBATIM)
 endif()
 
-# The Rust loader (crates/haiku-loader, docs/rust/LOADER.md) installed as
-# bin/haiku_loader in place of the C++ one, as HYCLONE_RUST_SERVER does for
-# the server. On by default; -DHYCLONE_RUST_LOADER=OFF installs the C++
-# loader instead, which is still built either way. Guest builds only.
-option(HYCLONE_RUST_LOADER "Install the Rust loader as haiku_loader" ON)
-if(HYCLONE_RUST_LOADER AND HYCLONE_BUILD_GUEST)
-    find_program(HYCLONE_CARGO cargo REQUIRED)
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-        set(_loader_profile dev)
-        set(_loader_dir debug)
-    else()
-        set(_loader_profile release)
-        set(_loader_dir release)
-    endif()
-    set(_loader_target "${CMAKE_CURRENT_BINARY_DIR}/cargo-loader-target")
-    set(HYCLONE_RUST_LOADER_BINARY "${_loader_target}/${_loader_dir}/haiku_loader")
-    add_custom_target(haiku_loader_rust ALL
-        COMMAND ${CMAKE_COMMAND} -E env
-            "CARGO_HOME=${CMAKE_CURRENT_BINARY_DIR}/cargo-home"
-            "CARGO_TARGET_DIR=${_loader_target}"
-            ${HYCLONE_CARGO} build --locked --offline --profile ${_loader_profile}
-                -p haiku-loader --bin haiku_loader
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        BYPRODUCTS "${HYCLONE_RUST_LOADER_BINARY}"
-        COMMENT "Building the Rust loader (haiku-loader)"
-        USES_TERMINAL
-        VERBATIM)
-endif()
-
 if(HYCLONE_BUILD_GUEST)
     add_subdirectory(monika)
     add_subdirectory(libroot)
     add_subdirectory(runtime_loader)
+    # The loader, installed as bin/haiku_loader.
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/RustLoader.cmake)
 endif()
 add_subdirectory(libhpkg)
 add_subdirectory(hpkgvfs_analyze)
-if(HYCLONE_BUILD_GUEST)
-    add_subdirectory(haiku_loader)
-endif()
 add_subdirectory(hyclone_server)
 
-# Hardening for the host-side programs (fork fix F6). monika, the guest
-# libraries and haiku_loader keep their own flags: they run before or beside the
-# guest's TLS setup, where the stack protector cannot work.
+# Hardening for the host-side programs (fork fix F6). monika and the guest
+# libraries keep their own flags: they run before or beside the guest's TLS
+# setup, where the stack protector cannot work. The loader is built by Cargo
+# (cmake/RustLoader.cmake) with its own profile.
 function(hyclone_harden target)
     set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
     target_compile_options(${target} PRIVATE

@@ -1,10 +1,13 @@
 # R3: the loader in Rust
 
-- **Status:** R2 (`HYCLONE_RUST_LOADER`, on by default since 2026-12-23);
-  the R3 rest (reservations, profiler samples and
-  `remove_team_debugger`, a handler's servercalls, aarch64 assembly) on
-  branch `r3-rest`; see docs/rust/LOADER.md §6 for the results and §7 for
-  what remains.
+- **Status:** done. The Rust loader is the only one: the C++ loader
+  (`haiku_loader/`) and the `HYCLONE_RUST_LOADER` option were deleted in
+  9de2449 (docs/rust/architecture-cxx-removal.md, milestone D1; REMOVAL.md
+  row "Loader", R3). Guest builds install the Rust loader as
+  `bin/haiku_loader` (`cmake/RustLoader.cmake`). The R3 rest
+  (reservations, profiler samples and `remove_team_debugger`, a handler's
+  servercalls, aarch64 assembly) was on branch `r3-rest`; see
+  docs/rust/LOADER.md §6 for the results and §7 for what remains.
 - **Needs:** R2g.
 
 ## Goal
@@ -24,7 +27,8 @@ ARCHITECTURE.md §4.4).
 
 ## Design
 
-Port `haiku_loader/*` behind `HYCLONE_RUST_LOADER`; the commpage tables from
+Port `haiku_loader/*` (the C++ loader, since deleted) behind
+`HYCLONE_RUST_LOADER` (since removed); the commpage tables from
 `hyclone-proto`'s types; the per-thread server connection with
 `PR_SET_PTRACER`.
 

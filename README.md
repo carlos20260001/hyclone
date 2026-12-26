@@ -75,7 +75,8 @@ the Rust toolchain of `rust-toolchain.toml`; cargo builds them offline from
 - The C++ server, where it is used, reads packages with the Rust reader
   (`crates/hpkg`); `-DHYCLONE_RUST_HPKG=OFF` keeps libhpkg's parser.
 - `haiku_loader` is the Rust loader (`crates/haiku-loader`,
-  docs/rust/LOADER.md); `-DHYCLONE_RUST_LOADER=OFF` installs the C++ one.
+  docs/rust/LOADER.md), built by `cmake/RustLoader.cmake` in guest builds
+  only. The C++ loader was deleted in 9de2449.
 
 To build only the host side (`hyclone_server`, `libhpkg` and the tests), which
 needs no guest objects, configure with `-DHYCLONE_BUILD_GUEST=OFF`, then run the

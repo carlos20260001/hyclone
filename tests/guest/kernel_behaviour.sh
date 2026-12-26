@@ -18,9 +18,18 @@
 #
 # Output is bounded: each test's output is captured through a pseudo-terminal
 # (so a killed test keeps what it printed) and only its first 64 KiB are kept,
-# with a count of the bytes dropped; the server log is cut at 16 MiB. Nothing
-# is written outside a temporary directory (on tmpfs where available), which
-# is deleted at the end. SHOW=1 prints each test's captured output.
+# with a count of the bytes dropped; the server log is cut at 16 MiB. SHOW=1
+# prints each test's captured output.
+#
+# A row that does not pass keeps its evidence in
+# $KB_FAILURES/<run>/<n>-<test>/ (KB_FAILURES defaults to
+# $TMPDIR/kb-failures; <run> is the start time and the script's pid; <n> the
+# row's number), and its line names the directory: the test's output
+# (output.txt), the server log written during the row (server.log), and the
+# row's status and line (row.txt). Each file is cut at 256 KiB, and at most 64
+# rows are kept per run; passing rows write nothing. Everything else is
+# written in a temporary directory (on tmpfs where available), which is
+# deleted at the end.
 set -u
 
 install=$1
@@ -29,6 +38,9 @@ shift 2
 here=$(dirname "$(realpath "$0")")
 ktests=${KTESTS:-$here/../../kernel-tests}
 cap=65536
+evidence_root=${KB_FAILURES:-${TMPDIR:-/tmp}/kb-failures}/$(date +%Y%m%d-%H%M%S)-$$
+evidence_cap=262144
+evidence_rows=64
 
 if [ -n "${SYSTEM_SRC:-}" ] && [ -n "${SYSTEM_BUILD:-}" ]; then
     sh "$here/kernel/build.sh" "$SYSTEM_SRC" "$SYSTEM_BUILD" "$ktests" || exit 1
@@ -58,9 +70,11 @@ for name in liblinebuf.so $(awk '!/^#/ && NF { print $1 }' "$here/kernel/tests.l
 done
 
 # The server, its log bounded: a reader that keeps the first 16 MiB and
-# drains the rest, so the server never blocks or gets SIGPIPE.
+# drains the rest, so the server never blocks or gets SIGPIPE. dd writes
+# each read as it comes (head would hold it in a buffer), so the log a row
+# sees ends where the server is.
 mkfifo "$work/server.fifo"
-{ head -c 16777216 > "$work/server.log"; cat > /dev/null; } < "$work/server.fifo" &
+{ dd bs=65536 count=16777216 iflag=count_bytes status=none > "$work/server.log"; cat > /dev/null; } < "$work/server.fifo" &
 "$install/bin/hyclone_server" --foreground > "$work/server.fifo" 2>&1 &
 server=$!
 # The first start on a fresh prefix extracts every package before it listens.
@@ -483,6 +497,35 @@ check_unreserve_area_tests() { need "$(grep -m1 UNRESERVE_FAIL "$out")" has "^UN
 # test, never match).
 test_pids() { pgrep -f "^$loader .*($B/|bash -c cd /tmp; )"; }
 
+# keep_evidence: copies a failing row's output and its part of the server log
+# into its own directory under $evidence_root, each cut at $evidence_cap, and
+# prints "; evidence: <dir>" (or why nothing was kept). At most
+# $evidence_rows rows per run.
+keep_evidence() {
+    # Run in a command substitution: the rows kept are counted on disk.
+    kept=$(ls "$evidence_root" 2>/dev/null | wc -l)
+    if [ "$kept" -ge "$evidence_rows" ]; then
+        echo "; evidence: not kept (over $evidence_rows rows)"
+        return
+    fi
+    dir=$evidence_root/$total-$name
+    if ! mkdir -p "$dir"; then
+        echo "; evidence: cannot create $dir"
+        return
+    fi
+    head -c "$evidence_cap" "$out" > "$dir/output.txt"
+    tail -c +"$((log_start + 1))" "$work/server.log" | head -c "$evidence_cap" > "$dir/server.log"
+    {
+        echo "test: $name"
+        echo "command: $cmd"
+        echo "status: $status, exit: ${rc:-none}, elapsed: ${elapsed}s, output bytes dropped: $dropped"
+        echo "expected: $expect"
+        echo "observed: $observed"
+        echo "result: $result"
+    } | head -c "$evidence_cap" > "$dir/row.txt"
+    echo "; evidence: $dir"
+}
+
 run_case() { # <test>
     name=$1
     define "$name" || { echo "unknown test $name"; return 2; }
@@ -549,7 +592,9 @@ EOF
     fi
     [ "$dropped" -gt 0 ] && observed="$observed; $dropped bytes of output dropped"
     [ -n "$leftover" ] && observed="$observed; killed leftover processes"
-    printf '%-28s | %-40s | %s | %s\n' "$name" "$expect" "$(echo "$observed" | cut -c1-160)" "$result"
+    note=""
+    [ "$result" != PASS ] && note=$(keep_evidence)
+    printf '%-28s | %-40s | %s%s | %s\n' "$name" "$expect" "$(echo "$observed" | cut -c1-160)" "$note" "$result"
     if [ "${SHOW:-}" = 1 ]; then
         sed 's/^/    /' "$out"
         [ "$dropped" -gt 0 ] && echo "    ($dropped bytes dropped)"
