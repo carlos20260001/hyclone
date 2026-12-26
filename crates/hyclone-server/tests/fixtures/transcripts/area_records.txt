@@ -6,7 +6,12 @@
 # review the diff against the kernel before committing it.
 register_area: bad address => 0xffffffff80001301
 register_area => area0
-get_area_info => area0 \"heap\" team self at 0x100000 size 0x4000 lock 0 protection 0x3
+#
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_area_info => area0 \"heap\" team self at 0x100000 size 0x4000 lock 0 protection 0x33
 get_area_info: bad address => 0xffffffff80001301
 #
 # vm.cpp:_get_area_info: AddressSpaceReadLocker::SetFromArea answers
@@ -25,7 +30,12 @@ area_for: end => error 0xffffffffffffffff
 area_for: nothing there => error 0xffffffffffffffff
 resize_area => 0x0
 set_area_protection => 0x0
-get_area_info: resized, protected => area0 \"heap\" team self at 0x100000 size 0x8000 lock 0 protection 0x1
+#
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_area_info: resized, protected => area0 \"heap\" team self at 0x100000 size 0x8000 lock 0 protection 0x11
 #
 # vm.cpp:vm_resize_area: a size that is no page multiple is B_BAD_VALUE.
 # C++ server: B_OK.
@@ -35,7 +45,12 @@ set_area_protection: unknown id => 0xffffffff80000005
 set_memory_lock: unknown lock => 0xffffffff80000005
 set_memory_lock: inside => 0x0
 set_memory_lock: nothing there => 0x0
-get_area_info: locked => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1
+#
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_area_info: locked => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11
 register_area: high => area1
 register_area: low, private => area2
 #
@@ -44,20 +59,33 @@ register_area: low, private => area2
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: team 0 => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it + 1; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it + 1; end 0xffffffff80006003
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: team 0 => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x33 mapping 0 cookie at it + 1; end 0xffffffff80006003
 #
 # WRONG: the cookie is the area's base + 1 (vm.cpp:_get_next_area_info);
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: self => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it + 1; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it + 1; end 0xffffffff80006003
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: self => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; area1 \"high\" team self at 0x90000000 size 0x1000 lock 0 protection 0x33 mapping 0 cookie at it + 1; end 0xffffffff80006003
 #
 # WRONG: vm.cpp:_get_next_area_info: AddressSpaceReadLocker of an unknown
 # team fails, B_BAD_TEAM_ID; the Rust server: B_BAD_VALUE.
 get_next_area_info: unknown team => end 0xffffffff80001103
 get_next_area_info: bad cookie => 0xffffffff80001301
 get_next_area_info: bad info => 0xffffffff80001301
-get_next_area_info: no extended => 0x0 area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1
+#
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: no extended => 0x0 area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11
 area_for: from another thread => area1
 unregister_area: from another thread => 0x0
 unregister_area: twice => 0xffffffff80000005
@@ -65,9 +93,25 @@ get_area_info: unregistered => 0xffffffff80000005
 unregister_area: unknown id => 0xffffffff80000005
 register_area: whole => area3
 set_memory_protection: whole area => 0x0
-get_area_info: whole protected => area3 \"whole\" team self at 0x300000 size 0x2000 lock 0 protection 0x1
-set_memory_protection: around the area => 0x0
-get_area_info: protected around => area3 \"whole\" team self at 0x300000 size 0x2000 lock 0 protection 0x5
+#
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_area_info: whole protected => area3 \"whole\" team self at 0x300000 size 0x2000 lock 0 protection 0x11
+#
+# WRONG: vm.cpp:_user_set_memory_protection's first pass finds no area at
+# 0x2f0000, below the area, and returns B_NO_MEMORY before changing
+# anything. The Rust server: B_OK. (The whole-area and one-page steps are
+# covered by one area and pass that check.)
+set_memory_protection: around the area => 0xffffffff80000000
+#
+# WRONG: unchanged by the refused call, as "whole protected" left it.
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_area_info: protected around => area3 \"whole\" team self at 0x300000 size 0x2000 lock 0 protection 0x11
 unregister_area: whole => 0x0
 register_area: split middle => area4
 set_memory_protection: middle => 0x0
@@ -80,7 +124,11 @@ set_memory_protection: middle => 0x0
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: after the middle => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it + 1; area4 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x3 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it + 1; end 0xffffffff80006003
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: after the middle => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area4 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 register_area: split head => area5
 set_memory_protection: head => 0x0
 #
@@ -92,7 +140,11 @@ set_memory_protection: head => 0x0
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: after the head => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it + 1; area5 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x3 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it + 1; end 0xffffffff80006003
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: after the head => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area5 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 register_area: split tail => area6
 set_memory_protection: tail => 0x0
 #
@@ -104,7 +156,11 @@ set_memory_protection: tail => 0x0
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: after the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it + 1; area6 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x3 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it + 1; end 0xffffffff80006003
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: after the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area6 \"split\" team self at 0x400000 size 0x3000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 register_area: unmap => area7
 unmap_memory: middle => 0x0
 #
@@ -113,7 +169,11 @@ unmap_memory: middle => 0x0
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: after unmapping => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it + 1; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it + 1; an unknown area \"unmap\" team self at 0x502000 size 0x2000 lock 0 protection 0x3 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it + 1; end 0xffffffff80006003
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: after unmapping => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x33 mapping 0 cookie at it + 1; an unknown area \"unmap\" team self at 0x502000 size 0x2000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 area_for: unmapped => error 0xffffffffffffffff
 area_for: the piece after => 0x1
 unmap_memory: tail => 0x0
@@ -123,7 +183,11 @@ unmap_memory: nothing there => 0x0
 # the Rust server writes the base.
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
 # the Rust server ends it with B_BAD_VALUE.
-get_next_area_info: after unmapping the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x1 mapping 0 cookie at it + 1; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it + 1; an unknown area \"unmap\" team self at 0x502000 size 0x1000 lock 0 protection 0x3 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x3 mapping 1 cookie at it + 1; end 0xffffffff80006003
+# WRONG: the caller is root (euid 0), so vm.cpp:_user_get_area_info and
+# _user_get_next_area_info keep the kernel bits vm.cpp:fix_protection adds
+# (B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA): 0x10 with read, 0x20 with
+# write. The Rust server reports the user bits only.
+get_next_area_info: after unmapping the tail => area0 \"heap\" team self at 0x100000 size 0x8000 lock 2 protection 0x11 mapping 0 cookie at it + 1; area7 \"unmap\" team self at 0x500000 size 0x1000 lock 0 protection 0x33 mapping 0 cookie at it + 1; an unknown area \"unmap\" team self at 0x502000 size 0x1000 lock 0 protection 0x33 mapping 0 cookie at it + 1; area2 \"low\" team self at 0x10000000 size 0x1000 lock 0 protection 0x33 mapping 1 cookie at it + 1; end 0xffffffff80006003
 unmap_memory: everything => 0x0
 #
 # WRONG: vm.cpp:_get_next_area_info ends the walk with B_ENTRY_NOT_FOUND;
