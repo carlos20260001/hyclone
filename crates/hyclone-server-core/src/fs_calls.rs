@@ -580,6 +580,23 @@ fn next_device(server: &Server, pid: i32, address: i64) -> Result<i64, Status> {
     Ok(i64::from(id))
 }
 
+/// `B_NOT_ALLOWED` unless the caller's effective user is the guest's
+/// root: the check `fs/vfs.cpp:_user_mount`, `_user_unmount` and
+/// `_user_change_root` make before anything else (`geteuid() != 0`).
+fn require_root(server: &Server, pid: i32) -> Result<(), Status> {
+    let euid = server
+        .teams()
+        .team(TeamId(pid))
+        .ok_or(Status::NOT_ALLOWED)?
+        .ids
+        .euid;
+    if euid == 0 {
+        Ok(())
+    } else {
+        Err(Status::NOT_ALLOWED)
+    }
+}
+
 fn mount(
     server: &Server,
     pid: i32,
@@ -587,6 +604,7 @@ fn mount(
     args: i64,
     args_size: usize,
 ) -> Result<i64, Status> {
+    require_root(server, pid)?;
     let process = caller(server, pid)?;
     let path = read_pair_string(&process, path)?;
     // The device is read (an error if unreadable) and, as in the C++
@@ -606,6 +624,7 @@ fn mount(
 }
 
 fn unmount(server: &Server, pid: i32, path: i64, length: usize) -> Result<(), Status> {
+    require_root(server, pid)?;
     let path = read_string(&caller(server, pid)?, path, length)?;
     let (root, path) = guest_path(server, pid, HAIKU_AT_FDCWD, &path, true)?;
     let device = server.vfs()?.unmount(&root, path)?;
@@ -922,6 +941,12 @@ fn change_root(
     (path, length): (i64, usize),
     respect_chroot: bool,
 ) -> Result<(), Status> {
+    // The guest's chroot (`_user_change_root`). The loader's own call
+    // (without `respectChroot`), which sets a new team's root before it
+    // runs, is not the guest's and is not checked.
+    if respect_chroot {
+        require_root(server, pid)?;
+    }
     let input = read_string(&caller(server, pid)?, path, length)?;
     if respect_chroot {
         let (_, root) = guest_path(server, pid, HAIKU_AT_FDCWD, &input, true)?;

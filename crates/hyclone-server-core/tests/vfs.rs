@@ -23,8 +23,8 @@ use std::{
 
 use haiku_abi::{
     B_BAD_ADDRESS, B_BAD_VALUE, B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_LINK_LIMIT,
-    B_NAME_TOO_LONG, B_NO_MEMORY, B_STAT_MODE, B_UNSUPPORTED, HAIKU_AT_FDCWD, HAIKU_POSIX_EBADF,
-    HAIKU_POSIX_ENOTSUP, haiku_fs_info, haiku_stat,
+    B_NAME_TOO_LONG, B_NO_MEMORY, B_NOT_ALLOWED, B_STAT_MODE, B_UNSUPPORTED, HAIKU_AT_FDCWD,
+    HAIKU_POSIX_EBADF, HAIKU_POSIX_ENOTSUP, haiku_fs_info, haiku_stat,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{MAX_DIRENT, RuntimeDir, Server};
@@ -549,6 +549,62 @@ fn volumes_and_mounts() {
         c.stat(HAIKU_AT_FDCWD, "/mnt/inner", true).unwrap().st_dev,
         7
     );
+    assert_eq!(c.call(Call::Unmount, &[address(b"/mnt"), 4, 0]), 0);
+    assert_eq!(
+        c.stat(HAIKU_AT_FDCWD, "/mnt/inner", true).err(),
+        Some(err(B_ENTRY_NOT_FOUND))
+    );
+}
+
+/// fs/vfs.cpp:_user_mount, _user_unmount and _user_change_root refuse a
+/// caller whose effective user is not root, B_NOT_ALLOWED, before
+/// anything else; the volume stays mounted and the root as it was.
+#[test]
+fn mount_unmount_and_chroot_need_root() {
+    let h = Harness::new();
+    let mut c = h.client();
+    fs::create_dir_all(h.host("src/inner")).unwrap();
+    fs::create_dir_all(h.host("mnt")).unwrap();
+    let pair = |s: &'static [u8]| [address(s), word(s.len())];
+    let (path, device, fs_name) = (pair(b"/mnt"), pair(b""), pair(b"bindfs"));
+    let args = b"source /src";
+    let mount = |c: &mut Client| {
+        c.call(
+            Call::Mount,
+            &[
+                address(&path),
+                address(&device),
+                address(&fs_name),
+                0,
+                address(args),
+                word(args.len()),
+            ],
+        )
+    };
+    let id = mount(&mut c);
+    assert!(id > 0, "mount as root: {id}");
+    // Effective user 100 (a guest id below the host range).
+    assert_eq!(c.call(Call::Setreuid, &[-1, 100, 0, 0, 0]), 0);
+    assert_eq!(c.call(Call::Getuid, &[1]), 100);
+    assert_eq!(
+        c.call(Call::Unmount, &[address(b"/mnt"), 4, 0]),
+        err(B_NOT_ALLOWED)
+    );
+    assert_eq!(
+        i64::from(c.stat(HAIKU_AT_FDCWD, "/mnt/inner", true).unwrap().st_dev),
+        id
+    );
+    assert_eq!(mount(&mut c), err(B_NOT_ALLOWED));
+    assert_eq!(
+        c.call(Call::ChangeRoot, &[address(b"/mnt"), 4, 1]),
+        err(B_NOT_ALLOWED)
+    );
+    assert_eq!(
+        c.expand(HAIKU_AT_FDCWD, "/mnt/inner", true),
+        (0, h.host("src/inner"))
+    );
+    // Root again: unmounting works.
+    assert_eq!(c.call(Call::Setreuid, &[-1, 0, 0, 0, 0]), 0);
     assert_eq!(c.call(Call::Unmount, &[address(b"/mnt"), 4, 0]), 0);
     assert_eq!(
         c.stat(HAIKU_AT_FDCWD, "/mnt/inner", true).err(),
