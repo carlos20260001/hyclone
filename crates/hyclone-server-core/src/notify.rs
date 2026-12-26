@@ -37,15 +37,15 @@
 //!   `B_ENTRY_NOT_FOUND`); in the C++ server any team that names its port
 //!   and token can. Two teams naming the same port, token and object have
 //!   a listener each; a message still goes to a target once.
-//! - A listener keeps the port it named as that port's identity, not only
-//!   its id. `system_info.cpp:SystemNotificationService::StartListening`
-//!   accepts any port id that is not negative, so a listener may name a
-//!   port that does not exist; the kernel then queues its notifications
-//!   for an id nobody owns, and the registrar drops them. Here they are
-//!   dropped before they are queued, and stay dropped if a port with that
-//!   id is created later (by any team): a team's notifications never reach
-//!   a port that did not exist when it asked. A listener on a deleted port
-//!   hears nothing either, as in the kernel (the write fails there).
+//! - A deliberate divergence from the kernel: a listener keeps the port
+//!   it named as that port's identity, not only its id.
+//!   `system_info.cpp:SystemNotificationService::StartListening` accepts
+//!   any port id that is not negative, so a listener may name a port that
+//!   does not exist. In the kernel its notifications go to that id, and a
+//!   port created later with the id, by any team, would receive them.
+//!   HyClone drops them instead, so another team's later port never hears
+//!   this team's notifications. A listener on a deleted port hears nothing,
+//!   as in the kernel.
 
 use std::{
     collections::HashMap,
