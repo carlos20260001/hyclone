@@ -475,6 +475,24 @@ test before the loader port starts):
 restarts it, and clients reconnect. That is safer than unwinding through
 locks shared with worker threads.
 
+### 6.4 Security: guest root checks give parity, not a boundary
+
+The server checks a guest's effective user where the kernel does: `mount`,
+`unmount` and the guest's `chroot` need the guest's root
+(`fs/vfs.cpp:_user_mount`, `_user_unmount`, `_user_change_root`), and id
+changes follow `usergroup.cpp:common_setresuid` and `common_setresgid`.
+These checks give programs the behaviour they expect. Alone they protect
+nothing. They become a boundary between guest teams only together with
+two other rules. A team may not take back ids it dropped (`ids.rs`). The
+loader's root and working directory, which it sets without
+`respectChroot`, are accepted only while a new team starts (`fs_calls.rs`,
+`change_root`).
+
+Even then, the real boundary today is the host user. Every guest team
+runs as the same host user and can do what that user can. `/SystemRoot`
+shows the host's whole tree to guests, so a guest can reach host files
+without any servercall.
+
 ## 7. Build integration
 
 ### 7.1 Toolchain
