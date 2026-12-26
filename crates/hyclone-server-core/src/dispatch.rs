@@ -374,11 +374,14 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     // before the teams lock is taken: /proc can be slow.
     let ids = peer.ids().map_err(|_| Status::NOT_ALLOWED)?;
     let users = &server.users;
+    // The saved ids start as the effective ones.
     let ids = GuestIds {
         uid: users.guest_uid(ids.uid),
         gid: users.guest_gid(ids.gid),
         euid: users.guest_uid(ids.euid),
         egid: users.guest_gid(ids.egid),
+        suid: users.guest_uid(ids.euid),
+        sgid: users.guest_gid(ids.egid),
     };
 
     // A team in `exec`: its old image ends first (no lock held here).

@@ -451,6 +451,8 @@ fn teams_and_threads() {
         gid: 0,
         euid: 0,
         egid: 0,
+        suid: 0,
+        sgid: 0,
     };
     assert!(
         !teams.add_thread(TeamId(10), ThreadId(11)),

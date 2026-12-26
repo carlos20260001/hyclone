@@ -70,6 +70,10 @@ pub struct GuestIds {
     pub euid: u32,
     /// Effective group id.
     pub egid: u32,
+    /// Saved set-user id (`usergroup.cpp`'s `saved_set_uid`).
+    pub suid: u32,
+    /// Saved set-group id.
+    pub sgid: u32,
 }
 
 /// A team: one guest process. Its id is the Linux process id, as in the C++

@@ -154,6 +154,22 @@ fn setreuid_asks_for_the_host_ids_first_then_records() {
     assert_eq!((real, effective), (-1, -1));
     assert_eq!(client.call(Call::Getuid, &[1]), 100);
     assert_eq!(client.call(Call::Getuid, &[0]), 0);
+    // Root again, through the saved id 0: with effective id 100 the team
+    // is not privileged, and usergroup.cpp:common_setresuid would refuse
+    // the change below (EPERM).
+    assert_eq!(client.call(Call::Setreuid, &[-1, 0, 0, 0, 0]), 0);
+    // Groups the same way, while the team is root (usergroup.cpp:
+    // common_setresgid refuses another group to a team that is not, the
+    // case of the end of this test); a bad address is refused before
+    // anything.
+    assert_eq!(
+        client.call(Call::Setregid, &[5, 5, 0, 8, 16]),
+        i64::from(B_BAD_ADDRESS)
+    );
+    assert_eq!(client.call(Call::Getgid, &[0]), 0);
+    assert_eq!(client.call(Call::Setregid, &[5, 6, 0, 0, 0]), 0);
+    assert_eq!(client.call(Call::Getgid, &[0]), 5);
+    assert_eq!(client.call(Call::Getgid, &[1]), 6);
     // One in the host range: its host id comes back and nothing changes.
     let host_range = i64::from(MIN_HOST_UID);
     assert_eq!(
@@ -175,15 +191,6 @@ fn setreuid_asks_for_the_host_ids_first_then_records() {
     assert_eq!(client.call(Call::Setreuid, &[host_range, -1, 1, 0, 0]), 0);
     assert_eq!(client.call(Call::Getuid, &[0]), host_range);
     assert_eq!(client.call(Call::Getuid, &[1]), host_range);
-    // Groups the same way; a bad address is refused before anything.
-    assert_eq!(
-        client.call(Call::Setregid, &[5, 5, 0, 8, 16]),
-        i64::from(B_BAD_ADDRESS)
-    );
-    assert_eq!(client.call(Call::Getgid, &[0]), 0);
-    assert_eq!(client.call(Call::Setregid, &[5, 6, 0, 0, 0]), 0);
-    assert_eq!(client.call(Call::Getgid, &[0]), 5);
-    assert_eq!(client.call(Call::Getgid, &[1]), 6);
 }
 
 #[test]
@@ -284,4 +291,68 @@ fn safemode_options_scheduler_and_shutdown() {
     // This server was not allowed to end on `shutdown`.
     assert_eq!(client.call(Call::Shutdown, &[0]), i64::from(B_NOT_ALLOWED));
     assert_eq!(client.call(Call::GetSchedulerMode, &[]), 1);
+}
+
+/// usergroup.cpp:common_setresuid and common_setresgid: a team whose
+/// effective id is not root may only switch among its real, effective and
+/// saved ids (else EPERM); root may set any (setuid semantics, with
+/// `setAllIfPrivileged`, set all three).
+#[test]
+fn a_team_that_dropped_root_cannot_take_it_back() {
+    let harness = Harness::new();
+    let mut client = harness.client();
+    // EPERM is B_NOT_ALLOWED.
+    let eperm = i64::from(B_NOT_ALLOWED);
+    // Root: the effective id alone, then back through the saved id 0.
+    assert_eq!(client.call(Call::Setreuid, &[-1, 1000, 0, 0, 0]), 0);
+    assert_eq!(client.call(Call::Getuid, &[1]), 1000);
+    assert_eq!(client.call(Call::Setreuid, &[-1, 0, 0, 0, 0]), 0);
+    assert_eq!(client.call(Call::Getuid, &[1]), 0);
+    // Root drops all of them (setuid(1000)).
+    assert_eq!(client.call(Call::Setreuid, &[1000, -1, 1, 0, 0]), 0);
+    assert_eq!(client.call(Call::Getuid, &[0]), 1000);
+    assert_eq!(client.call(Call::Getuid, &[1]), 1000);
+    // No way back to 0: setreuid, seteuid, setuid.
+    for args in [[0, 0, 0], [-1, 0, 0], [0, -1, 1], [0, -1, 0], [1001, -1, 0]] {
+        assert_eq!(
+            client.call(Call::Setreuid, &[args[0], args[1], args[2], 0, 0]),
+            eperm,
+            "setreuid {args:?}"
+        );
+        assert_eq!(client.call(Call::Getuid, &[0]), 1000);
+        assert_eq!(client.call(Call::Getuid, &[1]), 1000);
+    }
+    // Its own id again is allowed.
+    assert_eq!(client.call(Call::Setreuid, &[1000, 1000, 0, 0, 0]), 0);
+    // Groups the same way once the team is not root: root sets them first.
+    assert_eq!(client.call(Call::Setreuid, &[1000, -1, 1, 0, 0]), 0);
+    assert_eq!(
+        client.call(Call::Setregid, &[0, 0, 0, 0, 0]),
+        0,
+        "the guest's group 0 is its own"
+    );
+    assert_eq!(client.call(Call::Setregid, &[-1, 5, 0, 0, 0]), eperm);
+    assert_eq!(client.call(Call::Getgid, &[1]), 0);
+}
+
+/// Root may switch among any ids, and a team keeps its saved id when it
+/// sets only the effective one.
+#[test]
+fn root_switches_ids_freely() {
+    let harness = Harness::new();
+    let mut client = harness.client();
+    assert_eq!(client.call(Call::Setreuid, &[5, 7, 0, 0, 0]), 0);
+    assert_eq!(client.call(Call::Getuid, &[0]), 5);
+    assert_eq!(client.call(Call::Getuid, &[1]), 7);
+    // Not root now: 5 (real) and 5 (saved, set with the real id) are its.
+    assert_eq!(client.call(Call::Setreuid, &[-1, 5, 0, 0, 0]), 0);
+    assert_eq!(client.call(Call::Getuid, &[1]), 5);
+    assert_eq!(
+        client.call(Call::Setreuid, &[-1, 0, 0, 0, 0]),
+        i64::from(B_NOT_ALLOWED)
+    );
+    assert_eq!(
+        client.call(Call::Setregid, &[3, 4, 0, 0, 0]),
+        i64::from(B_NOT_ALLOWED)
+    );
 }
