@@ -815,6 +815,10 @@ fn write_port_etc(
     if port.is_closed() {
         return Err(Status::BAD_PORT_ID);
     }
+    // writev_port_etc waits for a place in the queue first, and copies the
+    // buffer only once it has one; a failed copy gives the place back
+    // (its error path). No lock is held across the wait or the copy.
+    let slot = port.reserve(timeout, wait)?;
     let mut data = vec![0; length];
     caller(server, pid)?
         .read_bytes(size(buffer), &mut data)
@@ -829,7 +833,7 @@ fn write_port_etc(
             ..MessageInfo::default()
         },
     };
-    port.write(message, timeout, wait)
+    slot.fill(message)
 }
 
 /// Returns how much of the message was copied: its size, or the buffer's
@@ -959,6 +963,7 @@ mod tests {
     mod calls {
         use std::sync::Arc;
 
+        use haiku_abi::B_TIMEOUT;
         use hyclone_auth::{Ids, Plain, RemotePtr};
         use hyclone_kernel::{GuestIds, Status, TeamId, ThreadId, Wait};
         use hyclone_proto::ServercallId as Call;
@@ -1199,6 +1204,35 @@ mod tests {
             // In userland but unmapped: the copy still refuses it.
             assert_eq!(write(port, at(MEMORY + 4096), 1), code(Status::BAD_ADDRESS));
             assert_eq!(write(port, at(NAME), 1), 0);
+        }
+
+        /// port.cpp:writev_port_etc waits for room first and copies the
+        /// buffer afterwards; a failed copy gives the place back.
+        #[test]
+        fn write_port_waits_for_room_before_it_copies() {
+            let guest = Guest::new();
+            let port = guest.create_port(b"w");
+            let unmapped = at(MEMORY + 4096);
+            let relative = i64::from(B_TIMEOUT);
+            let write = |buffer, timeout| {
+                guest.call(Call::WritePortEtc, &[port, 1, buffer, 1, relative, timeout])
+            };
+            assert_eq!(write(at(NAME), 0), 0);
+            // Full: no room, so the unmapped buffer is never looked at.
+            assert_eq!(write(unmapped, 0), code(Status::WOULD_BLOCK));
+            assert_eq!(write(unmapped, 1000), code(Status::TIMED_OUT));
+            let read = |guest: &Guest| {
+                guest.call(
+                    Call::ReadPortEtc,
+                    &[port, at(COOKIE), at(INFO), 8, relative, 0],
+                )
+            };
+            assert_eq!(read(&guest), 1);
+            // Room: now the copy fails, and the place it took is free again.
+            assert_eq!(write(unmapped, 0), code(Status::BAD_ADDRESS));
+            assert_eq!(guest.call(Call::PortCount, &[port]), 0);
+            assert_eq!(write(at(NAME), 0), 0);
+            assert_eq!(guest.call(Call::PortCount, &[port]), 1);
         }
     }
 }
