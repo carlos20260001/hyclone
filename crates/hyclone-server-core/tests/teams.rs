@@ -716,6 +716,12 @@ fn data_goes_from_thread_to_thread_one_message_at_a_time() {
         guest.call(Call::SendData, &[me, 1, 8, 4]),
         err(B_BAD_ADDRESS)
     );
+    // The address is checked before the size, even for an empty message
+    // (thread.cpp:_user_send_data).
+    assert_eq!(
+        guest.call(Call::SendData, &[me, 1, 1, 0]),
+        err(B_BAD_ADDRESS)
+    );
     // A message to oneself, then read.
     // From a real buffer: a pointer to an empty literal is dangling (0x1),
     // which thread.cpp:_user_send_data refuses as no user address.

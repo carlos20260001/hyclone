@@ -255,6 +255,12 @@ const WAITS_NOTES: &[Note] = &[
                  B_BAD_ADDRESS.",
     },
     Note {
+        step: "send_data: address 0x1, size 0",
+        kernel: "thread.cpp:_user_send_data checks the address (buffer != NULL &&\n\
+                 !IS_USER_ADDRESS(buffer)) before send_data_etc looks at the size:\n\
+                 B_BAD_ADDRESS, even for an empty message.",
+    },
+    Note {
         step: "block_thread: unblocked already",
         kernel: "thread.cpp:_user_block_thread returns a wait_status already <= 0 at\n\
                  once.",
@@ -964,6 +970,8 @@ fn waits(context: &Context) -> Transcript {
     t.status("send_data: 64 KiB + 1 at a bad address", s);
     let s = g.call(Call::SendData, &[me, 1, 8, 4]);
     t.status("send_data: bad address", s);
+    let s = g.call(Call::SendData, &[me, 1, 1, 0]);
+    t.status("send_data: address 0x1, size 0", s);
     // An empty message from a real buffer: a pointer to an empty literal
     // is dangling (0x1), below USER_BASE, which thread.cpp:_user_send_data
     // refuses (`buffer != NULL && !IS_USER_ADDRESS(buffer)`).
