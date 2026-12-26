@@ -579,14 +579,14 @@ fn set_area_protection(server: &Server, pid: i32, id: i32, protection: u32) -> R
 /// the length is rounded up to whole pages (`PAGE_ALIGN`, which makes a
 /// length within a page of the largest one 0); an address not on a page
 /// boundary is `B_BAD_VALUE`; a range whose end does not fit in an address
-/// is `ENOMEM` (`is_user_address_range`; `ENOMEM` is `B_NO_MEMORY`); bits
-/// other than read, write and execute are `B_BAD_VALUE`. Then the records
-/// ([`Areas::protect_range`]): a page in no area is `B_NO_MEMORY` before
-/// anything changes. The guest applies the protection to its pages after
-/// this call succeeds, and only then.
+/// or that is not in user space is `ENOMEM` (`is_user_address_range`;
+/// `ENOMEM` is `B_NO_MEMORY`); bits other than read, write and execute are
+/// `B_BAD_VALUE`. Then the records ([`Areas::protect_range`]): a page in no
+/// area is `B_NO_MEMORY` before anything changes. The guest applies the
+/// protection to its pages after this call succeeds, and only then.
 ///
-/// Unlike the system's kernel, the range is not checked against
-/// `USER_BASE` and `USER_TOP`: a guest's addresses are host addresses.
+/// User space is the host's ([`is_user_address`]), not the system's
+/// `USER_BASE..=USER_TOP`: a guest's addresses are host addresses.
 fn set_memory_protection(
     server: &Server,
     pid: i32,
@@ -598,7 +598,7 @@ fn set_memory_protection(
     if !address.is_multiple_of(PAGE_SIZE) {
         return Err(Status::BAD_VALUE);
     }
-    if address.checked_add(length).is_none() {
+    if !is_user_address_range(address, length) {
         return Err(NO_MEMORY);
     }
     if protection & !PAGE_ACCESS != 0 {
@@ -607,6 +607,44 @@ fn set_memory_protection(
     server
         .areas()
         .protect_range(pid, address, length, protection)
+}
+
+/// The lowest address Linux maps for a process when
+/// `/proc/sys/vm/mmap_min_addr` cannot be read: its usual default.
+const DEFAULT_MMAP_MIN_ADDR: usize = 0x1_0000;
+
+/// One past the highest user-space address of an x86_64 host process
+/// (Linux's `TASK_SIZE` with 4-level paging, `TASK_SIZE_MAX`).
+const TASK_SIZE: usize = 0x7fff_ffff_f000;
+
+/// The lowest address a guest can have mapped: the host's
+/// `vm.mmap_min_addr`, read once, never below 1.
+fn mmap_min_addr() -> usize {
+    static MIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(DEFAULT_MMAP_MIN_ADDR)
+            .max(1)
+    })
+}
+
+/// Whether `address` can be a user address of a guest (the kernel's
+/// `IS_USER_ADDRESS`, kernel.h), with the host's layout: at or above
+/// `vm.mmap_min_addr` and below `TASK_SIZE`. The same bounds as the guest
+/// pointer checks of the port calls.
+fn is_user_address(address: usize) -> bool {
+    mmap_min_addr() <= address && address < TASK_SIZE
+}
+
+/// `is_user_address_range` (kernel.h): the range does not wrap, and its
+/// first and last bytes are user addresses (for an empty range, the byte
+/// before it, as the kernel computes `address + size - 1`).
+fn is_user_address_range(address: usize, length: usize) -> bool {
+    address
+        .checked_add(length)
+        .is_some_and(|end| is_user_address(address) && is_user_address(end.wrapping_sub(1)))
 }
 
 fn set_memory_lock(
@@ -1056,7 +1094,28 @@ mod tests {
         os::fd::OwnedFd,
     };
 
-    use super::{AreaTable, Pinned, Pins, Taken, copy_data};
+    use super::{
+        AreaTable, Pinned, Pins, TASK_SIZE, Taken, copy_data, is_user_address_range, mmap_min_addr,
+    };
+
+    /// The host's user space, not the system's USER_BASE..=USER_TOP: a
+    /// range just below TASK_SIZE (where Linux puts the main stack) is
+    /// one; one reaching TASK_SIZE, starting below vm.mmap_min_addr, or
+    /// wrapping, is not.
+    #[test]
+    fn user_ranges_are_the_hosts() {
+        let min = mmap_min_addr();
+        assert!(is_user_address_range(TASK_SIZE - 0x1000, 0x1000));
+        assert!(is_user_address_range(0x7fff_fffd_e000, 0x2_0000));
+        assert!(!is_user_address_range(TASK_SIZE - 0x1000, 0x2000));
+        assert!(!is_user_address_range(TASK_SIZE, 0));
+        assert!(is_user_address_range(min, 0x1000));
+        assert!(!is_user_address_range(min - 1, 0x1000));
+        assert!(!is_user_address_range(0, 0x1000));
+        assert!(!is_user_address_range(0x1000_0000, usize::MAX));
+        assert!(is_user_address_range(0x1000_0000, 0));
+        assert!(!is_user_address_range(min, 0));
+    }
 
     #[test]
     fn a_pin_holds_its_area_and_its_range_for_its_team_only() {

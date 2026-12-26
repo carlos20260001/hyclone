@@ -483,6 +483,10 @@ fn protecting_part_of_an_area_keeps_it_and_unmapping_cuts_it() {
         ([0x3f_f000, 0x2000, 1], no_memory),
         ([0x40_0800, 0x1000, 1], err(B_BAD_VALUE)),
         ([0x40_0000, -0x40_0000, 1], no_memory),
+        // Outside the host's user space (below vm.mmap_min_addr, which is
+        // at least 0x1000 here, or reaching TASK_SIZE).
+        ([0, 0x1000, 1], no_memory),
+        ([0x7fff_ffff_e000, 0x2000, 1], no_memory),
         ([0x40_0000, 0x1000, 8], err(B_BAD_VALUE)),
     ] {
         assert_eq!(
