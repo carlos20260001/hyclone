@@ -24,9 +24,16 @@
 //!   `IdMap` starts at 0 and reuses the lowest free id at once).
 //! - A team holds at most [`MAX_IMAGES`] images; beyond that
 //!   `register_image` fails with `B_NO_MEMORY`.
-//! - `unregister_image` and `image_relocated` of an id the team does not
-//!   have fail with `B_BAD_VALUE`, as `get_image_info` does (the C++ server
-//!   indexes its table with the id unchecked).
+//! - `get_image_info` and `unregister_image` of an id the team does not
+//!   have fail with `B_ENTRY_NOT_FOUND`, as the kernel's do
+//!   (`image.cpp:_get_image_info`, `unregister_image`); `image_relocated`
+//!   of one fails with `B_BAD_VALUE` (the kernel's returns nothing). The
+//!   C++ server indexes its table with the id unchecked.
+//! - `get_next_image_info` walks as the kernel does
+//!   (`image.cpp:_get_next_image_info`): the cookie is an index, the walk
+//!   ends with `B_ENTRY_NOT_FOUND` and an unknown team is `B_BAD_TEAM_ID`.
+//!   The info calls accept a size up to `image_info`'s and write that many
+//!   bytes (`_user_get_image_info`).
 //! - `notify_loading_app` passes the failure it is given on to the waiter
 //!   (the C++ server always reports `B_OK`, so a parent waiting for a child
 //!   that failed to load was told it loaded).
@@ -40,12 +47,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use haiku_abi::{B_OK, haiku_image_type_B_APP_IMAGE};
+use haiku_abi::{B_ENTRY_NOT_FOUND, B_OK, haiku_image_type_B_APP_IMAGE};
 use hyclone_auth::{Plain, RemotePtr};
-use hyclone_kernel::{Image, MAX_IMAGE_NAME, MAX_IMAGES, Status, TeamId, Workers, image_name};
+use hyclone_kernel::{
+    IdTable, Image, MAX_IMAGE_NAME, MAX_IMAGES, Status, TeamId, Workers, image_name,
+};
 
 use crate::{
-    guest,
+    guest::{self, Process},
     ipc::{caller, int, size, write},
     server::Server,
 };
@@ -53,6 +62,10 @@ use crate::{
 /// How long an app-load notification waits to be collected, and how long
 /// `wait_for_app_load` waits for one (`kDefaultNotificationTimeout`).
 pub const APP_LOAD_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// `B_ENTRY_NOT_FOUND`: no such image (`image.cpp:_get_image_info`,
+/// `_get_next_image_info`, `unregister_image`).
+const ENTRY_NOT_FOUND: Status = Status::from_code(B_ENTRY_NOT_FOUND);
 
 /// `haiku_image_info` as read from and written into a guest, its padding
 /// made a field and its pointers integers.
@@ -155,6 +168,35 @@ impl ExtendedImageInfoAbi {
 }
 
 impl ImageInfoAbi {
+    /// What a failed `get_image_info` writes: zeros, where the kernel
+    /// copies an unset buffer (`image.cpp:_user_get_image_info`).
+    fn empty() -> Self {
+        Self::new(0, &Image::default())
+    }
+
+    /// The structure's bytes, field by field in the C layout (the padding
+    /// field included), so a prefix of them can be written.
+    fn to_bytes(self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(size_of::<Self>());
+        out.extend_from_slice(&self.id.to_ne_bytes());
+        out.extend_from_slice(&self.kind.to_ne_bytes());
+        out.extend_from_slice(&self.sequence.to_ne_bytes());
+        out.extend_from_slice(&self.init_order.to_ne_bytes());
+        out.extend_from_slice(&self.init_routine.to_ne_bytes());
+        out.extend_from_slice(&self.term_routine.to_ne_bytes());
+        out.extend_from_slice(&self.device.to_ne_bytes());
+        out.extend_from_slice(&self.padding.to_ne_bytes());
+        out.extend_from_slice(&self.node.to_ne_bytes());
+        out.extend_from_slice(&self.name);
+        out.extend_from_slice(&self.text.to_ne_bytes());
+        out.extend_from_slice(&self.data.to_ne_bytes());
+        out.extend_from_slice(&self.text_size.to_ne_bytes());
+        out.extend_from_slice(&self.data_size.to_ne_bytes());
+        out.extend_from_slice(&self.api_version.to_ne_bytes());
+        out.extend_from_slice(&self.abi.to_ne_bytes());
+        out
+    }
+
     /// What `get_image_info` reports for image `id`.
     fn new(id: i32, image: &Image) -> Self {
         let mut name = [0u8; 1024];
@@ -290,7 +332,12 @@ pub(crate) fn register_image(
     Ok(i64::from(id))
 }
 
-/// `get_image_info`: one of the caller's images.
+/// `get_image_info`: one of the caller's images. As the kernel
+/// (`image.cpp:_user_get_image_info`): a size above `image_info` is
+/// `B_BAD_VALUE` and a shorter one is accepted, its first `length` bytes
+/// written and no more. The info is written even when the id is unknown
+/// (zeros here, where the kernel copies an unset buffer), so a bad address
+/// is `B_BAD_ADDRESS` before `B_ENTRY_NOT_FOUND`.
 pub(crate) fn get_image_info(
     server: &Server,
     pid: i32,
@@ -298,65 +345,102 @@ pub(crate) fn get_image_info(
     address: i64,
     length: usize,
 ) -> Result<(), Status> {
-    if length != size_of::<ImageInfoAbi>() {
+    // image.cpp:_user_get_image_info: only a size above image_info fails.
+    if length > size_of::<ImageInfoAbi>() {
         return Err(Status::BAD_VALUE);
     }
-    let info = {
+    // image.cpp:_get_image_info: an unknown id is B_ENTRY_NOT_FOUND.
+    let found = {
         let teams = server.teams();
-        let image = teams
+        teams
             .team(TeamId(pid))
             .and_then(|team| team.images.get(id))
-            .ok_or(Status::BAD_VALUE)?;
-        ImageInfoAbi::new(id, image)
+            .map(|image| ImageInfoAbi::new(id, image))
+            .ok_or(ENTRY_NOT_FOUND)
     };
-    write(&caller(server, pid)?, address, &info)
+    let info = found.unwrap_or_else(|_| ImageInfoAbi::empty());
+    write_prefix(&caller(server, pid)?, address, &info, length)?;
+    found.map(drop)
 }
 
-/// `get_next_image_info`: iterates a team's images by cookie. The cookie is
-/// the next id to look at; it is written back as the id after the image
-/// found, or -1 after the last. Team 0 is the caller.
+/// `get_next_image_info`: iterates a team's images by cookie, as the
+/// kernel does (`image.cpp:_get_next_image_info`): the cookie is the index
+/// of the next image in registration order, moved on by one for each image
+/// found and left as it was at the end (`B_ENTRY_NOT_FOUND`). Team 0 is the
+/// caller (`B_CURRENT_TEAM`). As `image.cpp:_user_get_next_image_info`, the
+/// info (its first `length` bytes) and the cookie are written back whatever
+/// the walk found.
 pub(crate) fn get_next_image_info(
     server: &Server,
     pid: i32,
     (team, cookie, address, length): (i32, i64, i64, usize),
 ) -> Result<(), Status> {
-    let team = if team == 0 { pid } else { team };
-    // As the C++ server: an unknown team (a host process, perhaps) is
-    // B_BAD_VALUE, checked before the size.
-    if server.teams().team(TeamId(team)).is_none() {
-        return Err(Status::BAD_VALUE);
-    }
-    if length != size_of::<ImageInfoAbi>() {
+    // image.cpp:_user_get_next_image_info: only a size above image_info
+    // fails, before anything else.
+    if length > size_of::<ImageInfoAbi>() {
         return Err(Status::BAD_VALUE);
     }
     let process = caller(server, pid)?;
-    let from: i32 = process
+    let mut index: i32 = process
         .read(RemotePtr::new(size(cookie)))
         .map_err(|_| Status::BAD_ADDRESS)?;
-    if from < 0 {
-        return Err(Status::BAD_VALUE);
-    }
-    let (info, next) = {
+    let team = if team == 0 { pid } else { team };
+    let found = {
         let teams = server.teams();
-        let images = &teams.team(TeamId(team)).ok_or(Status::BAD_VALUE)?.images;
-        let (id, image) = images
-            .next_after(from.checked_sub(1).ok_or(Status::BAD_VALUE)?)
-            .ok_or(Status::BAD_VALUE)?;
-        let next = images.next_after(id).map_or(-1, |(next, _)| next);
-        (ImageInfoAbi::new(id, image), next)
+        // image.cpp:_get_next_image_info: Team::Get fails, B_BAD_TEAM_ID.
+        teams
+            .team(TeamId(team))
+            .ok_or(Status::BAD_TEAM_ID)
+            .and_then(|team| next_image(&team.images, &mut index))
     };
-    write(&process, address, &info)?;
-    write(&process, cookie, &next)
+    let info = found.unwrap_or_else(|_| ImageInfoAbi::empty());
+    write_prefix(&process, address, &info, length)?;
+    write(&process, cookie, &index)?;
+    found.map(drop)
 }
 
-/// `unregister_image`: forgets one of the caller's images.
+/// The image at index `*index` of `images`, in registration order, with
+/// `*index` moved on by one (`image.cpp:_get_next_image_info`). No image
+/// there (a negative index, or one past the last) is `B_ENTRY_NOT_FOUND`,
+/// and `*index` is left as it was. The index is checked against the count
+/// first, so the walk is bounded by the team's images whatever the guest
+/// passes.
+fn next_image(images: &IdTable<Image>, index: &mut i32) -> Result<ImageInfoAbi, Status> {
+    let (id, image) = usize::try_from(*index)
+        .ok()
+        .filter(|&at| at < images.len())
+        .and_then(|at| images.iter().nth(at))
+        .ok_or(ENTRY_NOT_FOUND)?;
+    // (*cookie)++: below the image count, so it cannot wrap.
+    *index = index.checked_add(1).ok_or(ENTRY_NOT_FOUND)?;
+    Ok(ImageInfoAbi::new(id, image))
+}
+
+/// Writes the first `length` bytes of `info` (at most the whole of it) at
+/// the guest `address`, and nothing past them, as the kernel's
+/// `user_memcpy(userInfo, &info, size)` does.
+fn write_prefix(
+    process: &Process,
+    address: i64,
+    info: &ImageInfoAbi,
+    length: usize,
+) -> Result<(), Status> {
+    let bytes = info.to_bytes();
+    let prefix = bytes.get(..length).ok_or(Status::BAD_VALUE)?;
+    process
+        .write_bytes(size(address), prefix)
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// `unregister_image`: forgets one of the caller's images; an id the team
+/// does not have is `B_ENTRY_NOT_FOUND` (`image.cpp:unregister_image`).
 pub(crate) fn unregister_image(server: &Server, pid: i32, id: i32) -> Result<(), Status> {
     server
         .teams()
         .team_mut(TeamId(pid))
         .and_then(|team| team.images.remove(id))
         .map(drop)
-        .ok_or(Status::BAD_VALUE)
+        .ok_or(ENTRY_NOT_FOUND)
 }
 
 /// `image_relocated`: when the caller's application image is relocated, the
@@ -427,6 +511,24 @@ mod tests {
         let back = ImageInfoAbi::new(7, &image);
         assert_eq!(back.id, 7);
         assert_eq!(&back.name[..5], b"/lib\0");
+    }
+
+    #[test]
+    fn the_bytes_follow_the_c_layout() {
+        use std::mem::offset_of;
+        let mut info = ImageInfoAbi::new(9, &hyclone_kernel::Image::default());
+        info.node = 0x0102_0304_0506_0708;
+        info.name[..3].copy_from_slice(b"lib");
+        info.abi = 7;
+        let bytes = info.to_bytes();
+        assert_eq!(bytes.len(), size_of::<ImageInfoAbi>());
+        assert_eq!(bytes[..4], 9i32.to_ne_bytes());
+        let node = offset_of!(ImageInfoAbi, node);
+        assert_eq!(bytes[node..node + 8], info.node.to_ne_bytes());
+        let name = offset_of!(ImageInfoAbi, name);
+        assert_eq!(&bytes[name..name + 4], b"lib\0");
+        let abi = offset_of!(ImageInfoAbi, abi);
+        assert_eq!(bytes[abi..abi + 4], 7i32.to_ne_bytes());
     }
 
     #[test]
