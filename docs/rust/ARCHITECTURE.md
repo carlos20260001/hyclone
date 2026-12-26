@@ -1014,8 +1014,29 @@ suite passes.
   guest descriptors; beyond them `B_NO_MEMORY`, before anything changes. A
   range whose end does not fit in an address is `B_BAD_VALUE`.
 - `set_memory_protection` over part of an area (its head, middle or tail)
-  registers the changed piece; the C++ loop stops one piece short and
-  drops it (seen in the differential harness for all three).
+  keeps the area whole and gives its pages their own protections, as the
+  system's `vm/vm.cpp:_user_set_memory_protection`
+  (`allocate_area_page_protections`, which clears the area's own access
+  bits); a range with a page in no area is `B_NO_MEMORY` before anything
+  changes. The C++ server split the area and its loop stopped one piece
+  short and dropped it. The per-page protections are runs of pages,
+  bounded at 65536 runs per team and 2²⁰ in total (`B_NO_MEMORY` beyond);
+  cuts, resizes and fork copies keep them (`cut_area`, `vm_resize_area`,
+  `vm_copy_area`). The guest applies them to its pages (`mprotect`) only
+  after the server accepted the call; where the guest maps an area again
+  (sharing an existing area, the loader after `fork`), the pages get the
+  host protections they had back.
+- Protections are stored as `vm/vm.cpp:fix_protection` makes them (the
+  kernel's read and write access along with the user's), and a shared
+  file mapping is `B_SHARED_AREA` (`_vm_map_file`); a caller running as
+  root sees them, others the `B_USER_AREA_FLAGS` only
+  (`_user_get_area_info`). `set_area_protection` refuses other bits than
+  the user's and `B_CLONEABLE_AREA` (`B_BAD_VALUE`) and drops the
+  per-page protections.
+- The walk (`get_next_area_info`) is the kernel's: the area at or above
+  the cookie, the cookie then its base + 1 (`-1` when that does not fit),
+  `B_ENTRY_NOT_FOUND` at the end with the cookie left as it was, and
+  `B_BAD_TEAM_ID` for an unknown team (`vm/vm.cpp:_get_next_area_info`).
 - `share_area` only shares the caller's own areas (the C++ server lets a
   team point another team's area at a fresh, empty file). Sharing an area
   that already has a file releases the old file's reference (the C++
