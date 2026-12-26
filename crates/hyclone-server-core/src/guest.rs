@@ -122,9 +122,22 @@ pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>,
 /// `/proc/sys/vm/mmap_min_addr` cannot be read: its usual default.
 const DEFAULT_MMAP_MIN_ADDR: usize = 0x1_0000;
 
-/// One past the highest user-space address of an x86_64 host process
-/// (Linux's `TASK_SIZE` with 4-level paging, `TASK_SIZE_MAX`).
+/// One past the highest user-space address of a host process: Linux's
+/// `TASK_SIZE` (`TASK_SIZE_MAX`) on x86_64 with 4-level paging, the last
+/// page left out.
+#[cfg(target_arch = "x86_64")]
 pub(crate) const TASK_SIZE: usize = 0x7fff_ffff_f000;
+
+/// One past the highest user-space address of a host process: 2^48 on
+/// aarch64 with 48-bit virtual addresses (Linux's `TASK_SIZE_64`,
+/// `1 << VA_BITS`). A kernel built for 52-bit addresses gives a process
+/// addresses above 2^48 only when it asks for them with an mmap hint that
+/// high; such an address is refused here, so a guest must not use one.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const TASK_SIZE: usize = 0x1_0000_0000_0000;
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("guest::TASK_SIZE: the host's user-space limit is not known for this architecture");
 
 /// The lowest address a guest can have mapped: the host's
 /// `vm.mmap_min_addr`, read once, and never below 1, so NULL is refused.
@@ -238,9 +251,26 @@ mod tests {
         assert!(!is_user_address(0));
         assert!(!is_user_address(min - 1));
         assert!(is_user_address(min));
-        assert!(is_user_address(0x7fff_ffff_e000));
         assert!(is_user_address(TASK_SIZE - 1));
         assert!(!is_user_address(TASK_SIZE));
         assert!(!is_user_address(usize::MAX));
+    }
+
+    /// x86_64: the stack without randomisation ends at 0x7fff_ffff_f000.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_user_space_limit_is_x86_64s() {
+        assert_eq!(TASK_SIZE, 0x7fff_ffff_f000);
+        assert!(is_user_address(0x7fff_ffff_e000));
+        assert!(!is_user_address(0x7fff_ffff_f000));
+    }
+
+    /// aarch64 (48-bit): the main stack lies near 0xffff_xxxx_xxxx.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn the_user_space_limit_is_aarch64s() {
+        assert_eq!(TASK_SIZE, 0x1_0000_0000_0000);
+        assert!(is_user_address(0xffff_ffff_e000));
+        assert!(!is_user_address(0x1_0000_0000_0000));
     }
 }
