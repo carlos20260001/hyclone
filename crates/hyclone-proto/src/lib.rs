@@ -182,9 +182,66 @@ pub mod stop {
         generation <= continued
     }
 
+    /// What one thread knows of its stops, kept by its handler: the
+    /// greatest generation it was continued for, and the generation the
+    /// wait under way (the outermost handler's) ends at.
+    ///
+    /// A stop that comes during that wait is recorded for it, and its own
+    /// handler returns at once: a repeated suspension has no effect on a
+    /// suspended thread (`signal.cpp:handle_signals` suspends it once),
+    /// and handler frames never pile up on the thread's stack.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct Stops {
+        continued: u64,
+        waiting: u64,
+    }
+
+    impl Stops {
+        /// A thread that was never stopped.
+        #[must_use]
+        pub const fn new() -> Self {
+            Self {
+                continued: 0,
+                waiting: 0,
+            }
+        }
+
+        /// A stop of `generation` comes: whether its handler is to wait
+        /// (no wait is under way, and it is not over), or to return.
+        pub const fn stop(&mut self, generation: u64) -> bool {
+            if is_over(generation, self.continued) {
+                return false;
+            }
+            if self.waiting != 0 {
+                if generation > self.waiting {
+                    self.waiting = generation;
+                }
+                return false;
+            }
+            self.waiting = generation;
+            true
+        }
+
+        /// A continue for `generation` comes.
+        pub const fn continued(&mut self, generation: u64) {
+            if generation > self.continued {
+                self.continued = generation;
+            }
+        }
+
+        /// Whether the wait under way is over; if so, it ends.
+        pub const fn wait_over(&mut self) -> bool {
+            if is_over(self.waiting, self.continued) {
+                self.waiting = 0;
+                return true;
+            }
+            false
+        }
+    }
+
     #[cfg(test)]
     mod tests {
-        use super::{MAX_GENERATION, Order, decode, encode, is_over};
+        use super::{MAX_GENERATION, Order, Stops, decode, encode, is_over};
 
         #[test]
         fn orders_round_trip_and_nothing_else_decodes() {
@@ -202,6 +259,29 @@ pub mod stop {
             assert_eq!(decode(7), None);
             assert_eq!(decode(u64::MAX), None);
             assert_eq!(decode(1 << 62), None);
+        }
+
+        /// 10 000 stops while one waits: none waits again; one continue
+        /// for the last ends the wait, and the next stop waits anew.
+        #[test]
+        fn stops_during_a_wait_do_not_wait_again() {
+            let mut stops = Stops::new();
+            assert!(stops.stop(1));
+            for generation in 2..=10_000 {
+                assert!(!stops.stop(generation));
+            }
+            assert!(!stops.wait_over());
+            stops.continued(9_999);
+            assert!(!stops.wait_over(), "the last stop is not continued yet");
+            stops.continued(10_000);
+            assert!(stops.wait_over());
+            // An old stop that comes late is over; a new one waits.
+            assert!(!stops.stop(5));
+            assert!(stops.stop(10_001));
+            // A continue that comes before its stop.
+            stops.continued(10_002);
+            assert!(stops.wait_over());
+            assert!(!stops.stop(10_002));
         }
 
         #[test]

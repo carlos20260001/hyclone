@@ -19,19 +19,30 @@ use std::{
     },
 };
 
-use hyclone_proto::stop::{self, Order};
+use hyclone_proto::stop::{self, Order, Stops};
 
 thread_local! {
-    static CONTINUED: Cell<u64> = const { Cell::new(0) };
+    static STOPS: Cell<Stops> = const { Cell::new(Stops::new()) };
 }
 
 /// Where the handler reports a stop it starts (`b'S'`) and ends (`b'C'`),
 /// -1 for nowhere.
 static REPORTS: AtomicI32 = AtomicI32::new(-1);
 
+/// The one thread whose stops are reported (0: none), so that tests that
+/// run at once do not mix their reports.
+static REPORTER: AtomicI32 = AtomicI32::new(0);
+
+/// Reports the stops of thread `tid` from now on.
+pub fn report_for(tid: i64) {
+    install();
+    REPORTER.store(i32::try_from(tid).unwrap_or(0), Ordering::Release);
+}
+
 fn report(byte: u8) {
     let fd = REPORTS.load(Ordering::Acquire);
-    if fd >= 0 {
+    // SAFETY: gettid has no preconditions and is async-signal-safe.
+    if fd >= 0 && unsafe { libc::gettid() } == REPORTER.load(Ordering::Acquire) {
         // SAFETY: one byte from a local to a pipe: async-signal-safe.
         unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
     }
@@ -49,6 +60,12 @@ extern "C" fn on_request(_: c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
     let value = unsafe { info.si_value() }.sival_ptr.addr();
     match u64::try_from(value).ok().and_then(stop::decode) {
         Some(Order::Stop(generation)) => {
+            let mut stops = STOPS.get();
+            let wait = stops.stop(generation);
+            STOPS.set(stops);
+            if !wait {
+                return;
+            }
             report(b'S');
             // SAFETY: a local sigset_t, filled and edited in place.
             let mask = unsafe {
@@ -58,14 +75,22 @@ extern "C" fn on_request(_: c_int, info: *mut libc::siginfo_t, _: *mut c_void) {
                 libc::sigdelset(&raw mut mask, hyclone_server_core::kill_signal());
                 mask
             };
-            while !stop::is_over(generation, CONTINUED.get()) {
+            loop {
+                let mut stops = STOPS.get();
+                let over = stops.wait_over();
+                STOPS.set(stops);
+                if over {
+                    break;
+                }
                 // SAFETY: a valid mask for the call.
                 unsafe { libc::sigsuspend(&raw const mask) };
             }
             report(b'C');
         }
         Some(Order::Continue(generation)) => {
-            CONTINUED.set(generation.max(CONTINUED.get()));
+            let mut stops = STOPS.get();
+            stops.continued(generation);
+            STOPS.set(stops);
         }
         None => {}
     }

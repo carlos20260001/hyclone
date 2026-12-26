@@ -24,7 +24,7 @@ use haiku_abi::haiku_area_info;
 use hyclone_loader_core::protocol::{self, LoaderRequest, MAX_LOADER_REQUEST, Received};
 use hyclone_proto::{
     REPLY_SIZE, ServercallId,
-    stop::{self, Order},
+    stop::{self, Order, Stops},
 };
 
 use crate::{
@@ -43,9 +43,8 @@ pub fn request_signal() -> c_int {
 }
 
 thread_local! {
-    /// The greatest stop generation this thread was continued for
-    /// ([`hyclone_proto::stop`]).
-    static CONTINUED: Cell<u64> = const { Cell::new(0) };
+    /// This thread's stops ([`hyclone_proto::stop::Stops`]).
+    static STOPS: Cell<Stops> = const { Cell::new(Stops::new()) };
 }
 
 /// The stop or continue a signal carries: a queued signal (`SI_QUEUE`)
@@ -62,10 +61,24 @@ fn order(info: *const libc::siginfo_t) -> Option<Order> {
 /// and `SIGKILLTHR` are let in meanwhile: a kill ends the thread from here
 /// as from anywhere (its handler leaves by `jump::leave`, and this frame
 /// holds nothing), and the guest's handlers wait for the resume
-/// (`signal.cpp:handle_signals`). Async-signal-safe.
+/// (`signal.cpp:handle_signals`). A stop that comes while the thread waits
+/// already is recorded for that wait and returns at once, so stops never
+/// pile up handler frames on the stack. Async-signal-safe.
 fn stay_stopped(generation: u64) {
+    let mut stops = STOPS.get();
+    let wait = stops.stop(generation);
+    STOPS.set(stops);
+    if !wait {
+        return;
+    }
     let mask = signals::stopped(request_signal());
-    while !stop::is_over(generation, CONTINUED.get()) {
+    loop {
+        let mut stops = STOPS.get();
+        let over = stops.wait_over();
+        STOPS.set(stops);
+        if over {
+            return;
+        }
         signals::suspend(&mask);
     }
 }
@@ -74,7 +87,9 @@ extern "C" fn handler(_signal: c_int, info: *mut libc::siginfo_t, _context: *mut
     match order(info) {
         Some(Order::Stop(generation)) => return stay_stopped(generation),
         Some(Order::Continue(generation)) => {
-            CONTINUED.set(generation.max(CONTINUED.get()));
+            let mut stops = STOPS.get();
+            stops.continued(generation);
+            STOPS.set(stops);
             return;
         }
         None => {}

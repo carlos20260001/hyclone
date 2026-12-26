@@ -646,6 +646,7 @@ fn another_thread_is_stopped_until_resumed() {
             std::hint::spin_loop();
         }
     });
+    stops::report_for(worker);
     assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
     // The event: the worker's handler has taken the stop.
     assert_eq!(stops::next_report(), b'S');
@@ -654,22 +655,51 @@ fn another_thread_is_stopped_until_resumed() {
         guest.thread_info(worker).state,
         haiku_thread_state_B_THREAD_SUSPENDED
     );
-    // Suspending it again stops it again; one resume_thread ends both.
+    // Suspending it again has no effect (signal.cpp:handle_signals
+    // suspends a thread once): no second stop.
     assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
-    assert_eq!(stops::next_report(), b'S');
     assert!(
         !stops::report_waiting(),
-        "the worker went on before resume_thread"
+        "the worker went on before resume_thread, or was stopped twice"
     );
     assert_eq!(SPINS.load(Ordering::Acquire), spins);
     assert_eq!(guest.call(Call::ResumeThread, &[worker]), 0);
-    assert_eq!((stops::next_report(), stops::next_report()), (b'C', b'C'));
+    assert_eq!(stops::next_report(), b'C');
     QUIT.store(true, Ordering::Release);
     finishes(spun, "the resumed worker");
     assert!(SPINS.load(Ordering::Acquire) >= spins);
     // thread_send_signal: an id at or below 0 is B_BAD_VALUE.
     assert_eq!(guest.call(Call::SuspendThread, &[0]), err(B_BAD_VALUE));
     assert_eq!(guest.call(Call::ResumeThread, &[-1]), err(B_BAD_VALUE));
+}
+
+/// A repeated `suspend_thread` has no effect on a thread that is
+/// suspended already (thread.cpp:thread_suspend_thread; signal.cpp:
+/// handle_signals suspends it once): 10 000 of them, then one
+/// `resume_thread`, and the thread goes on.
+#[test]
+fn repeated_suspensions_are_one() {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    static SPINS: AtomicU64 = AtomicU64::new(0);
+    static QUIT: AtomicBool = AtomicBool::new(false);
+    stops::install();
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let (worker, spun) = harness.thread(|_| {
+        while !QUIT.load(Ordering::Acquire) {
+            SPINS.fetch_add(1, Ordering::AcqRel);
+            std::hint::spin_loop();
+        }
+    });
+    for _ in 0..10_000 {
+        assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
+    }
+    assert_eq!(guest.call(Call::ResumeThread, &[worker]), 0);
+    // It runs again: it sees the word to stop and ends.
+    let before = SPINS.load(Ordering::Acquire);
+    QUIT.store(true, Ordering::Release);
+    finishes(spun, "the resumed worker");
+    assert!(SPINS.load(Ordering::Acquire) >= before);
 }
 
 #[test]

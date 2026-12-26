@@ -737,6 +737,13 @@ fn suspend_thread(server: &Server, (pid, caller_tid): (i32, i32), tid: i32) -> R
             return Ok(());
         }
         let host = thread.host().cloned().ok_or(Status::BAD_THREAD_ID)?;
+        if thread.stop != 0 {
+            // Stopped already, and not resumed since: a repeated
+            // suspension has no effect (signal.cpp:handle_signals
+            // suspends the thread once), and no new stop goes out.
+            thread.events.suspend();
+            return Ok(());
+        }
         let generation = STOPS.fetch_add(1, Ordering::Relaxed);
         let thread = teams
             .thread_mut(ThreadId(tid))
