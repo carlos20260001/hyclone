@@ -18,7 +18,11 @@
 //! `cfg(fuzzing)` (and asserts [`crate::fuzzing::SIMULATED_GUESTS`] is
 //! `false`), so a release server has no way to reach a simulated guest.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use hyclone_auth::{AuthError, ThreadHandle};
 use hyclone_kernel::{HostThread, Status, Timeout};
@@ -74,6 +78,42 @@ impl HostThread for KernelThread {
         }
         .map_err(|_| Status::BAD_THREAD_ID)
     }
+}
+
+/// The end of the host's user space (Linux's `TASK_SIZE`): no process
+/// maps memory at or above it.
+#[cfg(target_arch = "x86_64")]
+const TASK_SIZE: usize = 0x7fff_ffff_f000;
+/// On aarch64 `TASK_SIZE` is `1 << VA_BITS`; 52 bits is the most a kernel
+/// gives a process (above 48 only on request), and a copy above what the
+/// process has fails anyway.
+#[cfg(target_arch = "aarch64")]
+const TASK_SIZE: usize = 1 << 52;
+
+/// The lowest address a guest can map: Linux's `vm.mmap_min_addr`, read
+/// once (65536 when it cannot be read), and never below one page, so
+/// NULL and the addresses just above it are never guest buffers.
+fn mmap_min_addr() -> usize {
+    static MIN: OnceLock<usize> = OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0x1_0000)
+            .max(0x1000)
+    })
+}
+
+/// Whether `address` may be a guest buffer: the system's
+/// `kernel.h:IS_USER_ADDRESS` check, which syscalls make on their pointers
+/// before anything else (`B_BAD_ADDRESS`), with the host's bounds. Guest
+/// memory is host memory laid out by Linux, which puts the main thread's
+/// stack above the system's `USER_TOP` (always with address-space
+/// randomization off), so the bounds are what a Linux process can map,
+/// [`mmap_min_addr`] up to [`TASK_SIZE`]; a copy from an address in
+/// between that is not mapped fails by itself.
+pub(crate) fn is_user_address(address: usize) -> bool {
+    (mmap_min_addr()..TASK_SIZE).contains(&address)
 }
 
 /// Why a claimed thread got no handle.

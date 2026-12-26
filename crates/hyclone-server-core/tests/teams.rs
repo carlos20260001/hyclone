@@ -875,3 +875,115 @@ fn a_team_that_leaves_takes_its_images_with_it() {
     assert_eq!(fresh.next_image(0, &mut cookie).0, err(B_BAD_VALUE));
     assert!(fresh.team_info(0).1.argc > 0);
 }
+
+/// The lowest address of this process's main-thread stack mapping
+/// (`[stack]` in `/proc/self/maps`): below the main thread's stack pointer,
+/// so nothing uses it while the main thread waits for the tests.
+fn main_stack_bottom() -> usize {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let line = maps
+        .lines()
+        .find(|line| line.ends_with("[stack]"))
+        .expect("a [stack] mapping");
+    usize::from_str_radix(line.split('-').next().unwrap(), 16).unwrap()
+}
+
+/// A private page mapped at the first free one of `candidates`.
+fn page_at(candidates: &[usize]) -> Option<usize> {
+    candidates.iter().copied().find(|&at| {
+        // SAFETY: mmap of a new anonymous page where nothing is mapped
+        // (MAP_FIXED_NOREPLACE fails rather than replace a mapping).
+        let got = unsafe {
+            libc::mmap(
+                std::ptr::without_provenance_mut(at),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
+        got.addr() == at
+    })
+}
+
+/// The system's `USER_TOP` on x86_64 (`arch/x86/arch_kernel.h`).
+const SYSTEMS_USER_TOP: usize = 0x7fff_ffdf_ffff;
+
+/// Run by [`buffers_anywhere_in_the_hosts_user_space_are_guest_buffers`]
+/// in a child process, so that the buffers on the main thread's stack are
+/// its own, laid out as Linux lays out a guest's.
+#[test]
+#[ignore = "a helper the test below runs in a child process"]
+fn high_buffers_helper() {
+    if std::env::var_os("HYCLONE_HIGH_BUFFERS").is_none() {
+        return;
+    }
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let me = tid();
+    let high = page_at(&[0x7fff_ffe0_0000, 0x7fff_fff0_0000, 0x7fff_ffef_0000]);
+    let mut buffers = vec![("main-thread stack", main_stack_bottom() + 256)];
+    buffers.extend(high.map(|at| ("a page above the system's USER_TOP", at)));
+    for (what, at) in buffers {
+        eprintln!("{what}: {at:#x} (USER_TOP {SYSTEMS_USER_TOP:#x})");
+        let word = i64::try_from(at).unwrap();
+        let cookie = std::ptr::with_exposed_provenance_mut::<i32>(at);
+        let mut team: haiku_team_info = zeroed();
+        let mut thread: haiku_thread_info = zeroed();
+        // SAFETY: `at` is mapped, writable, and used by nothing else.
+        unsafe { cookie.write_volatile(0) };
+        let walked = guest.call(Call::GetNextTeamInfo, &[word, address_mut(&mut team)]);
+        // SAFETY: as above.
+        unsafe { cookie.write_volatile(0) };
+        let threads = guest.call(
+            Call::GetNextThreadInfo,
+            &[0, word, address_mut(&mut thread)],
+        );
+        let sent = guest.call(Call::SendData, &[me, 9, word, 4]);
+        // Only a message that was sent is waited for.
+        let received = if sent == 0 {
+            guest.receive_data(4).0
+        } else {
+            sent
+        };
+        assert_eq!(
+            (walked, threads, sent, received),
+            (0, 0, 0, 9),
+            "buffers on {what} at {at:#x}"
+        );
+    }
+}
+
+/// Guest memory is host memory, laid out by Linux: a buffer anywhere in
+/// the host's user space is a guest buffer, though above the system's own
+/// `USER_TOP` (the main thread's stack, always with address-space
+/// randomization off and now and then with it on). Run in a child,
+/// without randomization where `setarch -R` works.
+#[test]
+fn buffers_anywhere_in_the_hosts_user_space_are_guest_buffers() {
+    let exe = std::env::current_exe().unwrap();
+    let args = ["--exact", "high_buffers_helper", "--ignored", "--nocapture"];
+    let fixed = std::process::Command::new("setarch")
+        .args(["-R", "true"])
+        .status()
+        .is_ok_and(|status| status.success());
+    let mut command = if fixed {
+        let mut command = std::process::Command::new("setarch");
+        command.arg("-R").arg(&exe);
+        command
+    } else {
+        std::process::Command::new(&exe)
+    };
+    let output = command
+        .args(args)
+        .env("HYCLONE_HIGH_BUFFERS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "setarch -R: {fixed}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

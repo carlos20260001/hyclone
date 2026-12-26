@@ -423,18 +423,9 @@ fn get_team_info(server: &Server, pid: i32, team: i32, address: i64) -> Result<(
     write(&caller(server, pid)?, address, &info)
 }
 
-/// The guest's addresses (`IS_USER_ADDRESS`, the architecture's
-/// `USER_BASE` and `USER_TOP` in `arch_kernel.h`): the kernel refuses a
-/// buffer outside them with `B_BAD_ADDRESS` before it looks at anything
-/// else.
-#[cfg(target_arch = "x86_64")]
-const USER_ADDRESSES: std::ops::RangeInclusive<u64> = 0x10_0000..=0x7fff_ffdf_ffff;
-#[cfg(target_arch = "aarch64")]
-const USER_ADDRESSES: std::ops::RangeInclusive<u64> = 0x1000..=0xffff_ffff_ffff;
-
-/// Whether `address` may be a guest buffer (`kernel.h:IS_USER_ADDRESS`).
+/// [`guest::is_user_address`] for an argument word.
 fn is_user_address(address: i64) -> bool {
-    USER_ADDRESSES.contains(&address.cast_unsigned())
+    usize::try_from(address).is_ok_and(guest::is_user_address)
 }
 
 /// `get_next_team_info` (`team.cpp:_user_get_next_team_info` and
@@ -1083,12 +1074,24 @@ mod tests {
         }
     }
 
+    /// NULL and the first pages are refused, as is anything at or above the
+    /// host's `TASK_SIZE`; the main thread's stack, above the system's own
+    /// `USER_TOP`, is not.
     #[test]
-    fn user_addresses_start_at_user_base() {
+    fn user_addresses_are_what_a_linux_process_can_map() {
         assert!(!is_user_address(0));
+        assert!(!is_user_address(1));
         assert!(!is_user_address(8));
+        assert!(!is_user_address(0xfff));
         assert!(is_user_address(0x1000_0000));
+        #[cfg(target_arch = "x86_64")]
+        {
+            assert!(is_user_address(0x7fff_ffe0_0000));
+            assert!(is_user_address(0x7fff_ffff_efff));
+            assert!(!is_user_address(0x7fff_ffff_f000));
+        }
         assert!(!is_user_address(-1));
+        assert!(!is_user_address(i64::MIN));
     }
     use crate::server::Server;
 
