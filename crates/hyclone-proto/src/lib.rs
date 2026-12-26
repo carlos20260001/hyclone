@@ -127,6 +127,11 @@ pub const fn decode_reply(bytes: [u8; REPLY_SIZE]) -> i64 {
 /// signals of the same number are delivered in the order they were sent,
 /// but a stop and a continue can be sent by two callers at once; with the
 /// generations, the order they arrive in does not matter.
+///
+/// The thread cannot tell who sent an order: `si_pid` is what the sender
+/// wrote (`rt_sigqueueinfo`), so any process of the same host user can
+/// forge one. It gains nothing, since such a process can already `SIGSTOP`
+/// or `SIGKILL` the whole guest process (HARDENING.md R2d).
 pub mod stop {
     /// The tag of a stop, in the top two bits.
     const STOP: u64 = 1 << 62;

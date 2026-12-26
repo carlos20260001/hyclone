@@ -12,6 +12,12 @@
 //! the thread itself ([`hyclone_proto::stop`]): `suspend_thread` of
 //! another thread. A stop waits in the handler, on the stopped thread,
 //! holding nothing, until the continue for it comes.
+//!
+//! Who queued a stop cannot be told: `si_pid` is what the sender wrote
+//! (`rt_sigqueueinfo`), so any process of the same host user can forge a
+//! stop or a continue. It gains nothing, since such a process can already
+//! `SIGSTOP` or `SIGKILL` the whole process; and stops do not pile up
+//! (HARDENING.md R2d).
 
 use std::{
     cell::Cell,
