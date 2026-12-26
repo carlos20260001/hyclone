@@ -1138,9 +1138,18 @@ round trip; 5 kernel tests for the events. The security suite passes.
 - Image ids start at 1 and are not reused until they wrap; a team holds
   at most 16 384 images (`B_NO_MEMORY` beyond). So `get_next_image_info`
   lists a team's images in the order they were registered; the C++ server
-  hands a new image the lowest freed id, and lists it before older ones. `unregister_image` and
-  `image_relocated` of an unknown id are `B_BAD_VALUE` (the C++ server
-  indexes its table unchecked).
+  hands a new image the lowest freed id, and lists it before older ones. `get_image_info` and
+  `unregister_image` of an unknown id are `B_ENTRY_NOT_FOUND`, as in the
+  kernel's `image.cpp`, and `image_relocated` of one is `B_BAD_VALUE` (the
+  C++ server indexes its table unchecked). `get_next_image_info`'s cookie
+  is an index, as in `image.cpp:_get_next_image_info`.
+- `get_image_info` finds only the caller's own images. The kernel's
+  `image.cpp:_get_image_info` looks the id up in the global `sImageTable`
+  with no team check, so a team can read another team's image. Here
+  image ids are per team, and another team's id is `B_ENTRY_NOT_FOUND`.
+  This is more restrictive, and matching the kernel would need global
+  image ids, a design decision. On a failure the server writes zeros
+  where the kernel copies an uninitialised buffer, so nothing leaks.
 - `notify_loading_app` passes the failure on to the waiter (the C++
   server always reports `B_OK`). A notification expires after 3 s without
   a polling thread.
