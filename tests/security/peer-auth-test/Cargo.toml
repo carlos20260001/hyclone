@@ -1,0 +1,22 @@
+[package]
+name = "peer-auth-test"
+description = "The attacker client of the security suite (tests/security/run_security_tests.sh)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "peer_auth_test"
+path = "src/main.rs"
+# A client for run_security_tests.sh, not a unit-test harness.
+test = false
+
+[dependencies]
+haiku-abi.workspace = true
+hyclone-proto.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

@@ -21,6 +21,7 @@ members = [
   "crates/hyclone-server-core",
   "crates/hyclone-server-ffi",
   "crates/hyclone-vfs",
+  "tests/security/peer-auth-test",
 ]
 exclude = ["xtask", "vendor"]
 

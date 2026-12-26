@@ -116,8 +116,15 @@ depends on it:
   the protocol, `hyclone-proto` generates its table from this header; at
   the end (R5) the direction flips and the Rust table becomes the source.
 - **`tests/security/peer_auth_test.cpp`**: a test client, not product code;
-  it tests whichever server runs. Rewrite it in Rust when the C++ server is
-  gone, or keep it as a language-neutral client.
+  it tests whichever server runs. Rewritten in Rust (D3,
+  `tests/security/peer-auth-test`) with the same nine checks, each shown
+  red on a mutated server; the C++ file is deleted. D3 also ported the
+  2000-round close/reconnect check. The discontinued C++ server fails it
+  (1 to 3 of 2000 rounds, 5 of 6 runs): it names a connection by its
+  socket number and runs a closed connection's disconnect after the next
+  accept may have reused that number. So the ctest `security_cxx` was
+  removed in D3; the C++ server itself goes in D2. The Rust server, which
+  numbers connections from a counter, passes it.
 - **The guest objects** (built from the system's own sources) are not
   HyClone's C++ and are never removed by this plan.
 
