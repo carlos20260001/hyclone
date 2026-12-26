@@ -34,6 +34,15 @@
 //!   ends with `B_ENTRY_NOT_FOUND` and an unknown team is `B_BAD_TEAM_ID`.
 //!   The info calls accept a size up to `image_info`'s and write that many
 //!   bytes (`_user_get_image_info`).
+//! - `get_image_info` looks the id up in the caller's team only. The
+//!   kernel's `image.cpp:_get_image_info` looks it up in the global
+//!   `sImageTable` with no team check, so a team can read another team's
+//!   image. Here ids are per team (a forked child keeps its parent's), and
+//!   another team's id is `B_ENTRY_NOT_FOUND`: more restrictive. Matching
+//!   the kernel would need global image ids, a design decision.
+//! - On a failed `get_image_info` or `get_next_image_info` the server
+//!   writes zeros where the kernel copies an uninitialised buffer
+//!   (`_user_get_image_info`), so nothing leaks.
 //! - `notify_loading_app` passes the failure it is given on to the waiter
 //!   (the C++ server always reports `B_OK`, so a parent waiting for a child
 //!   that failed to load was told it loaded).
