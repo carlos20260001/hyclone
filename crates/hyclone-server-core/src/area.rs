@@ -84,8 +84,9 @@ use haiku_abi::{
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
-    AREA_NAME_LENGTH, AreaInfo, Areas, B_USER_AREA_FLAGS, B_USER_PROTECTION, Backing, FileKey,
-    ForkCopy, PAGE_ACCESS, PAGE_SIZE, Status, TeamId, ThreadId,
+    AREA_NAME_LENGTH, AreaInfo, Areas, B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA, B_USER_AREA_FLAGS,
+    B_USER_PROTECTION, Backing, FileKey, ForkCopy, PAGE_ACCESS, PAGE_SIZE, Status, TeamId,
+    ThreadId,
 };
 use hyclone_proto::ServercallId;
 
@@ -331,7 +332,14 @@ pub(crate) fn create_kernel_area(
         name: area_name,
         size,
         lock: B_FULL_LOCK.cast_unsigned(),
-        protection: haiku_abi::B_CLONEABLE_AREA.cast_unsigned(),
+        // As the kernel creates the messaging area
+        // (messaging/MessagingService.cpp:MessagingArea::Create): the
+        // kernel's read and write access, so a team may clone it writable
+        // (vm/vm.cpp:vm_clone_area refuses a writable clone of an area
+        // without write access).
+        protection: B_KERNEL_READ_AREA
+            | B_KERNEL_WRITE_AREA
+            | haiku_abi::B_CLONEABLE_AREA.cast_unsigned(),
         team: KERNEL_TEAM,
         ram_size: 0,
         copy_count: 0,
