@@ -852,3 +852,22 @@ built from the same sources as before.
    `vchroot_expandat` servercall under heavier load. Next time it fails,
    keep the server log (`KEEP_LOG`). The scripts, the probe and the logs
    are in `hyclone-deps/d1-flake/`.
+10. **`restart.sh`: one `FAIL: no server`** (the coordinator's check of
+    `d1-loader`, 2026-12-25, with two other agents' guest tests running;
+    the rerun passed; the server log was lost). Not reproduced: 20 runs
+    on `install-d1v` and 20 on `install-alldefault` (koan, before D1), the
+    two lanes at once and the first nine of each alongside a kernel-suite
+    run on `install-m5`: 40 of 40 `none changed` (one `install-alldefault`
+    run counted 83723 entries instead of 83707, none changed). The old
+    script waited only for a socket: the previous server's stays in the
+    runtime directory, so only the first start could time out, and the
+    server sets its socket up before anything slow (`main.rs`: runtime
+    directory, `shm/`, then `listen`), so a timeout there means the
+    server exited or hung before listening, which the script could not
+    tell. Since babf6ac `restart.sh` waits for the server's
+    `listening in` line, fails at once with the status of a server that
+    exits, checks that each server ends by the TERM sent (143), and keeps
+    the logs, the start, the status and the runtime directory's listing
+    in `$RESTART_FAILURES/<run>/`. Open until it recurs with that
+    evidence. Nothing points at D1: it changed no Rust source, and the
+    same rate (0 of 20) holds for the build before it.
