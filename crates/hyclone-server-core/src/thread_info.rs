@@ -90,6 +90,11 @@ impl ThreadInfo {
         if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", thread.id())) {
             info.fill_from_stat(&stat, crate::sys::clock_ticks());
         }
+        // Once set_thread_priority has set it, the priority is the
+        // kernel's own (`thread.cpp:fill_thread_info`), not Linux's.
+        if thread.priority_set {
+            info.priority = thread.priority;
+        }
         if thread.events.is_suspended() {
             info.state = haiku_abi::haiku_thread_state_B_THREAD_SUSPENDED;
         }

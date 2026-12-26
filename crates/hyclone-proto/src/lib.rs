@@ -108,3 +108,107 @@ pub const fn encode_reply(value: i64) -> [u8; REPLY_SIZE] {
 pub const fn decode_reply(bytes: [u8; REPLY_SIZE]) -> i64 {
     i64::from_ne_bytes(bytes)
 }
+
+/// Stopping a thread from outside (`thread.cpp:thread_suspend_thread`,
+/// which sends it `SIGSTOP`; `signal.cpp:handle_signals` then suspends it
+/// until `thread_resume_thread`'s `SIGNAL_CONTINUE_THREAD`).
+///
+/// Linux stops whole processes, never one thread, so the thread stops
+/// itself: the server sends it the request signal (`SIGREQUEST`) with a
+/// value (`si_value`, `SI_QUEUE`) that [`decode`](stop::decode) reads as
+/// an [`Order`](stop::Order), and the loader's handler waits, on that
+/// thread, until it has been continued. A plain request comes with no
+/// value (`SI_USER`), so the two cannot be confused.
+///
+/// Each stop carries a generation, from one counter of the server's that
+/// only grows; a continue carries the generation of the last stop it
+/// ends. The thread keeps the greatest generation it was continued for,
+/// and a stop whose generation is not above it is over already. Two
+/// signals of the same number are delivered in the order they were sent,
+/// but a stop and a continue can be sent by two callers at once; with the
+/// generations, the order they arrive in does not matter.
+pub mod stop {
+    /// The tag of a stop, in the top two bits.
+    const STOP: u64 = 1 << 62;
+    /// The tag of a continue.
+    const CONTINUE: u64 = 2 << 62;
+    const TAG: u64 = 3 << 62;
+
+    /// The largest generation: the counter would take centuries to get
+    /// there at a stop per nanosecond.
+    pub const MAX_GENERATION: u64 = !TAG;
+
+    /// What a valued request signal tells the thread.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Order {
+        /// Stop until continued for this generation or a later one.
+        Stop(u64),
+        /// Every stop up to this generation is over.
+        Continue(u64),
+    }
+
+    /// The value of `order`, `None` for a generation above
+    /// [`MAX_GENERATION`] or 0 (no stop has generation 0).
+    #[must_use]
+    pub const fn encode(order: Order) -> Option<u64> {
+        let (tag, generation) = match order {
+            Order::Stop(generation) => (STOP, generation),
+            Order::Continue(generation) => (CONTINUE, generation),
+        };
+        if generation == 0 || generation > MAX_GENERATION {
+            return None;
+        }
+        Some(tag | generation)
+    }
+
+    /// The order in `value`, `None` if it is none.
+    #[must_use]
+    pub const fn decode(value: u64) -> Option<Order> {
+        let generation = value & !TAG;
+        if generation == 0 {
+            return None;
+        }
+        match value & TAG {
+            STOP => Some(Order::Stop(generation)),
+            CONTINUE => Some(Order::Continue(generation)),
+            _ => None,
+        }
+    }
+
+    /// Whether a stop of `generation` is over for a thread continued up to
+    /// `continued`.
+    #[must_use]
+    pub const fn is_over(generation: u64, continued: u64) -> bool {
+        generation <= continued
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{MAX_GENERATION, Order, decode, encode, is_over};
+
+        #[test]
+        fn orders_round_trip_and_nothing_else_decodes() {
+            for order in [
+                Order::Stop(1),
+                Order::Continue(1),
+                Order::Stop(MAX_GENERATION),
+                Order::Continue(12345),
+            ] {
+                assert_eq!(encode(order).and_then(decode), Some(order));
+            }
+            assert_eq!(encode(Order::Stop(0)), None);
+            assert_eq!(encode(Order::Stop(MAX_GENERATION + 1)), None);
+            assert_eq!(decode(0), None);
+            assert_eq!(decode(7), None);
+            assert_eq!(decode(u64::MAX), None);
+            assert_eq!(decode(1 << 62), None);
+        }
+
+        #[test]
+        fn a_stop_is_over_once_continued_for_it_or_later() {
+            assert!(!is_over(2, 1));
+            assert!(is_over(2, 2));
+            assert!(is_over(2, 3));
+        }
+    }
+}

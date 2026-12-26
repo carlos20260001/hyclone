@@ -81,6 +81,24 @@ pub(crate) fn set_scheduler(tid: i32, policy: Policy) -> io::Result<()> {
     check(unsafe { libc::sched_setscheduler(tid, policy, &raw const param) }).map(drop)
 }
 
+/// The soft `RLIMIT_RTPRIO` of thread `tid`'s process (`prlimit`, which
+/// only reads it): the highest real-time priority Linux lets that process
+/// set without `CAP_SYS_NICE`. 0 when it cannot be read (another user's
+/// process), so nothing real-time is asked for it.
+pub(crate) fn rt_priority_limit(tid: i32) -> u64 {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: prlimit with no new limit only writes the old one into the
+    // local `limit`, which outlives the call.
+    let read = unsafe { libc::prlimit(tid, libc::RLIMIT_RTPRIO, std::ptr::null(), &raw mut limit) };
+    if read != 0 {
+        return 0;
+    }
+    limit.rlim_cur
+}
+
 /// Raises this process's soft limit on open files (`RLIMIT_NOFILE`) to its
 /// hard limit, and returns the soft limit now in force. Each guest thread
 /// costs the server three descriptors: its connection's socket, the peer's

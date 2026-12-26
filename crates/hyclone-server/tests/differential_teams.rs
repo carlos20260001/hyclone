@@ -10,6 +10,8 @@
 //! are left out, or kept in steps of their own.
 
 mod harness;
+#[path = "../../hyclone-server-core/tests/stops/mod.rs"]
+mod stops;
 
 use std::{
     path::{Path, PathBuf},
@@ -853,6 +855,9 @@ fn set_wait_status(user: &mut user_thread, status: i32) {
     reason = "one linear script reads best as one function"
 )]
 fn waits(context: &Context) -> Transcript {
+    // suspend_thread of another thread stops it from its handler of the
+    // request signal, as the loader's (this process is the guest).
+    stops::install();
     let mut t = Transcript::new();
     t.name_as("thread", tid(), "main");
     let mut g = Client::connect(&context.socket);
@@ -959,7 +964,11 @@ fn waits(context: &Context) -> Transcript {
     t.status("send_data: 64 KiB + 1 at a bad address", s);
     let s = g.call(Call::SendData, &[me, 1, 8, 4]);
     t.status("send_data: bad address", s);
-    let s = g.call(Call::SendData, &[me, 3, address(b""), 0]);
+    // An empty message from a real buffer: a pointer to an empty literal
+    // is dangling (0x1), below USER_BASE, which thread.cpp:_user_send_data
+    // refuses (`buffer != NULL && !IS_USER_ADDRESS(buffer)`).
+    let empty = [0u8; 1];
+    let s = g.call(Call::SendData, &[me, 3, address(&empty[..0]), 0]);
     t.status("send_data: to itself, empty", s);
     let mut sender = 0i32;
     let mut buffer = [0u8; 4];

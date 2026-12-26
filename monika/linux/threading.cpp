@@ -32,9 +32,15 @@ thread_id _moni_spawn_thread(void* attributes)
     return status;
 }
 
+// thread.cpp:thread_suspend_thread: a thread that suspends itself stops at
+// once, until resume_thread. The server only marks the caller; its own
+// wait_for_resume stops it (another thread is stopped by the server).
 status_t _moni_suspend_thread(thread_id thread)
 {
-    return GET_SERVERCALLS()->suspend_thread(thread);
+    status_t status = GET_SERVERCALLS()->suspend_thread(thread);
+    if (status == B_OK && thread == (thread_id)LINUX_SYSCALL0(__NR_gettid))
+        GET_SERVERCALLS()->wait_for_resume();
+    return status;
 }
 status_t _moni_resume_thread(thread_id thread)
 {

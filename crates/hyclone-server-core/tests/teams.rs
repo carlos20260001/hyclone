@@ -17,13 +17,14 @@ use std::{
 
 use haiku_abi::{
     B_BAD_ADDRESS, B_BAD_TEAM_ID, B_BAD_THREAD_ID, B_BAD_VALUE, B_NAME_NOT_FOUND, B_NO_MEMORY,
-    B_NOT_ALLOWED, B_RELATIVE_TIMEOUT, B_TIMED_OUT, HAIKU_POSIX_ENOSYS, HAIKU_POSIX_ESRCH,
-    haiku_extended_image_info, haiku_image_info, haiku_image_type_B_APP_IMAGE,
-    haiku_image_type_B_LIBRARY_IMAGE, haiku_team_info, haiku_thread_info,
-    haiku_thread_state_B_THREAD_SUSPENDED,
+    B_NOT_ALLOWED, B_RELATIVE_TIMEOUT, B_TIMED_OUT, HAIKU_POSIX_ESRCH, haiku_extended_image_info,
+    haiku_image_info, haiku_image_type_B_APP_IMAGE, haiku_image_type_B_LIBRARY_IMAGE,
+    haiku_team_info, haiku_thread_info, haiku_thread_state_B_THREAD_SUSPENDED,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{MAX_DATA_SIZE, Server};
+
+mod stops;
 
 /// A server on a fresh socket, served on its own thread.
 struct Harness {
@@ -347,22 +348,91 @@ fn team_info_is_registered_by_the_team_and_walked() {
     assert!(system.thread_count > 0 && system.argc > 0);
     assert_eq!(guest.team_info(i64::from(i32::MAX)).0, err(B_BAD_TEAM_ID));
 
-    // The walk: the system team, then each team, then -1.
+    // The walk (team.cpp:_get_next_team_info): the teams by id, the
+    // system team (this process) among them, the cookie the id + 1; at
+    // the end B_BAD_TEAM_ID with the cookie unchanged. Here this process
+    // is both the system team and the only guest team.
     let mut cookie = 0i32;
     let mut walked: haiku_team_info = zeroed();
     let mut next = |guest: &mut Client, cookie: &mut i32| {
-        guest.call(
+        let status = guest.call(
             Call::GetNextTeamInfo,
             &[address_mut(cookie), address_mut(&mut walked)],
-        )
+        );
+        (status, i64::from(walked.team))
     };
-    assert_eq!(next(&mut guest, &mut cookie), 0);
-    assert_eq!(cookie, -2);
-    assert_eq!(next(&mut guest, &mut cookie), 0);
-    assert_eq!(i64::from(cookie), pid());
-    assert_eq!(next(&mut guest, &mut cookie), err(B_BAD_VALUE));
-    assert_eq!(cookie, -1);
-    assert_eq!(next(&mut guest, &mut cookie), err(B_BAD_VALUE));
+    assert_eq!(next(&mut guest, &mut cookie), (0, pid()));
+    assert_eq!(i64::from(cookie), pid() + 1);
+    let end = cookie;
+    assert_eq!(next(&mut guest, &mut cookie).0, err(B_BAD_TEAM_ID));
+    assert_eq!(cookie, end);
+    assert_eq!(next(&mut guest, &mut cookie).0, err(B_BAD_TEAM_ID));
+    assert_eq!(cookie, end);
+}
+
+/// Walk cookies come from the guest: any value is a place to start from
+/// (team.cpp:_get_next_team_info takes a cookie below 1 as 1; thread.cpp:
+/// _get_next_thread_info falls back on the next greater id), the largest
+/// ends the walk with the cookie unchanged, and no value overflows.
+#[test]
+fn walks_take_any_cookie() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let me = tid();
+    let mut team: haiku_team_info = zeroed();
+    let mut thread: haiku_thread_info = zeroed();
+    for start in [i32::MIN, -1, 0, 1] {
+        let mut cookie = start;
+        let status = guest.call(
+            Call::GetNextTeamInfo,
+            &[address_mut(&mut cookie), address_mut(&mut team)],
+        );
+        assert_eq!(
+            (status, i64::from(team.team)),
+            (0, pid()),
+            "team cookie {start}"
+        );
+        assert_eq!(i64::from(cookie), pid() + 1);
+        let mut cookie = start;
+        let status = guest.call(
+            Call::GetNextThreadInfo,
+            &[0, address_mut(&mut cookie), address_mut(&mut thread)],
+        );
+        assert_eq!(
+            (status, i64::from(thread.thread)),
+            (0, me),
+            "thread cookie {start}"
+        );
+        assert_eq!(i64::from(cookie), me);
+    }
+    for start in [i32::MAX, i32::MAX - 1] {
+        let mut cookie = start;
+        assert_eq!(
+            guest.call(
+                Call::GetNextTeamInfo,
+                &[address_mut(&mut cookie), address_mut(&mut team)],
+            ),
+            err(B_BAD_TEAM_ID)
+        );
+        assert_eq!(cookie, start);
+        assert_eq!(
+            guest.call(
+                Call::GetNextThreadInfo,
+                &[0, address_mut(&mut cookie), address_mut(&mut thread)],
+            ),
+            err(B_BAD_VALUE)
+        );
+        assert_eq!(cookie, start);
+    }
+    // A negative team is B_BAD_VALUE (`teamID < 0`).
+    let mut cookie = 0;
+    assert_eq!(
+        guest.call(
+            Call::GetNextThreadInfo,
+            &[-5, address_mut(&mut cookie), address_mut(&mut thread)],
+        ),
+        err(B_BAD_VALUE)
+    );
 }
 
 #[test]
@@ -441,8 +511,11 @@ fn threads_register_rename_walk_and_change_priority() {
         seen.push(i64::from(walked.thread));
         assert_eq!(i64::from(cookie), i64::from(walked.thread));
     }
-    assert_eq!(cookie, -1);
+    // thread.cpp:_get_next_thread_info returns B_BAD_VALUE before it
+    // writes the cookie: it stays the last thread's id.
+    assert_eq!(seen.last().copied(), Some(i64::from(cookie)));
     assert!(seen.contains(&me) && seen.contains(&second));
+    // An unknown team: Team::GetAndLock fails, B_BAD_VALUE.
     assert_eq!(
         guest.call(
             Call::GetNextThreadInfo,
@@ -452,23 +525,69 @@ fn threads_register_rename_walk_and_change_priority() {
                 address_mut(&mut walked)
             ]
         ),
-        err(B_BAD_TEAM_ID)
-    );
-
-    // Priorities: out of range, an unknown thread, a normal one, and a
-    // real-time one (which falls back to normal scheduling without the
-    // right to real-time).
-    assert_eq!(
-        guest.call(Call::SetThreadPriority, &[me, 121]),
         err(B_BAD_VALUE)
     );
+
+    // Priorities (thread.cpp:thread_set_thread_priority): clamped to
+    // 1..=120, B_BAD_THREAD_ID for an unknown thread, and the old priority
+    // returned (scheduler.cpp:scheduler_set_thread_priority), the first
+    // time what get_thread_info reported.
+    let before = i64::from(guest.thread_info(me).priority);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 121]), before);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, -1]), 120);
     assert_eq!(
         guest.call(Call::SetThreadPriority, &[i64::from(i32::MAX), 10]),
         err(B_BAD_THREAD_ID)
     );
-    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 15]), 0);
-    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 110]), 0);
-    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 10]), 0);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 15]), 1);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 110]), 15);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 10]), 110);
+    // thread.cpp:fill_thread_info reports the priority set.
+    assert_eq!(guest.thread_info(me).priority, 10);
+}
+
+/// The scheduling of the calling thread, as Linux reports it.
+fn linux_policy() -> i32 {
+    // SAFETY: sched_getscheduler of the calling thread takes no memory.
+    unsafe { libc::sched_getscheduler(0) }
+}
+
+/// A real-time priority gives the thread no real-time scheduling beyond
+/// what the user may have: with no `RLIMIT_RTPRIO`, `SCHED_OTHER`, even
+/// for the highest priority, while the priority asked for is recorded as
+/// the kernel would record it.
+#[test]
+fn real_time_priorities_stay_within_the_users_limits() {
+    // Allow no real-time priority to this process from now on (lowering a
+    // soft limit needs no privilege).
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit with a local.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_RTPRIO, &raw mut limit), 0);
+        limit.rlim_cur = 0;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_RTPRIO, &raw const limit), 0);
+    }
+    let harness = Harness::new();
+    let (_, checked) = harness.thread(|client| {
+        let me = tid();
+        let mut seen = Vec::new();
+        for priority in [110, 120, 21] {
+            client.call(Call::SetThreadPriority, &[me, priority]);
+            seen.push((priority, linux_policy(), client.thread_info(me).priority));
+        }
+        seen
+    });
+    assert_eq!(
+        finishes(checked, "set_thread_priority"),
+        [
+            (110, libc::SCHED_OTHER, 110),
+            (120, libc::SCHED_OTHER, 120),
+            (21, libc::SCHED_OTHER, 21)
+        ]
+    );
 }
 
 #[test]
@@ -487,11 +606,6 @@ fn a_suspended_thread_waits_for_resume() {
     assert_eq!(
         guest.thread_info(sleeper).state,
         haiku_thread_state_B_THREAD_SUSPENDED
-    );
-    // Only the thread itself may suspend it.
-    assert_eq!(
-        guest.call(Call::SuspendThread, &[sleeper]),
-        err(HAIKU_POSIX_ENOSYS)
     );
     assert_eq!(guest.call(Call::ResumeThread, &[sleeper]), 0);
     assert_eq!(finishes(waited, "wait_for_resume"), 0);
@@ -513,6 +627,49 @@ fn a_suspended_thread_waits_for_resume() {
     assert!(!waited.is_finished());
     assert_eq!(guest.call(Call::ResumeThread, &[spawned]), 0);
     assert_eq!(finishes(waited, "a spawned thread's wait_for_resume"), 0);
+}
+
+/// `suspend_thread` of another thread stops it (thread.cpp:
+/// thread_suspend_thread sends it SIGSTOP): it runs no more until
+/// `resume_thread`, here while spinning in its own code, outside any call.
+#[test]
+fn another_thread_is_stopped_until_resumed() {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    static SPINS: AtomicU64 = AtomicU64::new(0);
+    static QUIT: AtomicBool = AtomicBool::new(false);
+    stops::install();
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let (worker, spun) = harness.thread(|_| {
+        while !QUIT.load(Ordering::Acquire) {
+            SPINS.fetch_add(1, Ordering::AcqRel);
+            std::hint::spin_loop();
+        }
+    });
+    assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
+    // The event: the worker's handler has taken the stop.
+    assert_eq!(stops::next_report(), b'S');
+    let spins = SPINS.load(Ordering::Acquire);
+    assert_eq!(
+        guest.thread_info(worker).state,
+        haiku_thread_state_B_THREAD_SUSPENDED
+    );
+    // Suspending it again stops it again; one resume_thread ends both.
+    assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
+    assert_eq!(stops::next_report(), b'S');
+    assert!(
+        !stops::report_waiting(),
+        "the worker went on before resume_thread"
+    );
+    assert_eq!(SPINS.load(Ordering::Acquire), spins);
+    assert_eq!(guest.call(Call::ResumeThread, &[worker]), 0);
+    assert_eq!((stops::next_report(), stops::next_report()), (b'C', b'C'));
+    QUIT.store(true, Ordering::Release);
+    finishes(spun, "the resumed worker");
+    assert!(SPINS.load(Ordering::Acquire) >= spins);
+    // thread_send_signal: an id at or below 0 is B_BAD_VALUE.
+    assert_eq!(guest.call(Call::SuspendThread, &[0]), err(B_BAD_VALUE));
+    assert_eq!(guest.call(Call::ResumeThread, &[-1]), err(B_BAD_VALUE));
 }
 
 #[test]
@@ -543,17 +700,27 @@ fn data_goes_from_thread_to_thread_one_message_at_a_time() {
         guest.send_data(i64::from(i32::MAX), 1, b"x"),
         err(B_BAD_THREAD_ID)
     );
+    // thread.cpp:send_data_etc refuses the size before it copies; a
+    // buffer below USER_BASE is B_BAD_ADDRESS first (_user_send_data).
     let size = i64::try_from(MAX_DATA_SIZE + 1).unwrap();
+    let small = [0u8; 4];
+    assert_eq!(
+        guest.call(Call::SendData, &[me, 1, address(&small), size]),
+        err(B_NO_MEMORY)
+    );
     assert_eq!(
         guest.call(Call::SendData, &[me, 1, 8, size]),
-        err(B_NO_MEMORY)
+        err(B_BAD_ADDRESS)
     );
     assert_eq!(
         guest.call(Call::SendData, &[me, 1, 8, 4]),
         err(B_BAD_ADDRESS)
     );
     // A message to oneself, then read.
-    assert_eq!(guest.send_data(me, 3, b""), 0);
+    // From a real buffer: a pointer to an empty literal is dangling (0x1),
+    // which thread.cpp:_user_send_data refuses as no user address.
+    let empty = [0u8; 1];
+    assert_eq!(guest.send_data(me, 3, &empty[..0]), 0);
     assert_eq!(guest.receive_data(4).0, 3);
 }
 

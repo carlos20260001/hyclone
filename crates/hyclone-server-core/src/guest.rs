@@ -64,6 +64,16 @@ impl HostThread for KernelThread {
         }
         .map_err(|_| Status::BAD_THREAD_ID)
     }
+
+    fn signal_value(&self, signal: i32, value: u64) -> Result<(), Status> {
+        let value = usize::try_from(value).map_err(|_| Status::BAD_THREAD_ID)?;
+        match self {
+            Self::Handle(handle) => handle.send_signal_value(signal, value),
+            // By tid (`rt_tgsigqueueinfo`), with the window above.
+            Self::ByTid { peer, tid } => peer.pidfd().send_thread_signal_value(*tid, signal, value),
+        }
+        .map_err(|_| Status::BAD_THREAD_ID)
+    }
 }
 
 /// Why a claimed thread got no handle.
@@ -157,6 +167,23 @@ pub(crate) fn parent_of(_: &Server, pid: i32) -> Option<i32> {
 #[cfg(any(test, fuzzing))]
 pub(crate) fn parent_of(server: &Server, pid: i32) -> Option<i32> {
     server.registry.parent_of(pid)
+}
+
+/// The real-time priority thread `tid`'s process may use
+/// ([`crate::sys::rt_priority_limit`]).
+#[cfg(not(any(test, fuzzing)))]
+pub(crate) fn rt_priority_limit(_: &Server, tid: i32) -> u64 {
+    crate::sys::rt_priority_limit(tid)
+}
+
+/// The real-time priority thread `tid`'s process may use; none for a
+/// simulated thread.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn rt_priority_limit(server: &Server, tid: i32) -> u64 {
+    if simulated(server) {
+        return 0;
+    }
+    crate::sys::rt_priority_limit(tid)
 }
 
 /// Sets thread `tid`'s scheduling policy ([`crate::sys::set_scheduler`]).

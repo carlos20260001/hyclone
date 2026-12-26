@@ -386,3 +386,62 @@ fn thread_handles_open_only_on_live_threads_of_the_process() {
     assert!(process.thread(tid).is_err());
     assert!(peer.thread(tid).is_err());
 }
+
+/// What the handler below saw: the receiving thread, the code and the value.
+static QUEUED: std::sync::Mutex<Vec<(i32, i32, usize)>> = std::sync::Mutex::new(Vec::new());
+
+extern "C" fn on_queued(_: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    // SAFETY: the kernel passes an SA_SIGINFO handler a valid siginfo;
+    // si_value is read only for SI_QUEUE, which fills it. The lock is
+    // taken from the one thread that is signalled, while the test waits.
+    let seen = unsafe {
+        let info = &*info;
+        let value = if info.si_code == libc::SI_QUEUE {
+            info.si_value().sival_ptr.addr()
+        } else {
+            0
+        };
+        (libc::gettid(), info.si_code, value)
+    };
+    if let Ok(mut queued) = QUEUED.try_lock() {
+        queued.push(seen);
+    }
+}
+
+/// A queued signal through a thread handle reaches that thread with its
+/// value (`SI_QUEUE`, as `sigqueue(3)`), as the server's stop and continue
+/// do; an ended thread is refused.
+#[test]
+fn a_queued_signal_carries_its_value_to_the_thread() {
+    let signal = libc::SIGRTMIN() + 6;
+    // SAFETY: a zeroed sigaction filled in; the handler only takes a
+    // try_lock and pushes.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_queued as *const () as usize;
+        action.sa_flags = libc::SA_SIGINFO | libc::SA_RESTART;
+        assert_eq!(
+            libc::sigaction(signal, &raw const action, std::ptr::null_mut()),
+            0
+        );
+    }
+    let registry = Registry::new();
+    let process = registry.handle(this_process(&registry).pid()).unwrap();
+    let (tid, done_tx, thread) = parked_thread();
+    let handle = process.thread(tid).unwrap();
+    handle
+        .send_signal_value(signal, 0x4000_0000_0000_0007)
+        .unwrap();
+    // The thread handles the signal before it returns from its wait.
+    done_tx.send(()).unwrap();
+    assert!(thread.join().unwrap());
+    assert_eq!(
+        *QUEUED.lock().unwrap(),
+        [(tid, libc::SI_QUEUE, 0x4000_0000_0000_0007)]
+    );
+    assert!(handle.wait_ended(END_TIMEOUT).unwrap());
+    assert!(matches!(
+        handle.send_signal_value(signal, 1),
+        Err(AuthError::Refused(_))
+    ));
+}

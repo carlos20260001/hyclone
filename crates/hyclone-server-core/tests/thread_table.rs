@@ -330,6 +330,114 @@ fn an_ended_thread_answers_as_an_unknown_one() {
         of_ended.first(),
         Some(&("kill_thread", err(B_BAD_THREAD_ID)))
     );
+    // thread.cpp:thread_send_signal: Thread::Get fails, B_BAD_THREAD_ID.
+    for call in ["suspend_thread", "resume_thread"] {
+        assert!(
+            of_ended.contains(&(call, err(B_BAD_THREAD_ID))),
+            "{call} of thread {ended}"
+        );
+    }
+}
+
+/// A thread that is told to report the signals it got so far, as the
+/// thread [`reuse`] finds is, watched from the start. Its reports come
+/// after every signal sent before the command was handled.
+fn watched(connect: Option<PathBuf>) -> (i32, mpsc::Sender<Command>, thread::JoinHandle<()>) {
+    let (tid_tx, tid_rx) = mpsc::channel();
+    let (commands_tx, commands) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        WATCHED.store(gettid(), Ordering::Release);
+        let connection = connect.map(|path| {
+            let mut client = Client(UnixStream::connect(&path).unwrap());
+            assert_eq!(client.call(Call::Connect, &[pid(), tid()]), 0);
+            client
+        });
+        tid_tx.send(gettid()).unwrap();
+        for command in commands {
+            if let Command::Report(to) = command {
+                to.send((
+                    KILLS.load(Ordering::Acquire),
+                    REQUESTS.load(Ordering::Acquire),
+                ))
+                .unwrap();
+            }
+        }
+        WATCHED.store(0, Ordering::Release);
+        drop(connection);
+    });
+    (tid_rx.recv().unwrap(), commands_tx, handle)
+}
+
+/// `suspend_thread` and `resume_thread` (thread.cpp:thread_send_signal)
+/// reach a thread the server's table has, through the handle its record
+/// keeps, and nothing else: a thread of this process that never
+/// connected (as the server's own threads are, here and in a real
+/// server) and a process that is no guest are `B_BAD_THREAD_ID`
+/// (`Thread::Get` fails), and never signalled.
+#[test]
+fn suspension_reaches_only_guest_threads() {
+    let _serial = serial();
+    install_handler();
+    KILLS.store(0, Ordering::Release);
+    REQUESTS.store(0, Ordering::Release);
+    let harness = Harness::new();
+    let mut guest = harness.client();
+
+    // A host process that is no guest. The request signal would end it;
+    // its end by SIGRTMAX, sent last, shows no request signal came first
+    // (the lower real-time signal would be delivered first).
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let child_pid = i64::from(child.id());
+    assert_eq!(
+        guest.call(Call::SuspendThread, &[child_pid]),
+        err(B_BAD_THREAD_ID)
+    );
+    assert_eq!(
+        guest.call(Call::ResumeThread, &[child_pid]),
+        err(B_BAD_THREAD_ID)
+    );
+    assert_eq!(
+        // SAFETY: kill of the child's pid, which is not reaped yet.
+        unsafe { libc::kill(i32::try_from(child_pid).unwrap(), libc::SIGRTMAX()) },
+        0
+    );
+    let status = child.wait().unwrap();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(libc::SIGRTMAX())
+    );
+
+    // A thread of this process that is not a guest thread.
+    let (stranger, commands, handle) = watched(None);
+    assert_eq!(
+        guest.call(Call::SuspendThread, &[i64::from(stranger)]),
+        err(B_BAD_THREAD_ID)
+    );
+    assert_eq!(
+        guest.call(Call::ResumeThread, &[i64::from(stranger)]),
+        err(B_BAD_THREAD_ID)
+    );
+    assert_eq!(report(&commands), (0, 0), "thread {stranger}");
+    drop(commands);
+    handle.join().unwrap();
+
+    // A guest thread: one stop, then one continue, through its handle.
+    let (member, commands, handle) = watched(Some(harness.path.clone()));
+    assert_eq!(guest.call(Call::SuspendThread, &[i64::from(member)]), 0);
+    assert_eq!(report(&commands), (0, 1), "thread {member}, suspended");
+    assert_eq!(guest.call(Call::ResumeThread, &[i64::from(member)]), 0);
+    assert_eq!(report(&commands), (0, 2), "thread {member}, resumed");
+    // A resume with no stop outstanding sends nothing.
+    assert_eq!(guest.call(Call::ResumeThread, &[i64::from(member)]), 0);
+    assert_eq!(report(&commands), (0, 2), "thread {member}, resumed again");
+    drop(commands);
+    handle.join().unwrap();
+    // The other tests count from 0.
+    KILLS.store(0, Ordering::Release);
+    REQUESTS.store(0, Ordering::Release);
 }
 
 /// What the thread that reuses a tid is told to do.

@@ -92,6 +92,11 @@ impl HostThread for SimulatedHost {
         }
         Ok(())
     }
+
+    /// As [`signal`](Self::signal); a simulated handler gets no value.
+    fn signal_value(&self, signal: i32, _value: u64) -> Result<(), Status> {
+        self.signal(signal)
+    }
 }
 
 /// The threads of a simulated process: the live ones, and the tid whose
