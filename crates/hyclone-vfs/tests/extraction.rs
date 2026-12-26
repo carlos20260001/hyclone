@@ -1,21 +1,19 @@
 //! Package extraction into a temporary prefix (R2e, ARCHITECTURE.md
 //! §22b): the extracted tree against the package itself (names, types,
 //! modes, sizes, contents, link targets, times, attributes), restarts,
-//! removal, a hostile prefix, and, with `HYCLONE_CXX_SERVER`, against the
-//! tree the C++ server extracts from the same package.
+//! removal, a hostile prefix, and against the golden tree manifest
+//! recorded from the tree libhpkg's reader extracted
+//! (`crates/hpkg/tests/fixtures/tipster.tree`).
 
 use std::{
-    collections::BTreeMap,
     fs,
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::atomic::{AtomicUsize, Ordering},
-    thread,
-    time::{Duration, Instant},
 };
 
 use hpkg::{Entry, EntryKind};
@@ -45,6 +43,8 @@ impl Scratch {
         let packages = dir.join("prefix/boot/system/packages");
         fs::create_dir_all(&packages).unwrap();
         fs::copy(package_path(), packages.join(PACKAGE)).unwrap();
+        // The checkout's mode is the umask's; the golden tree's is this.
+        fs::set_permissions(packages.join(PACKAGE), fs::Permissions::from_mode(0o644)).unwrap();
         Self { dir }
     }
 
@@ -275,106 +275,157 @@ fn links_in_the_prefix_are_not_followed() {
     assert!(!scratch.system().join(".hpkgvfsPackages/evil.hpkg").exists());
 }
 
-/// What a tree holds, path by path: type, mode, size, link target and a
-/// digest of the contents (times are compared against the package
-/// instead, C1).
-fn listing(root: &Path) -> BTreeMap<String, String> {
-    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
-        let mut entries: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            let meta = fs::symlink_metadata(&path).unwrap();
-            let name = path.strip_prefix(root).unwrap().display().to_string();
-            let mode = meta.mode() & 0o7777;
-            let text = if meta.file_type().is_symlink() {
-                format!("link -> {}", fs::read_link(&path).unwrap().display())
-            } else if meta.is_dir() {
-                format!("dir {mode:o}")
-            } else {
-                let bytes = fs::read(&path).unwrap_or_default();
-                let sum = bytes.iter().fold(0u64, |h, &b| {
-                    h.wrapping_mul(1_099_511_628_211) ^ u64::from(b)
-                });
-                format!("file {mode:o} {} {sum:x}", meta.len())
-            };
-            out.insert(name, text);
-            if meta.is_dir() {
-                walk(root, &path, out);
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
-    out
+/// The golden tree manifest of the test package, recorded once from the
+/// tree the C++ server reading packages with libhpkg's parser extracted
+/// (`xtask hpkg-tree`; the format is in its header).
+const GOLDEN_TREE: &str = include_str!("../../hpkg/tests/fixtures/tipster.tree");
+
+/// FNV-1a 64, the manifest's content hash (and the package dump's).
+fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
-/// Paths whose differences from the C++ server are expected, each for a
-/// documented reason (ARCHITECTURE.md §22b).
-fn expected_difference(path: &str) -> bool {
-    // The server copies its own libroot.so; the test's has none.
-    path.ends_with("lib/libroot.so")
-        // The C++ server writes no extracted attributes (observed: none at
-        // all after extracting this package, whose entries have 30); the
-        // Rust ones are checked against the package by
-        // `a_package_is_extracted_as_it_is_stored`.
-        || path.starts_with(".hyclone.pkgfsattrs/")
+/// Paths the manifest leaves out, each for a documented reason
+/// (ARCHITECTURE.md §22b).
+fn left_out(path: &str) -> bool {
+    // The attribute store's contents: the attributes are compared through
+    // the VFS. The directory itself is compared.
+    path.starts_with(".hyclone.pkgfsattrs/")
         // Not extraction: the C++ user map writes default `passwd` and
         // `group` files (not ported, §16), and the Rust set-up creates
         // `shadow` private (§22.2).
         || matches!(path, "etc/passwd" | "etc/group" | "etc/shadow")
 }
 
-#[test]
-fn the_tree_is_the_one_the_cxx_server_extracts() {
-    let Some(cxx) = std::env::var_os("HYCLONE_CXX_SERVER") else {
-        eprintln!("HYCLONE_CXX_SERVER is not set: the comparison with the C++ server is skipped");
-        return;
-    };
-    let ours = Scratch::new();
-    drop(ours.vfs());
-    let theirs = Scratch::new();
-    let run = theirs.dir.join("run");
-    fs::create_dir_all(&run).unwrap();
-    fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut server = Command::new(cxx)
-        .arg("--foreground")
-        .env("HPREFIX", theirs.prefix())
-        .env("HYCLONE_RUNTIME_DIR", run.join("h"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(fs::File::create(theirs.dir.join("cxx.log")).unwrap())
-        .spawn()
-        .unwrap();
-    // The C++ server listens once its volumes are extracted.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !run.join("h/server.sock").exists() {
-        assert!(Instant::now() < deadline, "the C++ server did not start");
-        thread::sleep(Duration::from_millis(50));
+/// The host file that the prefix set-up copies to `path`, if it is one:
+/// the host's name and resolver (`setup.rs`, `NETWORK_FILES`). Their
+/// contents depend on the host, so the manifest records them as `host`,
+/// and the test compares them with the live host file, read at test time.
+fn from_the_host(path: &str) -> Option<&'static str> {
+    match path {
+        "settings/network/hostname" => Some("/etc/hostname"),
+        "settings/network/hosts" => Some("/etc/hosts"),
+        "settings/network/resolv.conf" => Some("/etc/resolv.conf"),
+        _ => None,
     }
-    let _ = server.kill();
-    let _ = server.wait();
-    println!(
-        "{}",
-        fs::read_to_string(theirs.dir.join("cxx.log")).unwrap_or_default()
-    );
+}
 
-    let ours = listing(&ours.system());
-    let theirs = listing(&theirs.system());
-    let mut differences = Vec::new();
-    for path in ours
-        .keys()
-        .chain(theirs.keys())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        let (a, b) = (ours.get(path), theirs.get(path));
-        if a != b && !expected_difference(path) {
-            differences.push(format!("{path}: rust {a:?} | c++ {b:?}"));
+/// The manifest's type lines of the tree below `system`: one per path,
+/// with type, mode, size, content hash or link target.
+fn tree_lines(system: &Path) -> Vec<String> {
+    fn line(system: &Path, path: &Path) -> Option<String> {
+        let name = path.strip_prefix(system).unwrap().to_str().unwrap();
+        let name = if name.is_empty() { "." } else { name };
+        if left_out(name) {
+            return None;
+        }
+        let meta = fs::symlink_metadata(path).unwrap();
+        let mode = meta.mode() & 0o7777;
+        Some(if meta.file_type().is_symlink() {
+            format!("{name}\tlink\t{}", fs::read_link(path).unwrap().display())
+        } else if meta.is_dir() {
+            format!("{name}\tdir\t{mode:o}")
+        } else {
+            let bytes = fs::read(path).unwrap();
+            if from_the_host(name).is_some_and(|host| fs::read(host).ok() == Some(bytes.clone())) {
+                return Some(format!("{name}\tfile\t{mode:o}\thost"));
+            }
+            // Anything else, a host file's copy that differs from it too,
+            // by its contents.
+            format!(
+                "{name}\tfile\t{mode:o}\t{}\t{:016x}",
+                bytes.len(),
+                fnv1a(&bytes)
+            )
+        })
+    }
+    fn walk(system: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            out.extend(line(system, &path));
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                walk(system, &path, out);
+            }
         }
     }
-    println!("{} paths compared", ours.len());
+    let mut out = Vec::from_iter(line(system, system));
+    walk(system, system, &mut out);
+    out
+}
+
+#[test]
+fn the_tree_is_the_golden_one() {
+    let scratch = Scratch::new();
+    let vfs = scratch.vfs();
+    let system = scratch.system();
+    // A host file this host does not have is not copied: then its copy
+    // must be absent, and its golden line is not expected.
+    let golden: Vec<&str> = GOLDEN_TREE
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter(|l| {
+            let path = l.split('\t').next().unwrap_or_default();
+            match from_the_host(path) {
+                Some(host) if fs::read(host).is_err() => {
+                    assert!(
+                        fs::symlink_metadata(system.join(path)).is_err(),
+                        "{path} copied from {host}, which cannot be read"
+                    );
+                    false
+                }
+                _ => true,
+            }
+        })
+        .collect();
+
+    // Ours: the tree, then the time and each attribute the golden names,
+    // read back (a missing one gives no line, so it shows as a difference).
+    let mut ours = tree_lines(&system);
+    for line in &golden {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            [path, "mtime", ..] => {
+                if let Ok(meta) = fs::symlink_metadata(system.join(path)) {
+                    ours.push(format!(
+                        "{path}\tmtime\t{}\t{}",
+                        meta.mtime(),
+                        meta.mtime_nsec()
+                    ));
+                }
+            }
+            [path, "attr", name, ..] => {
+                let node = VfsPath::parse(format!("/boot/system/{path}").as_bytes()).unwrap();
+                if let Ok(info) = vfs.stat_attribute(node.clone(), name.as_bytes()) {
+                    let size = usize::try_from(info.size).unwrap();
+                    let data = vfs
+                        .read_attribute(node, name.as_bytes(), 0, size + 1)
+                        .unwrap();
+                    let kind = info.kind.map_or("none".to_owned(), |k| k.to_string());
+                    ours.push(format!(
+                        "{path}\tattr\t{name}\t{kind}\t{}\t{:016x}",
+                        data.len(),
+                        fnv1a(&data)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    let ours: std::collections::BTreeSet<&str> = ours.iter().map(String::as_str).collect();
+    let golden: std::collections::BTreeSet<&str> = golden.into_iter().collect();
+    let mut differences: Vec<String> = golden
+        .difference(&ours)
+        .map(|l| format!("golden only: {l}"))
+        .collect();
+    differences.extend(
+        ours.difference(&golden)
+            .map(|l| format!("ours only:   {l}")),
+    );
+    println!("{} manifest lines compared", golden.len());
+    assert!(golden.len() > 50, "only {} golden lines", golden.len());
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 

@@ -1,0 +1,72 @@
+# recorded with libhpkg's dumper (xtask/cpp/hpkg_dump.cpp) at be3616ebbaa7cf9530f20b0a7e4daaebcd385976
+== attributes
+package:name str 677261706869746532
+package:summary str 477261706869746520746578742070726f63657373696e6720656e67696e65
+package:description str 4772617068697465322069732061206c6962726172792070726f766964696e672072656e646572696e67206361706162696c697469657320666f7220636f6d706c6578206e6f6e2d526f6d616e2077726974696e672073797374656d732e
+package:vendor str 4861696b752050726f6a656374
+package:packager str 4275696c646572206d6d6c725f7838365f3634203c68706b672d6275696c646572406861696b752d6f732e6f72673e
+package:flags int 0
+package:architecture int 4
+package:version.major str 31
+  package:version.minor str 33
+  package:version.micro str 3134
+  package:version.revision int 4
+package:copyright str 323031302d323031382053494c20496e7465726e6174696f6e616c
+package:license str 474e55204c47504c2076322e31
+package:url str 687474703a2f2f67726170686974652e73696c2e6f72672f
+package:source-url str 68747470733a2f2f6769746875622e636f6d2f73696c6e7273692f67726170686974652f72656c65617365732f646f776e6c6f61642f312e332e31342f6772617068697465322d312e332e31342e74677a
+package:source-url str 68747470733a2f2f706f7274732d6d6972726f722e6861696b752d6f732e6f72672f6772617068697465322f6772617068697465322d312e332e31342e74677a
+package:provides str 677261706869746532
+  package:version.major str 31
+    package:version.minor str 33
+    package:version.micro str 3134
+package:provides str 6c69623a6c6962677261706869746532
+  package:version.major str 33
+    package:version.minor str 32
+    package:version.micro str 31
+  package:provides.compatible str 33
+package:requires str 6861696b75
+  package:resolvable.operator int 4
+  package:version.major str 7231
+    package:version.prerelease str 62657461355f6872657635373933375f313131
+    package:version.revision int 1
+package:requires str 6c69623a6c6962737464632b2b
+  package:resolvable.operator int 4
+  package:version.major str 36
+    package:version.minor str 30
+    package:version.micro str 3332
+== toc
+dir:entry str 6c6962
+  file:type int 1
+  file:atime int 1756218692
+  file:mtime int 1756218692
+  file:crtime int 1756218692
+  file:attribute str 42454f533a54595045
+    file:attribute:type int 1296649555
+    data raw 31 b9661112f2b3e9b4
+  dir:entry str 6c69626772617068697465322e736f2e33
+    file:type int 2
+    file:atime int 1756218692
+    file:mtime int 1756218692
+    file:crtime int 1756218692
+    symlink:path str 6c69626772617068697465322e736f2e332e322e31
+    file:attribute str 42454f533a54595045
+      file:attribute:type int 1296649555
+      data raw 29 15bc95887b29be00
+  dir:entry str 6c69626772617068697465322e736f2e332e322e31
+    file:permissions int 493
+    file:atime int 1756218692
+    file:mtime int 1756218692
+    file:crtime int 1756218692
+    data raw 186128 90d5dd5cedd2664d
+    file:attribute str 42454f533a54595045
+      file:attribute:type int 1296649555
+      data raw 35 8aa74765a9181286
+dir:entry str 2e5061636b616765496e666f
+  file:atime int 1756218692
+  file:mtime int 1756218692
+  file:crtime int 1756218692
+  data raw 746 ac31ce22164ed39e
+  file:attribute str 42454f533a54595045
+    file:attribute:type int 1296649555
+    data raw 11 35528c7a4c906b1f

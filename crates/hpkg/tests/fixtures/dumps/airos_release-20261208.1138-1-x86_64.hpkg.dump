@@ -1,0 +1,51 @@
+# recorded with libhpkg's dumper (xtask/cpp/hpkg_dump.cpp) at be3616ebbaa7cf9530f20b0a7e4daaebcd385976
+== attributes
+package:name str 6169726f735f72656c65617365
+package:summary str 6169722f4f532072656c65617365206f66203820446563656d62657220323032362c2031313a333820666f72207838365f3634
+package:description str 4e616d657320746865206169722f4f532072656c6561736520746869732073797374656d2072756e732c20666f722053797374656d205570646174657220616e642074686520626f6f74206c6f616465722773206c697374206f662076657273696f6e732e
+package:vendor str 6169722f4f53
+package:packager str 6169722f4f53204349203c68747470733a2f2f6769746875622e636f6d2f6169726f732d776f726b732f6169726f732d63693e
+package:flags int 0
+package:architecture int 4
+package:version.major str 3230323631323038
+  package:version.minor str 31313338
+  package:version.revision int 1
+package:copyright str 32303236206169722f4f5320636f6e7472696275746f7273
+package:license str 4d4954
+package:provides str 6169726f735f72656c65617365
+  package:version.major str 3230323631323038
+    package:version.minor str 31313338
+== toc
+dir:entry str 64617461
+  file:type int 1
+  file:permissions int 1533
+  file:atime int 1796729935
+  file:mtime int 1796729935
+  file:crtime int 1796729935
+  file:attribute str 42454f533a54595045
+    file:attribute:type int 1296649555
+    data raw 31 b9661112f2b3e9b4
+  dir:entry str 6169726f73
+    file:type int 1
+    file:permissions int 1533
+    file:atime int 1796729935
+    file:mtime int 1796729935
+    file:crtime int 1796729935
+    file:attribute str 42454f533a54595045
+      file:attribute:type int 1296649555
+      data raw 31 b9661112f2b3e9b4
+    dir:entry str 72656c65617365
+      file:permissions int 436
+      file:atime int 1796729935
+      file:mtime int 1796729923
+      file:crtime int 1796729923
+      data raw 446 b151f9efae827dbd
+      file:attribute str 42454f533a54595045
+        file:attribute:type int 1296649555
+        data raw 11 35528c7a4c906b1f
+dir:entry str 2e5061636b616765496e666f
+  file:permissions int 436
+  file:atime int 1792984713
+  file:mtime int 1796729935
+  file:crtime int 1796729935
+  data raw 413 9ff9115474e0810f

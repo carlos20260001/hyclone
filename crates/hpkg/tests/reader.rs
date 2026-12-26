@@ -3,8 +3,9 @@
 //!
 //! `fixtures/tipster-1.1.1-1-x86_64.hpkg` is the test package the C++ reader
 //! ships (`libhpkg/tests/`, sha256 549f8cb5…ffc1). `fixtures/tipster.dump` is
-//! what the C++ reader prints for it (`xtask/run.sh fixtures`). Real packages
-//! are compared by `tests/hpkg/parity.sh`.
+//! what the C++ reader prints for it (`xtask/run.sh fixtures`), frozen and
+//! pinned in `fixtures/PINNED.sha256`. Real packages are compared with
+//! their frozen libhpkg dumps (`fixtures/dumps/`) by `tests/hpkg/parity.sh`.
 
 mod common;
 
@@ -27,6 +28,20 @@ fn same_dump_as_the_cpp_reader() {
         CPP_DUMP,
         "the dump (against the C++ reader's)",
     );
+}
+
+/// The golden `tests/hpkg/parity.sh` checks the test package against is
+/// this test's dump after its one header line, so the two cannot drift
+/// apart.
+#[test]
+fn the_parity_golden_is_the_same_dump() {
+    let golden = include_str!("fixtures/dumps/tipster-1.1.1-1-x86_64.hpkg.dump");
+    let (header, dump) = golden.split_once('\n').unwrap();
+    assert!(
+        header.starts_with("# recorded with libhpkg's dumper"),
+        "{header}"
+    );
+    assert_eq!(dump, CPP_DUMP, "the parity golden (against tipster.dump)");
 }
 
 #[test]

@@ -13,6 +13,14 @@
 //! same headers and the current C++ conversion code, and writes what they print
 //! into the fixtures the Rust tests compare against. With `--check`, nothing is
 //! written: the command fails if regenerating would change a file.
+//!
+//! The package fixtures are frozen: `fixtures` checks them against their
+//! reviewed pin list (`crates/hpkg/tests/fixtures/PINNED.sha256`) and each
+//! other and, while `libhpkg/` is still in the tree, regenerates
+//! `tipster.dump` with it. `hpkg-tree <extracted system directory>` prints
+//! the golden tree manifest of the test package from a tree the libhpkg
+//! C++ server extracted. Both libhpkg paths go with libhpkg in milestone D2
+//! of docs/rust/architecture-cxx-removal.md.
 
 use std::{
     env, fs,
@@ -26,7 +34,12 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("bindgen") => bindgen(check),
         Some("fixtures") => fixtures(check),
-        _ => Err("usage: xtask bindgen|fixtures [--check]".to_owned()),
+        // Removed in D2, with libhpkg.
+        Some("hpkg-tree") => match args.get(1) {
+            Some(tree) => hpkg_tree(Path::new(tree)),
+            None => Err("usage: xtask hpkg-tree <extracted system directory>".to_owned()),
+        },
+        _ => Err("usage: xtask bindgen|fixtures [--check] | hpkg-tree <directory>".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -80,7 +93,9 @@ fn ffi_header(root: &Path, check: bool) -> Result<(), String> {
         .allowlist_function("hyclone_hpkg_.*")
         .blocklist_type("hyclone_hpkg")
         .blocklist_type("hyclone_hpkg_attribute")
-        .raw_line("use super::{HpkgAttribute as hyclone_hpkg_attribute, HpkgHandle as hyclone_hpkg};")
+        .raw_line(
+            "use super::{HpkgAttribute as hyclone_hpkg_attribute, HpkgHandle as hyclone_hpkg};",
+        )
         .formatter(bindgen::Formatter::Rustfmt)
         .generate()
         .map_err(|e| format!("bindgen: {e}"))?;
@@ -330,19 +345,428 @@ fn fixtures(check: bool) -> Result<(), String> {
         check,
     )?;
 
-    let dump = hpkg_dump(
-        &root,
-        &root.join("crates/hpkg/tests/fixtures/tipster-1.1.1-1-x86_64.hpkg"),
-    )?;
-    emit(
-        &root.join("crates/hpkg/tests/fixtures/tipster.dump"),
-        &dump,
-        check,
+    hpkg_fixtures(&root, check)
+}
+
+/// The frozen package fixtures of `crates/hpkg/tests/fixtures`, all
+/// recorded with libhpkg: the test package's dump (`tipster.dump`, read by
+/// `crates/hpkg/tests/reader.rs`), the plain-text dumps of the test and
+/// prefix packages (`dumps/`, read by `tests/hpkg/parity.sh`) and the
+/// golden tree manifest (`tipster.tree`, read by `crates/hyclone-vfs/
+/// tests/extraction.rs`).
+///
+/// Every file there, the fuzz corpus aside, must be listed with its sha256
+/// in `PINNED.sha256`, which is only changed by hand, with a review and a
+/// stated reason; xtask never writes it. Every file and attribute of the
+/// tree manifest must also have the size and hash its entry has in the
+/// dump. While `libhpkg/` is in the tree the dump is also regenerated with
+/// it (removed in D2, with libhpkg).
+fn hpkg_fixtures(root: &Path, check: bool) -> Result<(), String> {
+    let fixtures = root.join("crates/hpkg/tests/fixtures");
+    let package = fixtures.join("tipster-1.1.1-1-x86_64.hpkg");
+    let dump_path = fixtures.join("tipster.dump");
+    if root.join("libhpkg").is_dir() {
+        emit(&dump_path, &hpkg_dump(root, &package)?, check)?;
+    } else {
+        println!("libhpkg is gone: tipster.dump is frozen");
+    }
+    check_pinned(&fixtures)?;
+
+    let dump = fs::read_to_string(&dump_path).map_err(|e| format!("tipster.dump: {e}"))?;
+    let tree_path = fixtures.join("tipster.tree");
+    let tree =
+        fs::read_to_string(&tree_path).map_err(|e| format!("{}: {e}", tree_path.display()))?;
+    let entries = toc_entries(&dump)?;
+    let mut checked = 0;
+    for line in tree.lines().filter(|l| !l.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let wanted = match fields.as_slice() {
+            [path, "file", _, size, hash] => entries
+                .get(*path)
+                .map(|e| (e.data.as_deref(), (*size, *hash))),
+            [path, "attr", name, _, size, hash] => entries.get(*path).map(|e| {
+                let data = e
+                    .attributes
+                    .iter()
+                    .find(|a| a.0 == *name)
+                    .map(|a| a.2.as_str());
+                (data, (*size, *hash))
+            }),
+            _ => continue,
+        };
+        // Files outside the package (the volume's own) are not in the dump.
+        let Some((data, (size, hash))) = wanted else {
+            continue;
+        };
+        let data = data.unwrap_or(EMPTY_RAW);
+        if data != format!("{size} {hash}") {
+            return Err(format!(
+                "{}: {line:?} disagrees with tipster.dump ({data})",
+                tree_path.display()
+            ));
+        }
+        checked += 1;
+    }
+    if checked == 0 {
+        return Err(format!(
+            "{}: nothing checked against tipster.dump",
+            tree_path.display()
+        ));
+    }
+    println!(
+        "agrees with tipster.dump: {} ({checked} lines)",
+        tree_path.display()
+    );
+    Ok(())
+}
+
+/// Checks every golden fixture below `fixtures` against `PINNED.sha256`:
+/// each file listed, each listed file present, each sha256 the same.
+/// Reports every mismatch.
+fn check_pinned(fixtures: &Path) -> Result<(), String> {
+    let pinned_path = fixtures.join("PINNED.sha256");
+    let pinned =
+        fs::read_to_string(&pinned_path).map_err(|e| format!("{}: {e}", pinned_path.display()))?;
+    let mut listed = std::collections::BTreeMap::new();
+    for line in pinned
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        let (hash, name) = line
+            .split_once("  ")
+            .ok_or_else(|| format!("{}: {line:?}", pinned_path.display()))?;
+        if listed.insert(name.to_owned(), hash.to_owned()).is_some() {
+            return Err(format!("{}: {name} listed twice", pinned_path.display()));
+        }
+    }
+    let mut present = Vec::new();
+    list_files(fixtures, fixtures, &mut present)?;
+    let mut problems = Vec::new();
+    for name in &present {
+        let bytes = fs::read(fixtures.join(name)).map_err(|e| format!("{name}: {e}"))?;
+        let hash = sha256(bytes)?;
+        match listed.remove(name) {
+            None => problems.push(format!("not pinned: {name} ({hash})")),
+            Some(want) if want != hash => {
+                problems.push(format!("changed: {name}: pinned {want}, now {hash}"));
+            }
+            Some(_) => {}
+        }
+    }
+    for name in listed.keys() {
+        problems.push(format!("pinned but missing: {name}"));
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "{} does not match the fixtures (changing it needs a review and a reason):\n  {}",
+            pinned_path.display(),
+            problems.join("\n  ")
+        ));
+    }
+    println!(
+        "pinned: {} files match {}",
+        present.len(),
+        pinned_path.display()
+    );
+    Ok(())
+}
+
+/// The files below `dir`, relative to `root`, sorted; the fuzz corpus and
+/// the pin list itself left out.
+fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let mut children: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    children.sort();
+    for path in children {
+        let name = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or("a fixture path that is not UTF-8")?
+            .to_owned();
+        if name == "fuzz" || name == "PINNED.sha256" {
+            continue;
+        }
+        if path.is_dir() {
+            list_files(root, &path, out)?;
+        } else {
+            out.push(name);
+        }
+    }
+    Ok(())
+}
+
+/// The sha256 of `data`, in hex, from coreutils' `sha256sum`.
+fn sha256(data: Vec<u8>) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = Command::new("sha256sum")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("sha256sum: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("sha256sum: no stdin")?;
+    let writer = std::thread::spawn(move || stdin.write_all(&data));
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("sha256sum: {e}"))?;
+    writer
+        .join()
+        .map_err(|_| "sha256sum: writer panicked".to_owned())?
+        .map_err(|e| format!("sha256sum: {e}"))?;
+    let text = String::from_utf8(output.stdout).map_err(|e| format!("sha256sum: {e}"))?;
+    match text.split_whitespace().next() {
+        Some(hex) if output.status.success() && hex.len() == 64 => Ok(hex.to_owned()),
+        _ => Err("sha256sum failed".to_owned()),
+    }
+}
+
+/// The dump's `raw` value of no bytes: length 0, FNV-1a 64 of nothing.
+const EMPTY_RAW: &str = "0 cbf29ce484222325";
+
+/// One TOC entry of a dump: its times, data and attributes, as printed.
+#[derive(Default)]
+struct DumpEntry {
+    mtime: Option<u64>,
+    mtime_nanos: Option<u64>,
+    /// `<length> <hash>` of the entry's data.
+    data: Option<String>,
+    /// Name, type and `<length> <hash>` of each attribute.
+    attributes: Vec<(String, String, String)>,
+}
+
+/// The TOC entries of a canonical dump, by path (names joined with `/`).
+fn toc_entries(dump: &str) -> Result<std::collections::BTreeMap<String, DumpEntry>, String> {
+    let toc = dump.split_once("== toc\n").ok_or("the dump has no TOC")?.1;
+    let mut entries = std::collections::BTreeMap::new();
+    // The path of the entry open at each depth.
+    let mut paths: Vec<String> = Vec::new();
+    // The attribute open below the current entry, and its depth.
+    let mut attribute: Option<(usize, String, String, String)> = None;
+    for line in toc.lines() {
+        let trimmed = line.trim_start_matches(' ');
+        let depth = (line.len() - trimmed.len()) / 2;
+        let mut words = trimmed.split(' ');
+        let (Some(id), Some(kind)) = (words.next(), words.next()) else {
+            return Err(format!("dump line {line:?}"));
+        };
+        let value: Vec<&str> = words.collect();
+        let value = value.join(" ");
+        if attribute.as_ref().is_some_and(|a| depth <= a.0) {
+            let (_, name, kind, data) = attribute.take().unwrap_or_default();
+            let entry: &mut DumpEntry = entries
+                .entry(paths.last().cloned().unwrap_or_default())
+                .or_default();
+            entry.attributes.push((name, kind, data));
+        }
+        if id == "dir:entry" {
+            if kind != "str" {
+                return Err(format!("dump line {line:?}"));
+            }
+            let name = String::from_utf8(hex(&value)?).map_err(|e| format!("{line:?}: {e}"))?;
+            paths.truncate(depth);
+            if paths.len() != depth {
+                return Err(format!("dump line {line:?}: no parent"));
+            }
+            let path = match paths.last() {
+                Some(parent) => format!("{parent}/{name}"),
+                None => name,
+            };
+            entries.insert(path.clone(), DumpEntry::default());
+            paths.push(path);
+            continue;
+        }
+        if let Some(open) = attribute.as_mut() {
+            match id {
+                "file:attribute:type" => open.2 = value,
+                "data" => open.3 = value,
+                _ => {}
+            }
+            continue;
+        }
+        // A property of the entry at depth - 1.
+        if depth == 0 || paths.len() < depth {
+            return Err(format!("dump line {line:?}: outside an entry"));
+        }
+        paths.truncate(depth);
+        let entry = entries
+            .get_mut(&paths[depth - 1])
+            .ok_or("dump: lost entry")?;
+        match id {
+            "file:mtime" => {
+                entry.mtime = Some(value.parse().map_err(|e| format!("{line:?}: {e}"))?)
+            }
+            "file:mtime:nanos" => {
+                entry.mtime_nanos = Some(value.parse().map_err(|e| format!("{line:?}: {e}"))?);
+            }
+            "data" => entry.data = Some(value),
+            "file:attribute" => {
+                let name = String::from_utf8(hex(&value)?).map_err(|e| format!("{line:?}: {e}"))?;
+                attribute = Some((depth, name, String::new(), EMPTY_RAW.to_owned()));
+            }
+            _ => {}
+        }
+    }
+    if let Some((_, name, kind, data)) = attribute {
+        let entry = entries
+            .entry(paths.last().cloned().unwrap_or_default())
+            .or_default();
+        entry.attributes.push((name, kind, data));
+    }
+    Ok(entries)
+}
+
+/// The bytes of a hex string.
+fn hex(text: &str) -> Result<Vec<u8>, String> {
+    if !text.len().is_multiple_of(2) {
+        return Err(format!("odd hex {text:?}"));
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|e| format!("{text:?}: {e}")))
+        .collect()
+}
+
+/// FNV-1a 64, the hash of the canonical dump.
+fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &b| {
+        (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Prints the golden tree manifest (`crates/hpkg/tests/fixtures/
+/// tipster.tree`) of `system`, a `/boot/system` into which the C++ server
+/// built with `-DHYCLONE_RUST_HPKG=OFF` (libhpkg's parser) extracted the
+/// test package. Types, modes, sizes, link targets and content hashes come
+/// from the tree; the times and attributes from `tipster.dump`, libhpkg's
+/// dump of the package, as that server keeps neither (it sets the
+/// extraction time and writes no attributes). Removed in D2, with libhpkg.
+fn hpkg_tree(system: &Path) -> Result<(), String> {
+    let root = root();
+    let dump = fs::read_to_string(root.join("crates/hpkg/tests/fixtures/tipster.dump"))
+        .map_err(|e| format!("tipster.dump: {e}"))?;
+    let entries = toc_entries(&dump)?;
+    let mut lines = std::collections::BTreeSet::new();
+    walk_tree(system, system, &mut lines)?;
+    for (path, entry) in &entries {
+        // Entries the server did not extract (`.PackageInfo`) have none.
+        if !lines.iter().any(|l| l.starts_with(&format!("{path}\t"))) {
+            continue;
+        }
+        let seconds = entry
+            .mtime
+            .ok_or_else(|| format!("{path}: no mtime in the dump"))?;
+        lines.insert(format!(
+            "{path}\tmtime\t{seconds}\t{}",
+            entry.mtime_nanos.unwrap_or(0)
+        ));
+        for (name, kind, data) in &entry.attributes {
+            let (size, hash) = data.split_once(' ').ok_or("dump: bad raw value")?;
+            lines.insert(format!("{path}\tattr\t{name}\t{kind}\t{size}\t{hash}"));
+        }
+        // The tree's file is the dump's data.
+        let file = lines
+            .iter()
+            .find(|l| l.starts_with(&format!("{path}\tfile\t")))
+            .cloned();
+        if let Some(file) = file {
+            let fields: Vec<&str> = file.split('\t').collect();
+            let have = format!("{} {}", fields[3], fields[4]);
+            let want = entry.data.as_deref().unwrap_or(EMPTY_RAW);
+            if have != want {
+                return Err(format!("{path}: extracted {have}, the dump says {want}"));
+            }
+        }
+    }
+    println!("# The tree the C++ server, reading packages with libhpkg's parser");
+    println!("# (-DHYCLONE_RUST_HPKG=OFF), extracted from tipster-1.1.1-1-x86_64.hpkg");
+    println!("# into /boot/system; times and attributes from tipster.dump. Recorded");
+    println!("# with `xtask hpkg-tree` (docs/rust/architecture-cxx-removal.md, D0).");
+    println!("# One line per fact, tab-separated: <path> dir <mode> | file <mode>");
+    println!("# <size> <FNV-1a 64> | link <target> | mtime <s> <ns> | attr <name>");
+    println!("# <type> <size> <FNV-1a 64>. Paths are relative to /boot/system. A file");
+    println!("# whose contents come from the host (its name, its resolver) is");
+    println!("# <path> file <mode> host.");
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Paths of an extracted `/boot/system` that the manifest leaves out, each
+/// for the reason `crates/hyclone-vfs/tests/extraction.rs` gives.
+fn left_out(path: &str) -> bool {
+    path.starts_with(".hyclone.pkgfsattrs/")
+        || matches!(path, "etc/passwd" | "etc/group" | "etc/shadow")
+}
+
+/// Files the server writes from the host's own (its name, its resolver):
+/// the manifest keeps their type and mode, not their contents.
+fn from_the_host(path: &str) -> bool {
+    matches!(
+        path,
+        "settings/network/hostname" | "settings/network/hosts" | "settings/network/resolv.conf"
     )
 }
 
+fn walk_tree(
+    root: &Path,
+    dir: &Path,
+    out: &mut std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut children: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    children.sort();
+    let me = if dir == root {
+        Some(root.to_path_buf())
+    } else {
+        None
+    };
+    for path in me.into_iter().chain(children) {
+        let name = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or("a path that is not UTF-8")?;
+        let name = if name.is_empty() { "." } else { name };
+        if name.contains(['\t', '\n']) {
+            return Err(format!("{name:?}: a tab or newline in a path"));
+        }
+        if left_out(name) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mode = meta.mode() & 0o7777;
+        out.insert(if meta.file_type().is_symlink() {
+            let target = fs::read_link(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            format!("{name}\tlink\t{}", target.display())
+        } else if meta.is_dir() {
+            format!("{name}\tdir\t{mode:o}")
+        } else if from_the_host(name) {
+            format!("{name}\tfile\t{mode:o}\thost")
+        } else {
+            let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            format!(
+                "{name}\tfile\t{mode:o}\t{}\t{:016x}",
+                bytes.len(),
+                fnv1a(&bytes)
+            )
+        });
+        if meta.is_dir() && path != root {
+            walk_tree(root, &path, out)?;
+        }
+    }
+    Ok(())
+}
+
 /// What the C++ package reader (`libhpkg`) prints for `package`, through
-/// `xtask/cpp/hpkg_dump.cpp`.
+/// `xtask/cpp/hpkg_dump.cpp`. Removed in D2, with libhpkg.
 fn hpkg_dump(root: &Path, package: &Path) -> Result<String, String> {
     let out_dir = env::temp_dir().join(format!("hyclone-xtask-hpkg-{}", std::process::id()));
     fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
