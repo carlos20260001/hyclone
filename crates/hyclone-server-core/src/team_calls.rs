@@ -724,11 +724,18 @@ fn send_order(host: &dyn hyclone_kernel::HostThread, order: Order) -> Result<(),
 /// keeps it from running until `resume_thread`, or until it is killed
 /// (`signal.cpp:handle_signals` wakes a suspended thread for
 /// `SIGKILLTHR`).
+///
+/// A stop that cannot be sent leaves no record. A full signal queue is
+/// `B_NO_MEMORY`, what `signal.cpp:Signal::CreateQueuable` gives when a
+/// queued signal cannot be allocated (the kernel's own `SIGSTOP` falls back
+/// on an unqueued signal, which Linux has no form of for a value); any
+/// other failure is the thread's end, `B_BAD_THREAD_ID`
+/// (`send_signal_to_thread_id`).
 fn suspend_thread(server: &Server, (pid, caller_tid): (i32, i32), tid: i32) -> Result<(), Status> {
     if tid <= 0 {
         return Err(Status::BAD_VALUE);
     }
-    let (host, generation) = {
+    let (host, generation, was_suspended) = {
         let mut teams = server.teams();
         let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
         check_permissions(&teams, pid, thread)?;
@@ -749,13 +756,29 @@ fn suspend_thread(server: &Server, (pid, caller_tid): (i32, i32), tid: i32) -> R
             .thread_mut(ThreadId(tid))
             .ok_or(Status::BAD_THREAD_ID)?;
         thread.stop = generation;
+        let was_suspended = thread.events.is_suspended();
         // Under the teams lock, as `resume_thread` takes the stop back: a
         // resume cannot fall between the mark and the record.
         thread.events.suspend();
-        (host, generation)
+        (host, generation, was_suspended)
     };
     // Signalled with no lock held.
-    send_order(&*host, Order::Stop(generation))
+    let sent = send_order(&*host, Order::Stop(generation));
+    if sent.is_err() {
+        // Not sent: the thread was not stopped, so nothing records a stop
+        // (or the call's own mark), or later suspensions would take it
+        // for stopped already. Only if no resume took the stop meanwhile.
+        let mut teams = server.teams();
+        if let Some(thread) = teams.thread_mut(ThreadId(tid))
+            && thread.stop == generation
+        {
+            thread.stop = 0;
+            if !was_suspended {
+                thread.events.resume();
+            }
+        }
+    }
+    sent
 }
 
 /// `resume_thread` (`thread.cpp:thread_resume_thread`, which sends
@@ -1056,9 +1079,69 @@ mod tests {
 
     use super::{
         args_from_cmdline, block_timeout, count_maps, forked_locked, is_user_address, linux_policy,
-        team_emptied_locked, thread_name, unlock_forked,
+        suspend_thread, team_emptied_locked, thread_name, unlock_forked,
     };
     use crate::sys::Policy;
+
+    /// A host handle whose first queued signal fails as a full queue
+    /// (`EAGAIN`) does, and whose later ones go out.
+    #[derive(Debug, Default)]
+    struct FullQueueOnce {
+        sent: std::sync::Mutex<Vec<u64>>,
+        failed: std::sync::atomic::AtomicBool,
+    }
+
+    impl hyclone_kernel::HostThread for FullQueueOnce {
+        fn ended(&self) -> bool {
+            false
+        }
+
+        fn signal(&self, _signal: i32) -> Result<(), Status> {
+            Ok(())
+        }
+
+        fn signal_value(&self, _signal: i32, value: u64) -> Result<(), Status> {
+            if !self.failed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return Err(Status::NO_MEMORY);
+            }
+            self.sent.lock().unwrap().push(value);
+            Ok(())
+        }
+    }
+
+    /// A stop that could not be sent is not recorded: the call fails, and
+    /// the next suspend_thread sends a stop again instead of taking the
+    /// thread for stopped already.
+    #[test]
+    fn a_stop_that_was_not_sent_is_not_recorded() {
+        let server = Server::new(1);
+        file_team(&server, 80);
+        let host = Arc::new(FullQueueOnce::default());
+        assert!(server.teams().add_host_thread(
+            TeamId(80),
+            ThreadId(81),
+            Arc::clone(&host) as Arc<dyn hyclone_kernel::HostThread>
+        ));
+        assert_eq!(
+            suspend_thread(&server, (80, 80), 81),
+            Err(Status::NO_MEMORY)
+        );
+        assert_eq!(server.teams().thread(ThreadId(81)).unwrap().stop, 0);
+        assert!(
+            !server
+                .teams()
+                .thread(ThreadId(81))
+                .unwrap()
+                .events
+                .is_suspended()
+        );
+        assert_eq!(suspend_thread(&server, (80, 80), 81), Ok(()));
+        assert_eq!(
+            host.sent.lock().unwrap().len(),
+            1,
+            "the second stop went out"
+        );
+    }
 
     /// The mapping `linux_policy` documents: never more real time than the
     /// user's own `RLIMIT_RTPRIO`, and none without it.

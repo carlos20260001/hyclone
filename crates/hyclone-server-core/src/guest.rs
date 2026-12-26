@@ -69,6 +69,9 @@ impl HostThread for KernelThread {
         .map_err(|_| Status::BAD_THREAD_ID)
     }
 
+    /// A full signal queue (`EAGAIN`) is `B_NO_MEMORY`, as
+    /// `signal.cpp:Signal::CreateQueuable` answers when a queued signal
+    /// cannot be had; anything else, the thread's end.
     fn signal_value(&self, signal: i32, value: u64) -> Result<(), Status> {
         let value = usize::try_from(value).map_err(|_| Status::BAD_THREAD_ID)?;
         match self {
@@ -76,7 +79,12 @@ impl HostThread for KernelThread {
             // By tid (`rt_tgsigqueueinfo`), with the window above.
             Self::ByTid { peer, tid } => peer.pidfd().send_thread_signal_value(*tid, signal, value),
         }
-        .map_err(|_| Status::BAD_THREAD_ID)
+        .map_err(|error| match error {
+            AuthError::Os { source, .. } if source.raw_os_error() == Some(libc::EAGAIN) => {
+                Status::NO_MEMORY
+            }
+            _ => Status::BAD_THREAD_ID,
+        })
     }
 }
 
