@@ -214,8 +214,12 @@ const _: () = {
 unsafe impl Plain for TeamInfoAbi {}
 
 impl TeamInfoAbi {
-    /// What a team reports: what it registered, with the server's own id
-    /// and counts of its threads that have not ended and of its images.
+    /// What a team reports: what it registered, with the server's own id,
+    /// counts of its threads that have not ended and of its images, and
+    /// the team's effective ids from the server's table
+    /// (`team.cpp:fill_team_info`: `info->uid = team->effective_uid`,
+    /// `info->gid = team->effective_gid`), not the ids its loader
+    /// registered.
     fn of(teams: &Teams, team: &Team) -> Self {
         let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         let info = &team.info;
@@ -228,8 +232,8 @@ impl TeamInfoAbi {
             debugger_nub_port: info.debugger_nub_port,
             argc: info.argc,
             args: info.args,
-            uid: info.uid,
-            gid: info.gid,
+            uid: team.ids.euid,
+            gid: team.ids.egid,
         }
     }
 

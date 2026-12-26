@@ -370,6 +370,27 @@ fn team_info_is_registered_by_the_team_and_walked() {
     assert_eq!(cookie, end);
 }
 
+/// A team reports its effective ids (team.cpp:fill_team_info: `info->uid =
+/// team->effective_uid`, `info->gid = team->effective_gid`), not the ids
+/// its loader registered: after `setreuid` and `setregid` to 1000, 1000.
+#[test]
+fn team_info_reports_the_effective_ids() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let mut info: haiku_team_info = zeroed();
+    info.team = i32::try_from(pid()).unwrap();
+    info.debugger_nub_thread = -1;
+    info.debugger_nub_port = -1;
+    info.uid = 0;
+    info.gid = 0;
+    assert_eq!(guest.call(Call::RegisterTeamInfo, &[address(&info)]), 0);
+    // Recorded only: no host addresses, so no host ids are asked for.
+    assert_eq!(guest.call(Call::Setreuid, &[-1, 1000, 0, 0, 0]), 0);
+    assert_eq!(guest.call(Call::Setregid, &[-1, 1001, 0, 0, 0]), 0);
+    let (status, seen) = guest.team_info(0);
+    assert_eq!((status, seen.uid, seen.gid), (0, 1000, 1001));
+}
+
 /// Walk cookies come from the guest: any value is a place to start from
 /// (team.cpp:_get_next_team_info takes a cookie below 1 as 1; thread.cpp:
 /// _get_next_thread_info falls back on the next greater id), the largest
