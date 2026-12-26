@@ -305,7 +305,7 @@ fn run(context: &Context) -> Transcript {
     let s = write(&mut g, 7, b"hello", 0, 0);
     t.status("write_port", s);
     // A real buffer of no bytes: an empty literal's address is dangling
-    // (1), below USER_BASE (port.cpp:_user_write_port_etc).
+    // (1), below any user address (port.cpp:_user_write_port_etc).
     let s = write(&mut g, 8, &b"hello"[..0], 0, 0);
     t.status("write_port: empty", s);
     let s = write(&mut g, 9, b"x", timeout, 0);

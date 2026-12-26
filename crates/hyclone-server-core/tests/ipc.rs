@@ -348,7 +348,7 @@ fn a_port_carries_messages_and_describes_itself() {
     let timeout = B_TIMEOUT;
     assert_eq!(guest.write_port(port, 7, b"hello", 0, 0), 0);
     // An empty message from a real buffer: an empty literal's address is
-    // dangling (1), below USER_BASE, which port.cpp:_user_write_port_etc
+    // dangling (1), below any user address, which port.cpp:_user_write_port_etc
     // refuses with B_BAD_ADDRESS whatever the size.
     assert_eq!(guest.write_port(port, 8, &b"hello"[..0], 0, 0), 0);
     // Full: no wait, then a short one.
@@ -530,7 +530,7 @@ fn a_negative_port_timeout_would_block() {
         err(B_WOULD_BLOCK)
     );
     // Empty messages from a real buffer (an empty literal's address is
-    // dangling, below USER_BASE: port.cpp:_user_write_port_etc).
+    // dangling, below any user address: port.cpp:_user_write_port_etc).
     let empty = &b"x"[..0];
     assert_eq!(guest.write_port(port, 1, empty, 0, 0), 0);
     assert_eq!(
@@ -560,7 +560,7 @@ fn an_oversized_message_is_refused_before_it_is_read() {
         guest.call(Call::WritePortEtc, &[port, 1, address(&small), -1, 0, 0]),
         err(B_BAD_VALUE)
     );
-    // Address 8 is below USER_BASE: port.cpp:_user_write_port_etc answers
+    // Address 8 is below any user address: port.cpp:_user_write_port_etc answers
     // B_BAD_ADDRESS before writev_port_etc looks at the size.
     assert_eq!(
         guest.call(Call::WritePortEtc, &[port, 1, 8, too_big, 0, 0]),
@@ -607,6 +607,77 @@ fn a_blocked_reader_wakes_on_write_and_on_delete() {
     thread::sleep(Duration::from_millis(50));
     assert_eq!(guest.call(Call::DeletePort, &[port]), 0);
     assert_eq!(reader.join().unwrap(), (2, 42, err(B_BAD_PORT_ID)));
+}
+
+/// The highest address the system's kernel takes from userland
+/// (`USER_TOP`, arch/x86/arch_kernel.h), which a host's main-thread stack
+/// can lie above.
+const SYSTEM_USER_TOP: usize = 0x7fff_ffdf_ffff;
+
+/// Set in the child that [`a_port_message_can_come_from_the_main_stack`]
+/// runs without address randomisation.
+const STACK_CHILD: &str = "HYCLONE_IPC_STACK_CHILD";
+
+/// The end of this process's main-thread stack (`[stack]` in
+/// /proc/self/maps).
+fn main_stack_end() -> usize {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let line = maps.lines().find(|line| line.ends_with("[stack]")).unwrap();
+    let range = line.split(' ').next().unwrap();
+    let (_, end) = range.split_once('-').unwrap();
+    usize::from_str_radix(end, 16).unwrap()
+}
+
+/// Writes a message from the last bytes of the main thread's stack (the
+/// environment strings, readable): the guest's memory is laid out by
+/// Linux, so its user addresses go up to TASK_SIZE, past the system's
+/// USER_TOP. Returns the stack's end.
+fn write_from_the_main_stack() -> usize {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let port = guest.create_port(1, b"stack");
+    let end = main_stack_end();
+    let buffer = i64::try_from(end - 8).unwrap();
+    assert_eq!(
+        guest.call(Call::WritePortEtc, &[port, 1, buffer, 8, 0, 0]),
+        0,
+        "a buffer at {:#x}",
+        end - 8
+    );
+    end
+}
+
+/// A buffer on the main thread's stack is accepted, here and in a child
+/// without address randomisation (`setarch -R`), whose stack ends at
+/// TASK_SIZE, above the system's USER_TOP. Where `setarch -R` cannot run
+/// (a seccomp profile refusing the personality change), only this
+/// process's own stack is tried, and the test says so.
+#[test]
+fn a_port_message_can_come_from_the_main_stack() {
+    let end = write_from_the_main_stack();
+    if std::env::var_os(STACK_CHILD).is_some() {
+        assert!(end > SYSTEM_USER_TOP, "stack end {end:#x}, randomised?");
+        return;
+    }
+    let setarch = std::process::Command::new("setarch")
+        .args(["-R", "true"])
+        .status();
+    if !setarch.is_ok_and(|status| status.success()) {
+        eprintln!("setarch -R cannot run here: tried this process's stack only");
+        return;
+    }
+    let child = std::process::Command::new("setarch")
+        .arg("-R")
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_port_message_can_come_from_the_main_stack",
+            "--test-threads=1",
+        ])
+        .env(STACK_CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(child.success(), "the child without randomisation: {child}");
 }
 
 #[test]

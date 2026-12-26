@@ -18,7 +18,11 @@
 //! `cfg(fuzzing)` (and asserts [`crate::fuzzing::SIMULATED_GUESTS`] is
 //! `false`), so a release server has no way to reach a simulated guest.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use hyclone_auth::{AuthError, ThreadHandle};
 use hyclone_kernel::{HostThread, Status, Timeout};
@@ -114,24 +118,41 @@ pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>,
     peer.claim_thread(tid)
 }
 
-/// The lowest userland address, as the system's kernel has it for x86_64
-/// (`USER_BASE`, arch/x86/arch_kernel.h).
-pub(crate) const USER_BASE: usize = 0x10_0000;
+/// The lowest address Linux maps for a process when
+/// `/proc/sys/vm/mmap_min_addr` cannot be read: its usual default.
+const DEFAULT_MMAP_MIN_ADDR: usize = 0x1_0000;
 
-/// The highest userland address (`USER_TOP`, arch/x86/arch_kernel.h:
-/// `USER_BASE + USER_SIZE - 1`, with `USER_SIZE` 0x800000000000 less
-/// 0x200000 and `USER_BASE`).
-pub(crate) const USER_TOP: usize = USER_BASE + (0x8000_0000_0000 - (0x20_0000 + USER_BASE)) - 1;
+/// One past the highest user-space address of an x86_64 host process
+/// (Linux's `TASK_SIZE` with 4-level paging, `TASK_SIZE_MAX`).
+pub(crate) const TASK_SIZE: usize = 0x7fff_ffff_f000;
 
-/// Whether a guest pointer is a userland address, as the kernel's
-/// `IS_USER_ADDRESS` (kernel.h) checks a syscall's pointers before it
-/// touches them: below `USER_BASE` or above `USER_TOP` is `B_BAD_ADDRESS`.
+/// The lowest address a guest can have mapped: the host's
+/// `vm.mmap_min_addr`, read once, and never below 1, so NULL is refused.
+fn mmap_min_addr() -> usize {
+    static MIN: OnceLock<usize> = OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(DEFAULT_MMAP_MIN_ADDR)
+            .max(1)
+    })
+}
+
+/// Whether a guest pointer can be a userland address, the check the
+/// kernel's `IS_USER_ADDRESS` (kernel.h) makes before a syscall touches a
+/// pointer; refused, it is `B_BAD_ADDRESS`.
 ///
-/// This is an extra refusal, made before the call looks at anything else;
-/// it does not replace the copy's own checks (`process_vm_readv` and
-/// `process_vm_writev` still refuse what the guest has not mapped).
-pub(crate) const fn is_user_address(address: usize) -> bool {
-    USER_BASE <= address && address <= USER_TOP
+/// A guest's memory is a host process's, laid out by Linux, not the
+/// system's `USER_BASE..=USER_TOP` (arch/x86/arch_kernel.h), which would
+/// refuse the main thread's stack just below `TASK_SIZE`. So the bounds are
+/// the host's: NULL and anything below `vm.mmap_min_addr`, or at or above
+/// `TASK_SIZE`, can never be mapped and are refused. For any other address
+/// this is no answer: it is an extra refusal, made before the call looks
+/// at anything else, and the copy's own checks stay (`process_vm_readv`
+/// and `process_vm_writev` refuse what the guest has not mapped).
+pub(crate) fn is_user_address(address: usize) -> bool {
+    mmap_min_addr() <= address && address < TASK_SIZE
 }
 
 /// Whether `server` serves simulated guests: never, outside tests and fuzz
@@ -201,4 +222,25 @@ pub(crate) fn set_scheduler(server: &Server, tid: i32, policy: Policy) -> io::Re
         return Ok(());
     }
     crate::sys::set_scheduler(tid, policy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TASK_SIZE, is_user_address, mmap_min_addr};
+
+    /// The host's bounds, not the system's USER_BASE..=USER_TOP: the top
+    /// page of a main thread's stack without address randomisation is
+    /// accepted.
+    #[test]
+    fn user_addresses_are_the_hosts() {
+        let min = mmap_min_addr();
+        assert!(min >= 1);
+        assert!(!is_user_address(0));
+        assert!(!is_user_address(min - 1));
+        assert!(is_user_address(min));
+        assert!(is_user_address(0x7fff_ffff_e000));
+        assert!(is_user_address(TASK_SIZE - 1));
+        assert!(!is_user_address(TASK_SIZE));
+        assert!(!is_user_address(usize::MAX));
+    }
 }

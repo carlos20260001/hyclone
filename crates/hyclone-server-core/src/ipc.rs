@@ -966,7 +966,7 @@ mod tests {
         use super::super::{MAX_MESSAGE_SIZE, PortInfoAbi, dispatch};
         use crate::{guest::Peer, server::Server, simulated::Simulated};
 
-        /// Where the guest's memory starts: in userland (above `USER_BASE`).
+        /// Where the guest's memory starts: above `vm.mmap_min_addr`.
         const BASE: usize = 0x20_0000;
         /// Offsets in the memory: a name, a cookie and a port info.
         const NAME: usize = 0;
@@ -1115,7 +1115,7 @@ mod tests {
                 guest.call(Call::FindPort, &[at(MEMORY - 2), 3]),
                 code(Status::BAD_ADDRESS)
             );
-            // Below USER_BASE, and NULL.
+            // Below vm.mmap_min_addr, and NULL.
             assert_eq!(
                 guest.call(Call::FindPort, &[8, 3]),
                 code(Status::BAD_ADDRESS)
