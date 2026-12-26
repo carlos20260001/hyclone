@@ -618,6 +618,10 @@ const SYSTEM_USER_TOP: usize = 0x7fff_ffdf_ffff;
 /// runs without address randomisation.
 const STACK_CHILD: &str = "HYCLONE_IPC_STACK_CHILD";
 
+/// Set to 1 where `setarch -R` cannot run, to accept
+/// [`a_port_message_can_come_from_the_main_stack`] without its child.
+const NO_PERSONALITY: &str = "HYCLONE_NO_PERSONALITY";
+
 /// The end of this process's main-thread stack (`[stack]` in
 /// /proc/self/maps).
 fn main_stack_end() -> usize {
@@ -649,9 +653,14 @@ fn write_from_the_main_stack() -> usize {
 
 /// A buffer on the main thread's stack is accepted, here and in a child
 /// without address randomisation (`setarch -R`), whose stack ends at
-/// TASK_SIZE, above the system's USER_TOP. Where `setarch -R` cannot run
-/// (a seccomp profile refusing the personality change), only this
-/// process's own stack is tried, and the test says so.
+/// TASK_SIZE, above the system's USER_TOP.
+///
+/// Where `setarch -R` cannot run (podman's default seccomp profile refuses
+/// `personality(ADDR_NO_RANDOMIZE)`), the test fails: the case it is for
+/// did not run. `tools/run-checks.sh stack` runs it with a profile that
+/// allows the call. Setting [`NO_PERSONALITY`] to 1 accepts the shorter
+/// test, this process's own stack only; nothing sets it for the gates or
+/// CI.
 #[test]
 fn a_port_message_can_come_from_the_main_stack() {
     let end = write_from_the_main_stack();
@@ -663,7 +672,13 @@ fn a_port_message_can_come_from_the_main_stack() {
         .args(["-R", "true"])
         .status();
     if !setarch.is_ok_and(|status| status.success()) {
-        eprintln!("setarch -R cannot run here: tried this process's stack only");
+        assert!(
+            std::env::var_os(NO_PERSONALITY).is_some_and(|value| value == "1"),
+            "setarch -R cannot run here (is personality(ADDR_NO_RANDOMIZE) refused \
+             by a seccomp profile?), so a stack above the system's USER_TOP was not \
+             tried. Run tools/run-checks.sh stack, or set {NO_PERSONALITY}=1 to try \
+             this process's own stack only."
+        );
         return;
     }
     let child = std::process::Command::new("setarch")
