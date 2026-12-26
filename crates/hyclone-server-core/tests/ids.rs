@@ -356,3 +356,27 @@ fn root_switches_ids_freely() {
         i64::from(B_NOT_ALLOWED)
     );
 }
+
+/// usergroup.cpp:_user_setgroups: a team whose effective user is not
+/// root is refused (EPERM, B_NOT_ALLOWED) before anything, and keeps its
+/// groups.
+#[test]
+fn a_team_that_is_not_root_cannot_set_its_groups() {
+    let harness = Harness::new();
+    let mut client = harness.client();
+    let groups: [u32; 1] = [7];
+    assert_eq!(client.call(Call::Setgroups, &[1, address(&groups), 0]), 0);
+    assert_eq!(client.call(Call::Getgroups, &[0, 0]), 1);
+    assert_eq!(client.call(Call::Setreuid, &[1000, -1, 1, 0, 0]), 0);
+    let root: [u32; 1] = [0];
+    let mut host = [0i64; 1];
+    for host_list in [0, address_mut(&mut host)] {
+        assert_eq!(
+            client.call(Call::Setgroups, &[1, address(&root), host_list]),
+            i64::from(B_NOT_ALLOWED)
+        );
+    }
+    let mut now = [0u32; 1];
+    assert_eq!(client.call(Call::Getgroups, &[1, address_mut(&mut now)]), 1);
+    assert_eq!(now, [7]);
+}

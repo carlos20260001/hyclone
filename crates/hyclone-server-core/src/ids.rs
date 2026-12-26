@@ -295,6 +295,11 @@ fn setgroups(
     list: i64,
     host_list: i64,
 ) -> Result<i64, Status> {
+    // usergroup.cpp:_user_setgroups: only a team whose effective user is
+    // root, before anything else (EPERM).
+    if team_ids(server, pid)?.euid != 0 {
+        return Err(Status::NOT_ALLOWED);
+    }
     if count > MAX_GROUPS {
         return Err(Status::BAD_VALUE);
     }
