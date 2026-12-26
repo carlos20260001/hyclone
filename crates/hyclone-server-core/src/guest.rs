@@ -114,6 +114,26 @@ pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>,
     peer.claim_thread(tid)
 }
 
+/// The lowest userland address, as the system's kernel has it for x86_64
+/// (`USER_BASE`, arch/x86/arch_kernel.h).
+pub(crate) const USER_BASE: usize = 0x10_0000;
+
+/// The highest userland address (`USER_TOP`, arch/x86/arch_kernel.h:
+/// `USER_BASE + USER_SIZE - 1`, with `USER_SIZE` 0x800000000000 less
+/// 0x200000 and `USER_BASE`).
+pub(crate) const USER_TOP: usize = USER_BASE + (0x8000_0000_0000 - (0x20_0000 + USER_BASE)) - 1;
+
+/// Whether a guest pointer is a userland address, as the kernel's
+/// `IS_USER_ADDRESS` (kernel.h) checks a syscall's pointers before it
+/// touches them: below `USER_BASE` or above `USER_TOP` is `B_BAD_ADDRESS`.
+///
+/// This is an extra refusal, made before the call looks at anything else;
+/// it does not replace the copy's own checks (`process_vm_readv` and
+/// `process_vm_writev` still refuse what the guest has not mapped).
+pub(crate) const fn is_user_address(address: usize) -> bool {
+    USER_BASE <= address && address <= USER_TOP
+}
+
 /// Whether `server` serves simulated guests: never, outside tests and fuzz
 /// builds.
 #[cfg(not(any(test, fuzzing)))]

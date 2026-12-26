@@ -32,9 +32,11 @@
 //! - A semaphore count above `INT32_MAX`, and a `release_sem_etc` count of
 //!   0, are `B_BAD_VALUE`, as on the system; the C++ server turns the first
 //!   into a negative count and accepts the second.
-//! - `get_next_port_info` reports a team's last port: the C++ server skips
-//!   it when the cookie equals its id, which the previous call's cookie
-//!   (`id + 1`) does whenever two ports have consecutive ids.
+//! - `get_next_port_info` walks the team's port list by index, as the
+//!   system's kernel does, and so reports a team's last port: the C++
+//!   server's cookie is an id, and it skips the last port when the cookie
+//!   equals its id, which the previous call's cookie (`id + 1`) does
+//!   whenever two ports have consecutive ids.
 //! - Deleting one of two ports with the same name leaves the other findable
 //!   (the C++ name map forgets the name altogether).
 //! - Since C3, as the system's kernel: port reads on a closed, empty port
@@ -80,6 +82,13 @@ pub(crate) struct Objects {
     /// Port ids by name. Names need not be unique; `find_port` gives the
     /// lowest id, which is the first created until ids wrap.
     port_names: HashMap<Vec<u8>, BTreeSet<i32>>,
+    /// By port id, when the port joined its owner's port list: the order
+    /// of the kernel's `Team::port_list`, to which `create_port` and
+    /// `set_port_owner` append (port.cpp, `list_add_item`), and which
+    /// `get_next_port_info` walks.
+    joined: HashMap<i32, u64>,
+    /// The next value for `joined`.
+    next_join: u64,
     semaphores: IdTable<Arc<Semaphore>>,
 }
 
@@ -88,7 +97,16 @@ impl Objects {
         let name = port.name();
         let id = self.ports.add(port)?;
         self.port_names.entry(name).or_default().insert(id);
+        self.rejoin(id);
         Some(id)
+    }
+
+    /// Puts port `id` at the end of its owner's port list, as
+    /// port.cpp:create_port and set_port_owner do.
+    fn rejoin(&mut self, id: i32) {
+        self.joined.insert(id, self.next_join);
+        // A u64 counted up once per port created or given cannot wrap.
+        self.next_join = self.next_join.saturating_add(1);
     }
 
     pub(crate) fn port(&self, id: i32) -> Option<Arc<Port>> {
@@ -97,6 +115,7 @@ impl Objects {
 
     pub(crate) fn remove_port(&mut self, id: i32) -> Option<Arc<Port>> {
         let port = self.ports.remove(id)?;
+        self.joined.remove(&id);
         if let Entry::Occupied(mut ids) = self.port_names.entry(port.name()) {
             ids.get_mut().remove(&id);
             if ids.get().is_empty() {
@@ -110,23 +129,33 @@ impl Objects {
     /// checks).
     #[cfg(any(test, fuzzing))]
     pub(crate) fn is_empty(&self) -> bool {
-        self.ports.is_empty() && self.port_names.is_empty() && self.semaphores.is_empty()
+        self.ports.is_empty()
+            && self.port_names.is_empty()
+            && self.joined.is_empty()
+            && self.semaphores.is_empty()
     }
 
     pub(crate) fn find_port(&self, name: &[u8]) -> Option<i32> {
         self.port_names.get(name)?.first().copied()
     }
 
-    /// The first port `team` owns with an id of at least `from`.
-    fn next_port_of(&self, team: i32, from: i32) -> Option<(i32, Arc<Port>)> {
-        let mut after = from.checked_sub(1)?;
-        while let Some((id, port)) = self.ports.next_after(after) {
-            if port.owner() == team {
-                return Some((id, Arc::clone(port)));
-            }
-            after = id;
+    /// The port at `index` in `team`'s port list, counting its open ports
+    /// only, as port.cpp:_get_next_port_info walks `Team::port_list`
+    /// (skipping `is_port_closed` ones). A negative index, or one past the
+    /// end, matches nothing.
+    fn team_port_at(&self, team: i32, index: i32) -> Option<(i32, Arc<Port>)> {
+        let index = usize::try_from(index).ok()?;
+        let mut list: Vec<(u64, i32, &Arc<Port>)> = self
+            .ports
+            .iter()
+            .filter(|(_, port)| port.owner() == team && !port.is_closed())
+            .filter_map(|(id, port)| Some((*self.joined.get(&id)?, id, port)))
+            .collect();
+        if index >= list.len() {
+            return None;
         }
-        None
+        let (_, &mut (_, id, port), _) = list.select_nth_unstable_by_key(index, |entry| entry.0);
+        Some((id, Arc::clone(port)))
     }
 
     pub(crate) fn semaphore(&self, id: i32) -> Option<Arc<Semaphore>> {
@@ -642,14 +671,24 @@ fn delete_port(server: &Server, id: i32) -> Result<(), Status> {
     Ok(())
 }
 
-/// The name is compared whole: a length beyond what a port keeps, or a
-/// NUL inside it, matches nothing (the C++ server compares its whole
-/// buffer too).
+/// As port.cpp:_user_find_port: a NULL name is `B_BAD_VALUE`, one outside
+/// userland `B_BAD_ADDRESS`, and the name is copied as `user_strlcpy`
+/// copies it into a `char[B_OS_NAME_LENGTH]`: at most [`MAX_NAME`] bytes,
+/// ending at its first NUL. The guest gives the name's length, and no more
+/// than that is read; a buffer the guest has not mapped is `B_BAD_ADDRESS`.
+/// (The C++ server compares the whole buffer, so a NUL in it, or a long
+/// name, matches nothing.)
 fn find_port(server: &Server, pid: i32, name: i64, length: i64) -> Result<i64, Status> {
-    if size(length) > MAX_NAME {
-        return Err(Status::NAME_NOT_FOUND);
+    if name == 0 {
+        return Err(Status::BAD_VALUE);
     }
-    let name = read_name(&caller(server, pid)?, name, length)?;
+    if !guest::is_user_address(size(name)) {
+        return Err(Status::BAD_ADDRESS);
+    }
+    let mut name = read_name(&caller(server, pid)?, name, length)?;
+    if let Some(end) = name.iter().position(|&byte| byte == 0) {
+        name.truncate(end);
+    }
     let id = server
         .objects()
         .find_port(&name)
@@ -662,9 +701,11 @@ fn get_port_info(server: &Server, pid: i32, id: i32, address: i64) -> Result<(),
     write(&caller(server, pid)?, address, &info)
 }
 
-/// Iterates `team`'s ports by cookie: the cookie is the next id to look
-/// at, written back after each port found, and -1 (with `B_BAD_VALUE`)
-/// when there is none.
+/// Iterates `team`'s ports by cookie, as port.cpp:_user_get_next_port_info:
+/// a NULL cookie or info is `B_BAD_VALUE` and one outside userland
+/// `B_BAD_ADDRESS`, before anything else; the cookie is then read, given
+/// to [`next_port_info`], and copied back whatever it answered, and the
+/// info is written only on success.
 fn get_next_port_info(
     server: &Server,
     pid: i32,
@@ -672,24 +713,50 @@ fn get_next_port_info(
     cookie: i64,
     address: i64,
 ) -> Result<(), Status> {
+    if cookie == 0 || address == 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    if !guest::is_user_address(size(cookie)) || !guest::is_user_address(size(address)) {
+        return Err(Status::BAD_ADDRESS);
+    }
+    let process = caller(server, pid)?;
+    let mut index: i32 = process
+        .read(RemotePtr::new(size(cookie)))
+        .map_err(|_| Status::BAD_ADDRESS)?;
+    let found = next_port_info(server, pid, team, &mut index);
+    write(&process, cookie, &index)?;
+    write(&process, address, &found?)
+}
+
+/// port.cpp:_get_next_port_info: `B_BAD_VALUE` for a negative team,
+/// `B_BAD_TEAM_ID` for none (`Team::Get`, where `B_CURRENT_TEAM`, 0, is the
+/// caller's), then the open port at index `cookie` in the team's port
+/// list, with the cookie one past it. No port at that index (a negative
+/// cookie, or the end of the list) is `B_BAD_PORT_ID`, and the cookie is
+/// left as it was.
+fn next_port_info(
+    server: &Server,
+    pid: i32,
+    team: i32,
+    cookie: &mut i32,
+) -> Result<PortInfoAbi, Status> {
+    if team < 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    let team = if team == 0 { pid } else { team };
     if server.teams().team(TeamId(team)).is_none() {
         return Err(Status::BAD_TEAM_ID);
     }
-    let process = caller(server, pid)?;
-    let from: i32 = process
-        .read(RemotePtr::new(size(cookie)))
-        .map_err(|_| Status::BAD_ADDRESS)?;
-    if from < 0 {
-        return Err(Status::BAD_VALUE);
-    }
-    let found = server.objects().next_port_of(team, from);
-    let Some((id, port)) = found else {
-        write(&process, cookie, &-1i32)?;
-        return Err(Status::BAD_VALUE);
-    };
-    write(&process, address, &PortInfoAbi::new(id, &port.info()))?;
-    // After the last possible id there is nothing more: -1 ends the walk.
-    write(&process, cookie, &id.checked_add(1).unwrap_or(-1))
+    let (id, port) = server
+        .objects()
+        .team_port_at(team, *cookie)
+        .ok_or(Status::BAD_PORT_ID)?;
+    // A port at the index means the index is below the number of ports,
+    // so this cannot overflow; were it to, the walk ends as at its end.
+    let next = cookie.checked_add(1).ok_or(Status::BAD_PORT_ID)?;
+    let info = PortInfoAbi::new(id, &port.info());
+    *cookie = next;
+    Ok(info)
 }
 
 /// Gives a port to another team. The teams lock is held while the owner
@@ -705,7 +772,18 @@ fn set_port_owner(server: &Server, id: i32, team: i32) -> Result<(), Status> {
     if teams.team(TeamId(team)).is_none() {
         return Err(Status::BAD_TEAM_ID);
     }
-    port.set_owner(team);
+    // port.cpp:set_port_owner moves the port to the end of the new team's
+    // port list, and only when the team changes (teams → objects order).
+    if port.owner() != team {
+        let mut objects = server.objects();
+        port.set_owner(team);
+        if objects
+            .port(id)
+            .is_some_and(|known| Arc::ptr_eq(&known, &port))
+        {
+            objects.rejoin(id);
+        }
+    }
     Ok(())
 }
 
@@ -717,13 +795,25 @@ fn write_port_etc(
     (buffer, length): (i64, usize),
     timeout: Timeout,
 ) -> Result<(), Status> {
-    let port = port(server, id)?;
-    // A race with close_port is harmless: the write checks again.
-    if port.is_closed() {
+    // port.cpp:_user_write_port_etc checks the buffer pointer first: NULL
+    // with a size is B_BAD_VALUE, and one outside userland B_BAD_ADDRESS.
+    if buffer == 0 && length != 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    if buffer != 0 && !guest::is_user_address(size(buffer)) {
+        return Err(Status::BAD_ADDRESS);
+    }
+    // Then port.cpp:writev_port_etc: a negative id, the size, the port.
+    if id < 0 {
         return Err(Status::BAD_PORT_ID);
     }
     if length > MAX_MESSAGE_SIZE {
         return Err(Status::BAD_VALUE);
+    }
+    let port = port(server, id)?;
+    // A race with close_port is harmless: the write checks again.
+    if port.is_closed() {
+        return Err(Status::BAD_PORT_ID);
     }
     let mut data = vec![0; length];
     caller(server, pid)?
@@ -813,6 +903,9 @@ mod tests {
         assert!(objects.port_names.is_empty());
     }
 
+    /// The walk's cookie is an index into the team's port list
+    /// (port.cpp:_get_next_port_info), no longer a port id: the team's
+    /// ports are at 0 and 1, and the other team's at its own 0.
     #[test]
     fn a_team_walk_includes_consecutive_last_ports() {
         let mut objects = Objects::default();
@@ -825,10 +918,28 @@ mod tests {
         let b = objects
             .add_port(Arc::new(Port::new(1, 1, "b").unwrap()))
             .unwrap();
-        assert_eq!(objects.next_port_of(1, 0).map(|(id, _)| id), Some(a));
-        assert_eq!(objects.next_port_of(1, a + 1).map(|(id, _)| id), Some(b));
-        assert_eq!(objects.next_port_of(1, b + 1).map(|(id, _)| id), None);
-        assert_eq!(objects.next_port_of(2, 0).map(|(id, _)| id), Some(other));
+        assert_eq!(objects.team_port_at(1, 0).map(|(id, _)| id), Some(a));
+        assert_eq!(objects.team_port_at(1, 1).map(|(id, _)| id), Some(b));
+        assert_eq!(objects.team_port_at(1, 2).map(|(id, _)| id), None);
+        assert_eq!(objects.team_port_at(2, 0).map(|(id, _)| id), Some(other));
+    }
+
+    /// port.cpp:_get_next_port_info counts open ports only, in list order,
+    /// and matches no negative or huge index.
+    #[test]
+    fn a_team_walk_skips_closed_ports_and_refuses_odd_indexes() {
+        let mut objects = Objects::default();
+        let a = Arc::new(Port::new(1, 1, "a").unwrap());
+        objects.add_port(Arc::clone(&a)).unwrap();
+        let b = objects
+            .add_port(Arc::new(Port::new(1, 1, "b").unwrap()))
+            .unwrap();
+        a.close().unwrap();
+        assert_eq!(objects.team_port_at(1, 0).map(|(id, _)| id), Some(b));
+        assert!(objects.team_port_at(1, 1).is_none());
+        assert!(objects.team_port_at(1, -1).is_none());
+        assert!(objects.team_port_at(1, i32::MIN).is_none());
+        assert!(objects.team_port_at(1, i32::MAX).is_none());
     }
 
     #[test]
@@ -842,5 +953,252 @@ mod tests {
         assert_eq!((ports.len(), sems.len()), (1, 0));
         assert_eq!(objects.find_port(b"mine"), None);
         assert_eq!(objects.find_port(b"theirs"), Some(theirs));
+    }
+
+    /// The servercalls themselves, on a simulated guest.
+    mod calls {
+        use std::sync::Arc;
+
+        use hyclone_auth::{Ids, Plain, RemotePtr};
+        use hyclone_kernel::{GuestIds, Status, TeamId, ThreadId, Wait};
+        use hyclone_proto::ServercallId as Call;
+
+        use super::super::{MAX_MESSAGE_SIZE, PortInfoAbi, dispatch};
+        use crate::{guest::Peer, server::Server, simulated::Simulated};
+
+        /// Where the guest's memory starts: in userland (above `USER_BASE`).
+        const BASE: usize = 0x20_0000;
+        /// Offsets in the memory: a name, a cookie and a port info.
+        const NAME: usize = 0;
+        const COOKIE: usize = 64;
+        const INFO: usize = 128;
+        const MEMORY: usize = 4096;
+
+        const PID: i32 = 7;
+
+        struct Guest {
+            server: Server,
+            process: Arc<Simulated>,
+        }
+
+        fn at(offset: usize) -> i64 {
+            i64::try_from(BASE + offset).unwrap()
+        }
+
+        fn code(status: Status) -> i64 {
+            i64::from(status.code())
+        }
+
+        impl Guest {
+            fn new() -> Self {
+                let server = Server::simulated(1);
+                let ids = Ids {
+                    uid: 0,
+                    euid: 0,
+                    gid: 0,
+                    egid: 0,
+                };
+                let process = Arc::new(Simulated::new(
+                    (PID, None),
+                    vec![PID],
+                    ids,
+                    (BASE, vec![0; MEMORY]),
+                    None,
+                ));
+                server.registry.world().unwrap().spawn(Arc::clone(&process));
+                server
+                    .registry
+                    .attach(&Peer::Simulated(Arc::clone(&process)))
+                    .unwrap();
+                {
+                    let mut teams = server.teams();
+                    teams.add_team(TeamId(PID), GuestIds::default());
+                    teams.add_thread(TeamId(PID), ThreadId(PID));
+                }
+                Self { server, process }
+            }
+
+            fn call(&self, call: Call, args: &[i64]) -> i64 {
+                let mut words = [0; 6];
+                words[..args.len()].copy_from_slice(args);
+                let wait = Wait::new(&self.server.workers);
+                match dispatch(&self.server, PID, wait, call, words).unwrap() {
+                    Ok(value) => value,
+                    Err(status) => code(status),
+                }
+            }
+
+            fn put(&self, offset: usize, bytes: &[u8]) {
+                self.process.write_bytes(BASE + offset, bytes).unwrap();
+            }
+
+            fn get<T: Plain>(&self, offset: usize) -> T {
+                let process = self.server.registry.handle(PID).unwrap();
+                process.read(RemotePtr::new(BASE + offset)).unwrap()
+            }
+
+            fn create_port(&self, name: &[u8]) -> i64 {
+                self.put(NAME, name);
+                let length = i64::try_from(name.len()).unwrap();
+                let port = self.call(Call::CreatePort, &[1, at(NAME), length]);
+                assert!(port >= 0, "create_port {name:?}: {port:#x}");
+                port
+            }
+
+            fn find_port(&self, name: &[u8], length: i64) -> i64 {
+                self.put(NAME, name);
+                self.call(Call::FindPort, &[at(NAME), length])
+            }
+
+            /// One step of the walk: its status and the cookie after it.
+            fn next(&self, team: i64, cookie: i32) -> (i64, i32) {
+                self.put(COOKIE, &cookie.to_ne_bytes());
+                let status = self.call(Call::GetNextPortInfo, &[team, at(COOKIE), at(INFO)]);
+                (status, self.get(COOKIE))
+            }
+
+            fn walk(&self, team: i64) -> Vec<i64> {
+                let mut found = Vec::new();
+                let mut cookie = 0;
+                loop {
+                    let (status, next) = self.next(team, cookie);
+                    if status != 0 {
+                        assert_eq!(status, code(Status::BAD_PORT_ID));
+                        assert_eq!(next, cookie, "the end leaves the cookie");
+                        return found;
+                    }
+                    found.push(i64::from(self.get::<PortInfoAbi>(INFO).port));
+                    assert_eq!(next, cookie + 1);
+                    cookie = next;
+                }
+            }
+        }
+
+        /// port.cpp:_user_find_port: user_strlcpy into a
+        /// char[B_OS_NAME_LENGTH] keeps 31 bytes, ending at the first NUL.
+        #[test]
+        fn find_port_copies_the_name_as_user_strlcpy_does() {
+            let guest = Guest::new();
+            let limit = [b'n'; 31];
+            let port = guest.create_port(&limit);
+            // At the limit, with no NUL in the buffer.
+            assert_eq!(guest.find_port(&limit, 31), port);
+            // Longer, with no NUL: cut to the 31 bytes.
+            assert_eq!(guest.find_port(&[b'n'; 40], 40), port);
+            // One byte short is another name.
+            assert_eq!(
+                guest.find_port(&limit[..30], 30),
+                code(Status::NAME_NOT_FOUND)
+            );
+            // A NUL ends the name, whatever follows it.
+            let short = guest.create_port(b"box");
+            assert_eq!(guest.find_port(b"box\0junk", 8), short);
+            // Only the given length is read: a buffer that ends at the end
+            // of the guest's memory is found without reading past it.
+            let end = MEMORY - 3;
+            guest.put(end, b"box");
+            assert_eq!(guest.call(Call::FindPort, &[at(end), 3]), short);
+        }
+
+        #[test]
+        fn find_port_refuses_bad_names() {
+            let guest = Guest::new();
+            guest.create_port(b"box");
+            // Unmapped, in userland: the copy fails.
+            let unmapped = at(MEMORY + 4096);
+            assert_eq!(
+                guest.call(Call::FindPort, &[unmapped, 3]),
+                code(Status::BAD_ADDRESS)
+            );
+            // Running off the end of the guest's memory.
+            assert_eq!(
+                guest.call(Call::FindPort, &[at(MEMORY - 2), 3]),
+                code(Status::BAD_ADDRESS)
+            );
+            // Below USER_BASE, and NULL.
+            assert_eq!(
+                guest.call(Call::FindPort, &[8, 3]),
+                code(Status::BAD_ADDRESS)
+            );
+            assert_eq!(guest.call(Call::FindPort, &[0, 3]), code(Status::BAD_VALUE));
+        }
+
+        /// port.cpp:_get_next_port_info walks Team::port_list by index;
+        /// set_port_owner appends the port to the new team's list.
+        #[test]
+        fn the_walk_follows_the_team_port_list() {
+            let guest = Guest::new();
+            let other = PID + 1;
+            guest
+                .server
+                .teams()
+                .add_team(TeamId(other), GuestIds::default());
+            let a = guest.create_port(b"a");
+            let b = guest.create_port(b"b");
+            assert_eq!(guest.walk(i64::from(PID)), [a, b]);
+            // B_CURRENT_TEAM is the caller's (team.cpp:Team::Get).
+            assert_eq!(guest.walk(0), [a, b]);
+            // Away and back: a is now at the end.
+            assert_eq!(guest.call(Call::SetPortOwner, &[a, i64::from(other)]), 0);
+            assert_eq!(guest.walk(i64::from(other)), [a]);
+            assert_eq!(guest.call(Call::SetPortOwner, &[a, i64::from(PID)]), 0);
+            assert_eq!(guest.walk(i64::from(PID)), [b, a]);
+            // Giving a port to its own team leaves it where it is.
+            assert_eq!(guest.call(Call::SetPortOwner, &[b, i64::from(PID)]), 0);
+            assert_eq!(guest.walk(i64::from(PID)), [b, a]);
+            // A closed port is no longer counted.
+            assert_eq!(guest.call(Call::ClosePort, &[b]), 0);
+            assert_eq!(guest.walk(i64::from(PID)), [a]);
+        }
+
+        /// The cookie is the guest's: no value of it loops or overflows.
+        #[test]
+        fn the_walk_refuses_any_cookie_past_the_list() {
+            let guest = Guest::new();
+            guest.create_port(b"a");
+            for cookie in [1, 2, i32::MAX - 1, i32::MAX, -1, i32::MIN] {
+                assert_eq!(
+                    guest.next(i64::from(PID), cookie),
+                    (code(Status::BAD_PORT_ID), cookie),
+                    "cookie {cookie}"
+                );
+            }
+        }
+
+        /// port.cpp:_user_get_next_port_info checks its pointers before
+        /// the team; _get_next_port_info a negative team before looking.
+        #[test]
+        fn the_walk_checks_pointers_then_the_team() {
+            let guest = Guest::new();
+            let none = i64::from(PID + 1000);
+            let call =
+                |team, cookie, info| guest.call(Call::GetNextPortInfo, &[team, cookie, info]);
+            assert_eq!(call(none, at(COOKIE), 0), code(Status::BAD_VALUE));
+            assert_eq!(call(none, 0, at(INFO)), code(Status::BAD_VALUE));
+            assert_eq!(call(none, 8, at(INFO)), code(Status::BAD_ADDRESS));
+            assert_eq!(call(none, at(COOKIE), 8), code(Status::BAD_ADDRESS));
+            assert_eq!(call(none, at(COOKIE), at(INFO)), code(Status::BAD_TEAM_ID));
+            assert_eq!(call(-1, at(COOKIE), at(INFO)), code(Status::BAD_VALUE));
+        }
+
+        /// port.cpp:_user_write_port_etc checks the buffer pointer before
+        /// writev_port_etc checks the port and the size.
+        #[test]
+        fn write_port_checks_the_buffer_pointer_first() {
+            let guest = Guest::new();
+            let port = guest.create_port(b"w");
+            let big = i64::try_from(MAX_MESSAGE_SIZE + 1).unwrap();
+            let write =
+                |id, buffer, length| guest.call(Call::WritePortEtc, &[id, 1, buffer, length]);
+            assert_eq!(write(port, 8, big), code(Status::BAD_ADDRESS));
+            assert_eq!(write(port + 1000, 8, 1), code(Status::BAD_ADDRESS));
+            assert_eq!(write(port, 0, 1), code(Status::BAD_VALUE));
+            assert_eq!(write(-1, at(NAME), big), code(Status::BAD_PORT_ID));
+            assert_eq!(write(port + 1000, at(NAME), big), code(Status::BAD_VALUE));
+            assert_eq!(write(port + 1000, at(NAME), 1), code(Status::BAD_PORT_ID));
+            // In userland but unmapped: the copy still refuses it.
+            assert_eq!(write(port, at(MEMORY + 4096), 1), code(Status::BAD_ADDRESS));
+            assert_eq!(write(port, at(NAME), 1), 0);
+        }
     }
 }
