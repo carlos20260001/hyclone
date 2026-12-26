@@ -92,6 +92,10 @@ pub(crate) struct IoContext {
     cwd: Option<VfsPath>,
     fds: HashMap<i32, VfsPath>,
     locked: HashMap<i32, NodeKey>,
+    /// Set from a new team's first `connect` until its first `setcwd`:
+    /// while only its loader runs, which may set the root and working
+    /// directory as it was told on the host (see [`change_root`]).
+    starting: bool,
 }
 
 impl Default for IoContext {
@@ -101,6 +105,7 @@ impl Default for IoContext {
             cwd: None,
             fds: HashMap::new(),
             locked: HashMap::new(),
+            starting: false,
         }
     }
 }
@@ -140,14 +145,23 @@ pub(crate) fn team_removed_locked(server: &Server, pid: i32) {
     server.io().remove(&pid);
 }
 
+/// A new team was filed by its first `connect` (not a fork child, not an
+/// `exec`): its loader may set its root and working directory until its
+/// first `setcwd`. The caller holds the teams lock.
+pub(crate) fn team_started_locked(server: &Server, pid: i32) {
+    server.io().entry(pid).or_default().starting = true;
+}
+
 /// Gives a forked child a copy of its parent's I/O context (descriptors,
 /// working directory, root), as `Process::Fork`; the caller holds the
 /// teams lock.
 pub(crate) fn forked_locked(server: &Server, parent: i32, child: i32) {
     let mut io = server.io();
     if let Some(mut context) = io.get(&parent).cloned() {
-        // The locks stay the parent's (see `lock_node`).
+        // The locks stay the parent's (see `lock_node`); a child runs the
+        // parent's code at once, so it is never starting.
         context.locked.clear();
+        context.starting = false;
         io.insert(child, context);
     }
 }
@@ -904,13 +918,23 @@ fn setcwd(
     let cwd = if respect_chroot {
         guest_path(server, pid, fd, &input, true)?.1
     } else {
-        // Only the loader, at start-up.
+        // The loader's, at start-up: a VFS path as it is.
         if fd != HAIKU_AT_FDCWD {
             return Err(Status::BAD_VALUE);
         }
         VfsPath::parse(&input)?
     };
-    server.with_io(pid, |io| io.cwd = Some(cwd))
+    server.with_io(pid, |io| {
+        // Outside a new team's start, a path taken as it is must be inside
+        // the team's root: a working directory outside it would let
+        // relative paths leave a chroot.
+        if !respect_chroot && !io.starting && !cwd.starts_with(&io.root) {
+            return Err(Status::NOT_ALLOWED);
+        }
+        io.starting = false;
+        io.cwd = Some(cwd);
+        Ok(())
+    })?
 }
 
 fn getcwd(
@@ -941,9 +965,14 @@ fn change_root(
     (path, length): (i64, usize),
     respect_chroot: bool,
 ) -> Result<(), Status> {
-    // The guest's chroot (`_user_change_root`). The loader's own call
-    // (without `respectChroot`), which sets a new team's root before it
-    // runs, is not the guest's and is not checked.
+    // With `respectChroot`, the guest's chroot: `_user_change_root`, root
+    // only, the path inside the current root. Without it, the loader's own
+    // call, which sets a new team's root as it was told on the host: taken
+    // as it is only while the new team starts (see `team_started_locked`),
+    // before any guest code runs. After that, as when an `exec` hands the
+    // root over, it may only name the root the team has (else
+    // B_NOT_ALLOWED): the flag is the caller's, and any VFS path would
+    // leave a chroot.
     if respect_chroot {
         require_root(server, pid)?;
     }
@@ -956,7 +985,13 @@ fn change_root(
         })
     } else {
         let root = VfsPath::parse(&input)?;
-        server.with_io(pid, |io| io.root = root)
+        server.with_io(pid, |io| {
+            if !io.starting && root != io.root {
+                return Err(Status::NOT_ALLOWED);
+            }
+            io.root = root;
+            Ok(())
+        })?
     }
 }
 

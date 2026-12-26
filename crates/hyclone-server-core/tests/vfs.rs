@@ -612,6 +612,42 @@ fn mount_unmount_and_chroot_need_root() {
     );
 }
 
+/// The loader's own `change_root` (without `respectChroot`) sets a new
+/// team's root before any guest code runs: it is accepted only between the
+/// team's first `connect` and its first `setcwd`. After that the guest's
+/// call with flag 0 is refused, B_NOT_ALLOWED, and the root stays as it
+/// was (it could otherwise name any VFS path and leave a chroot); naming
+/// the root the team has already is accepted (an `exec` hands the root
+/// over). The guest's chroot (flag 1) is `_user_change_root`: root only,
+/// inside the current root.
+#[test]
+fn the_loaders_change_root_comes_only_before_the_program() {
+    let h = Harness::new();
+    fs::create_dir_all(h.host("a/b")).unwrap();
+    let mut c = h.client();
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/a"), 2, 0]), 0);
+    assert_eq!(
+        c.call(Call::Setcwd, &[HAIKU_AT_FDCWD.into(), address(b"/"), 1, 0]),
+        0
+    );
+    let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+    assert_eq!((status, root.as_slice()), (0, &b"/a"[..]));
+    // The program's own calls with flag 0: refused, the root unchanged.
+    for path in [&b"/"[..], b"/a/b"] {
+        assert_eq!(
+            c.call(Call::ChangeRoot, &[address(path), word(path.len()), 0]),
+            err(B_NOT_ALLOWED)
+        );
+        let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+        assert_eq!((status, root.as_slice()), (0, &b"/a"[..]));
+    }
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/a"), 2, 0]), 0);
+    // A chroot goes deeper, from inside the current root.
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/b"), 2, 1]), 0);
+    let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+    assert_eq!((status, root.as_slice()), (0, &b"/a/b"[..]));
+}
+
 #[test]
 fn hostile_lengths_and_addresses() {
     let h = Harness::new();

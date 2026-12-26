@@ -405,6 +405,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     let mut notices = Notices::new(server);
     if teams.add_team(TeamId(pid), ids) {
         notices.push(Event::Team(TeamEvent::Added, pid));
+        crate::fs_calls::team_started_locked(server, pid);
     }
     // A record of an ended thread with this tid, whose exit was not
     // reported: that thread is gone, as from the kernel's thread hash, and
