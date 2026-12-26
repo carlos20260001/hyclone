@@ -236,17 +236,8 @@ fn remap_shared_areas() {
         else {
             continue;
         };
-        let mut prot = 0;
-        if info.protection & haiku_abi::B_READ_AREA.cast_unsigned() != 0 {
-            prot |= libc::PROT_READ;
-        }
-        if info.protection & haiku_abi::B_WRITE_AREA.cast_unsigned() != 0 {
-            prot |= libc::PROT_WRITE;
-        }
-        if info.protection & haiku_abi::B_EXECUTE_AREA.cast_unsigned() != 0 {
-            prot |= libc::PROT_EXEC;
-        }
-        mem::map_file_over(info.address.addr(), info.size, prot, &file, &maps);
+        // The pages keep the protections they have now, the parent's.
+        mem::map_file_over(info.address.addr(), info.size, &file, &maps);
     }
 }
 
