@@ -16,7 +16,7 @@
   - resolved claims moved out of §6, with their evidence.
 - **Relates to:**
   - `architecture-display.md` (revision 3): the window bridge, the
-    clipboard and drop policy and its store (§6.3), the ` (Sandbox)` rule
+    clipboard and drop policy and its store (§6.3), the ` (Sandbox)` suffix
     (§6.5), and milestones M1a (a real user session), M4 (confinement)
     and M5 (seamless windows);
   - ARCHITECTURE.md §6.4 (the security boundary is the host user today);
@@ -55,7 +55,7 @@ Sources and how claims are marked:
 
 1. **One front end, one policy store.** PlanetDepot is a native host
    application (a host `BApplication`) on Koan and Vitruvian: a settings
-   panel, the owner of the host Deskbar entries, a replicant gallery, and
+   panel, the writer of the host Deskbar entries, a replicant gallery, and
    a small host Deskbar applet. Every policy lives in the one store of
    architecture-display.md §6.3, written by one Rust implementation. The
    panel changes policy only by running the `hyclone` command; it never
@@ -110,7 +110,7 @@ Sources and how claims are marked:
 
 ## 1. The problem
 
-The owner's request, lightly cleaned: a settings panel in the host's
+What is needed: a settings panel in the host's
 Be-compatible GUI API; a Unix socket between the runtime and the
 PlanetDepot front end on a Vitruvian or Koan host; installed guest
 software detected and entered into the host's Deskbar; and the sandbox
@@ -509,7 +509,7 @@ Applications menu's launchers from desktop entries.
 - **Packaging (planned):** `/usr/bin/hyclone` with `run` and `shell`,
   and `hyclone.socket` and `hyclone.service` user units
   [R K1-koan-packaging.md:17-20].
-- **Rules the code follows:** `docs/rust/rules/bounded-logging.md`,
+- **Guides in `docs/rust/rules/` the code follows:** `bounded-logging.md`,
   `disk-wear.md`, `bound-untrusted-sizes.md`,
   `no-panic-on-untrusted-input.md`, `parse-apart-from-io.md`,
   `one-source-of-truth.md`, `teardown-and-stale-answers.md`,
@@ -703,7 +703,7 @@ every control performs a real action.
   connection, and any descriptor it carried is closed unread. Neither
   side ever sends one. No descriptor or credential is ever passed over
   this socket.
-- **The front end finds the directory** with the same rule as the
+- **The front end finds the directory** in the same way as the
   server [R runtime.rs:25-33]. It opens it with `O_DIRECTORY |
   O_NOFOLLOW`, checks it as the server does (owner, `0700`), and
   connects to the socket relative to that descriptor [A: how, on both
@@ -1279,10 +1279,9 @@ write it and to run the script.
 **Option A is chosen:** it has the least root code, and it is the only
 one where root never parses a file or decodes an image a user process
 made. It follows the pattern K2 already plans for its package helper
-[R docs/goals/specs/K2-haikudepot.md:13-21]. It needs the owner's
-agreement because it adds a root helper and a polkit action to
-PlanetDepot's Vitruvian package, and because the menu it feeds is shared
-by all users (§7 Q6).
+[R docs/goals/specs/K2-haikudepot.md:13-21]. It adds a root
+helper and a polkit action to PlanetDepot's Vitruvian package, and the
+menu it feeds is shared by all users; it waits for Q6.
 
 **The helper's contract:**
 
@@ -1553,7 +1552,7 @@ and Deskbar do on the real system (§2.4).
   the host to the guest only, to the window under the pointer or with
   focus (display §4.1, §6.2).
 - Drops onto a replicant follow `drop.to-guest`, and drags out of one
-  follow `drop.to-host`, with the shared-folder rules for files (display
+  follow `drop.to-host`, with files limited to the shared folder (display
   §6.3). A replicant's own dragger produces a `B_ARCHIVED_OBJECT` drag,
   which is not an allowed drop type, so a replicant can never be dropped
   onto the host.
@@ -1710,8 +1709,8 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
     there with PlanetDepot already running and with it not running (one
     instance in both cases), and disappears when removed.
   - Done when the tests and the QEMU check pass.
-- **F5b: Vitruvian entries through the root helper** (after the owner's
-  answer to §7 Q6).
+- **F5b: Vitruvian entries through the root helper** (waits for
+  Q6).
   - `pd-menu-helper`, its polkit action and packaging; the front end's
     batching; the launch path through the program file.
   - Tests first, on the helper alone (run as root in a container):
@@ -1795,7 +1794,7 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
   rebuilds, runs the matrix of `docs/bug-fixing.md` (gates, Miri for
   `unsafe`, fuzz targets for the decoders, the security suite for the
   socket, G1 and restart for F2 and F5), and the QEMU checks for F5a,
-  F5b and F7. It merges, and pushes only when the owner says so. It
+  F5b and F7. It merges, and does not push. It
   notifies running writers on each merge: F0's crate and F1's framing
   are shared with display M5.
 
