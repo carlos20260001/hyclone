@@ -47,6 +47,12 @@ const IMAGES_EXPECTED: &[&str] = &[
     // C++ server gives it to whichever team waits first.
     "wait_for_app_load: another team",
     "wait_for_app_load: the poster, another team waiting",
+    // A size below image_info's is an older caller's: taken, and only that
+    // many bytes written (image.cpp:_user_get_image_info and
+    // _user_get_next_image_info refuse only "size > sizeof(image_info)").
+    // The C++ server refuses it.
+    "get_image_info: short size",
+    "get_next_image_info: short size",
 ];
 
 /// Steps of [`teams_and_threads`] whose results differ on purpose (§20).

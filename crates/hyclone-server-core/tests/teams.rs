@@ -251,10 +251,23 @@ fn images_register_describe_walk_and_unregister() {
     assert_eq!(info.type_, haiku_image_type_B_LIBRARY_IMAGE);
     assert_eq!(info.text_size, 4096);
     assert_eq!(name_of(&info.name), b"/lib/libroot.so");
+    // Any size up to image_info's: an older caller's smaller one is
+    // taken and only that much written; above it, B_BAD_VALUE
+    // (image.cpp:_user_get_image_info: "size > sizeof(image_info)").
+    let mut short = [0xa5u8; size_of::<haiku_image_info>()];
     assert_eq!(
         guest.call(
             Call::GetImageInfo,
-            &[lib, address_mut(&mut info), basic - 1]
+            &[lib, address_mut(&mut short), basic - 8]
+        ),
+        0
+    );
+    assert_eq!(&short[..4], &i32::try_from(lib).unwrap().to_ne_bytes());
+    assert_eq!(short[short.len() - 8..], [0xa5; 8]);
+    assert_eq!(
+        guest.call(
+            Call::GetImageInfo,
+            &[lib, address_mut(&mut info), basic + 1]
         ),
         err(B_BAD_VALUE)
     );
@@ -338,13 +351,30 @@ fn team_info_is_registered_by_the_team_and_walked() {
     assert_eq!(name_of(&mine.args), b"app -x");
     // The server's own counts: two connected threads, one image.
     assert_eq!((mine.thread_count, mine.image_count), (2, 1));
+    // The R1 fields (team.cpp:fill_team_info): the program's file name,
+    // the Linux parent (what getppid reports to a guest), its group and
+    // session, and a start time.
+    assert_eq!(name_of(&mine.name), b"app");
+    assert_eq!(
+        u32::try_from(mine.parent).unwrap(),
+        std::os::unix::process::parent_id()
+    );
+    assert!(mine.group_id > 0 && mine.session_id > 0);
+    assert!(mine.start_time > 0);
     let by_id = guest.team_info(pid()).1;
     assert_eq!((by_id.team, by_id.argc), (mine.team, mine.argc));
+    assert_eq!(
+        (by_id.name, by_id.parent, by_id.start_time),
+        (mine.name, mine.parent, mine.start_time)
+    );
 
-    // The system team is the server's process (here, this one).
+    // The system team is the server's process (here, this one), named and
+    // parented as the kernel team (team.cpp:team_init).
     let (status, system) = guest.team_info(1);
     assert_eq!((status, i64::from(system.team)), (0, pid()));
     assert!(system.thread_count > 0 && system.argc > 0);
+    assert_eq!(name_of(&system.name), b"kernel_team");
+    assert_eq!(system.parent, -1);
     assert_eq!(guest.team_info(i64::from(i32::MAX)).0, err(B_BAD_TEAM_ID));
 
     // The walk: the system team, then each team, then -1.

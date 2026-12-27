@@ -282,14 +282,27 @@ status_t _moni_get_team_usage_info(team_id team, int32 who, team_usage_info *inf
     return GET_HOSTCALLS()->get_process_usage(team, who, info);
 }
 
-// The caller passes the size of its team_info, which may be an older, smaller
-// one: as the system's kernel, accept any size up to ours and copy only that
-// much (docs/goals/specs/S2-abi-mismatches.md).
+// The caller passes the size of its team_info: the current one, or an older,
+// smaller one (before the R1 fields). As team.cpp:_user_get_team_info and
+// _user_get_next_team_info do, any size up to ours is accepted (above it,
+// B_BAD_VALUE, checked first), the server fills the whole struct and only
+// that many bytes are copied (docs/goals/specs/S2-abi-mismatches.md). A NULL
+// buffer is B_BAD_ADDRESS (IS_USER_ADDRESS); an unmapped one is not caught.
+//
+// The system's team_info (headers/os/kernel/OS.h): the R1 fields from 100
+// on, 160 bytes in all.
+static_assert(offsetof(haiku_team_info, real_uid) == 100, "team_info drift");
+static_assert(sizeof(haiku_team_info) == 160, "team_info drift");
+
 status_t _moni_get_team_info(team_id id, haiku_team_info* info, size_t size)
 {
-    if (info == NULL || size > sizeof(haiku_team_info))
+    if (size > sizeof(haiku_team_info))
     {
         return B_BAD_VALUE;
+    }
+    if (info == NULL)
+    {
+        return B_BAD_ADDRESS;
     }
     haiku_team_info full;
     status_t status = GET_SERVERCALLS()->get_team_info(id, &full);
@@ -302,9 +315,13 @@ status_t _moni_get_team_info(team_id id, haiku_team_info* info, size_t size)
 
 status_t _moni_get_next_team_info(int32 *cookie, haiku_team_info* info, size_t size)
 {
-    if (info == NULL || size > sizeof(haiku_team_info))
+    if (size > sizeof(haiku_team_info))
     {
         return B_BAD_VALUE;
+    }
+    if (cookie == NULL || info == NULL)
+    {
+        return B_BAD_ADDRESS;
     }
     haiku_team_info full;
     status_t status = GET_SERVERCALLS()->get_next_team_info(cookie, &full);

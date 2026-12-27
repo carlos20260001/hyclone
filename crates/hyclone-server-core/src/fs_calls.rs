@@ -1262,7 +1262,7 @@ const TEAM_INFO_BASIC: u32 = 0x01;
 /// A team's name from its arguments, as the C++ `Process::GetName`: the
 /// first argument (up to an unescaped space), from after its last
 /// unescaped `/`.
-fn team_name(args: &[u8]) -> Vec<u8> {
+pub(crate) fn team_name(args: &[u8]) -> Vec<u8> {
     let mut name = Vec::new();
     let mut escaped = false;
     for &byte in args {
@@ -1294,35 +1294,7 @@ fn team_name(args: &[u8]) -> Vec<u8> {
 /// The process group and session of host process `pid`, from
 /// `/proc/<pid>/stat` (`server_fill_extended_team_info`), or 0s.
 fn group_and_session(pid: i32) -> (i32, i32) {
-    use std::io::Read;
-    let mut text = Vec::new();
-    let read = std::fs::File::open(format!("/proc/{pid}/stat"))
-        .and_then(|f| f.take(4096).read_to_end(&mut text));
-    if read.is_err() {
-        return (0, 0);
-    }
-    // After the name, in parentheses: state, ppid, pgrp, session.
-    let rest = text
-        .iter()
-        .rposition(|&b| b == b')')
-        .and_then(|end| text.get(end + 1..))
-        .unwrap_or_default();
-    let fields: Vec<i32> = rest
-        .split(|b| b.is_ascii_whitespace())
-        .filter(|f| !f.is_empty())
-        .skip(2)
-        .take(2)
-        .map(|f| {
-            std::str::from_utf8(f)
-                .ok()
-                .and_then(|f| f.parse().ok())
-                .unwrap_or(0)
-        })
-        .collect();
-    match fields.as_slice() {
-        [group, session] => (*group, *session),
-        _ => (0, 0),
-    }
+    crate::team_calls::proc_stat(pid).map_or((0, 0), |stat| (stat.group, stat.session))
 }
 
 /// `get_extended_team_info`: a flat message with the team's id, name,

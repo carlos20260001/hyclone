@@ -1160,6 +1160,18 @@ round trip; 5 kernel tests for the events. The security suite passes.
   `register_team_info`.
 - `get_thread_info` reports the stack the thread registered; `/proc` (the
   main thread's start, and 0) only without one (antipattern O5).
+- `get_team_info` and `get_next_team_info` write the system's current
+  `team_info` (160 bytes) with its R1 fields (`team.cpp:fill_team_info`):
+  the real ids from the server's table, the program's file name, and the
+  Linux parent, process group, session and start (`/proc/<pid>/stat`, the
+  start moved onto the monotonic clock, to clock-tick precision); the
+  system team is `kernel_team` with no parent (-1). monika copies only the
+  size the caller passed (any size up to 160, `_user_get_team_info`). The
+  C++ server leaves the R1 fields as the loader registered them (0).
+- `get_image_info` and `get_next_image_info` take any size up to
+  `image_info`'s and write only that many bytes
+  (`image.cpp:_user_get_image_info`, `_user_get_next_image_info`); the C++
+  server refuses any size but the full one.
 - A `connect` waiting for an `exec` goes on after 10 s and clears the
   mark (the C++ server waits forever).
 

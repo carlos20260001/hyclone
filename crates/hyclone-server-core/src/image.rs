@@ -27,6 +27,10 @@
 //! - `unregister_image` and `image_relocated` of an id the team does not
 //!   have fail with `B_BAD_VALUE`, as `get_image_info` does (the C++ server
 //!   indexes its table with the id unchecked).
+//! - `get_image_info` and `get_next_image_info` take any size up to
+//!   `image_info`'s and write only that many bytes, as the system's kernel
+//!   does (`image.cpp:_user_get_image_info`); the C++ server refuses any
+//!   size but the full one.
 //! - `notify_loading_app` passes the failure it is given on to the waiter
 //!   (the C++ server always reports `B_OK`, so a parent waiting for a child
 //!   that failed to load was told it loaded).
@@ -290,7 +294,24 @@ pub(crate) fn register_image(
     Ok(i64::from(id))
 }
 
-/// `get_image_info`: one of the caller's images.
+/// Writes the first `length` bytes of `info` (all of it, or the part an
+/// older, smaller `image_info` has) at `address`.
+fn write_info(
+    process: &guest::Process,
+    address: i64,
+    info: &ImageInfoAbi,
+    length: usize,
+) -> Result<(), Status> {
+    let bytes = crate::sys::plain_bytes(info);
+    process
+        .write_bytes(size(address), &bytes[..length.min(bytes.len())])
+        .map_err(|_| Status::BAD_ADDRESS)
+}
+
+/// `get_image_info`: one of the caller's images. Any size up to
+/// `image_info`'s is taken, and only that many bytes are written
+/// (`image.cpp:_user_get_image_info`: "size > sizeof(image_info)" is
+/// `B_BAD_VALUE`, then `user_memcpy(userInfo, &info, size)`).
 pub(crate) fn get_image_info(
     server: &Server,
     pid: i32,
@@ -298,7 +319,7 @@ pub(crate) fn get_image_info(
     address: i64,
     length: usize,
 ) -> Result<(), Status> {
-    if length != size_of::<ImageInfoAbi>() {
+    if length > size_of::<ImageInfoAbi>() {
         return Err(Status::BAD_VALUE);
     }
     let info = {
@@ -309,12 +330,13 @@ pub(crate) fn get_image_info(
             .ok_or(Status::BAD_VALUE)?;
         ImageInfoAbi::new(id, image)
     };
-    write(&caller(server, pid)?, address, &info)
+    write_info(&caller(server, pid)?, address, &info, length)
 }
 
 /// `get_next_image_info`: iterates a team's images by cookie. The cookie is
 /// the next id to look at; it is written back as the id after the image
-/// found, or -1 after the last. Team 0 is the caller.
+/// found, or -1 after the last. Team 0 is the caller. Sizes as in
+/// [`get_image_info`] (`image.cpp:_user_get_next_image_info`).
 pub(crate) fn get_next_image_info(
     server: &Server,
     pid: i32,
@@ -326,7 +348,7 @@ pub(crate) fn get_next_image_info(
     if server.teams().team(TeamId(team)).is_none() {
         return Err(Status::BAD_VALUE);
     }
-    if length != size_of::<ImageInfoAbi>() {
+    if length > size_of::<ImageInfoAbi>() {
         return Err(Status::BAD_VALUE);
     }
     let process = caller(server, pid)?;
@@ -345,7 +367,7 @@ pub(crate) fn get_next_image_info(
         let next = images.next_after(id).map_or(-1, |(next, _)| next);
         (ImageInfoAbi::new(id, image), next)
     };
-    write(&process, address, &info)?;
+    write_info(&process, address, &info, length)?;
     write(&process, cookie, &next)
 }
 

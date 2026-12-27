@@ -2,9 +2,12 @@
    near the top of the guest's range, fork while another thread holds
    monika's signal lock, two threads waiting for one thread, the
    profiler's samples with remove_team_debugger, and a signal handler's
-   servercalls while its thread waits in one. Prints "ok"/"FAIL" per
-   check; exits 0 when all pass. */
+   servercalls while its thread waits in one, and the team and image
+   info calls at each struct size the kernel accepts. Prints "ok"/"FAIL"
+   per check; exits 0 when all pass. */
 #include <OS.h>
+#include <image.h>
+#include <stddef.h>
 #include <debugger.h>
 #include <errno.h>
 #include <setjmp.h>
@@ -829,6 +832,151 @@ check_handler_after_uninterruptible_wait(void)
 	delete_port(sReport);
 }
 
+/* The team_info fields the kernel fills (team.cpp:fill_team_info) that
+   this team can check against its own calls. */
+static int
+team_info_is_mine(const team_info* info, size_t size, const char* what)
+{
+	int ok = info->team == getpid() && info->thread_count >= 1
+		&& info->image_count >= 1 && info->uid == geteuid()
+		&& info->gid == getegid();
+	if (size > offsetof(team_info, real_uid)) {
+		ok = ok && info->real_uid == getuid() && info->real_gid == getgid()
+			&& info->group_id == getpgid(0) && info->session_id == getsid(0)
+			&& info->parent == getppid()
+			&& strcmp(info->name, "loader_checks") == 0
+			&& info->start_time > 0 && info->start_time <= system_time();
+	}
+	if (!ok)
+		printf("     %s: team %ld threads %ld images %ld uid %u/%u gid %u/%u"
+			" group %ld session %ld parent %ld name \"%.32s\" start %lld\n",
+			what, (long)info->team, (long)info->thread_count,
+			(long)info->image_count, (unsigned)info->uid,
+			(unsigned)info->real_uid, (unsigned)info->gid,
+			(unsigned)info->real_gid, (long)info->group_id,
+			(long)info->session_id, (long)info->parent, info->name,
+			(long long)info->start_time);
+	return ok;
+}
+
+/* Whether the bytes of a buffer from `from` on are all still `fill`. */
+static int
+untouched(const void* buffer, size_t from, size_t size, unsigned char fill)
+{
+	const unsigned char* bytes = buffer;
+	for (size_t i = from; i < size; i++) {
+		if (bytes[i] != fill)
+			return 0;
+	}
+	return 1;
+}
+
+/* get_team_info and get_next_team_info take any size up to the current
+   team_info's and copy only that many bytes (team.cpp:_user_get_team_info,
+   _user_get_next_team_info: "size > sizeof(team_info)" is B_BAD_VALUE);
+   fill_team_info fills the R1 fields only when the size reaches them.
+   Callers built with the current headers pass sizeof(team_info), those
+   built before R1 offsetof(team_info, real_uid). */
+static void
+check_team_info(void)
+{
+	const size_t sizes[] = { sizeof(team_info), offsetof(team_info, real_uid) };
+	const char* names[] = { "the current team_info", "the old team_info" };
+	team_info info;
+	for (int i = 0; i < 2; i++) {
+		char what[96];
+		memset(&info, 0xa5, sizeof(info));
+		status_t status = _get_team_info(B_CURRENT_TEAM, &info, sizes[i]);
+		snprintf(what, sizeof(what), "get_team_info with %s (%zu bytes)", names[i], sizes[i]);
+		if (status != B_OK)
+			printf("     %s: %s\n", what, strerror(status));
+		CHECK(what, status == B_OK && team_info_is_mine(&info, sizes[i], what)
+			&& untouched(&info, sizes[i], sizeof(info), 0xa5));
+
+		int32 cookie = 0;
+		int found = 0, calls = 0;
+		status = B_OK;
+		while (calls++ < 100000) {
+			memset(&info, 0xa5, sizeof(info));
+			status = _get_next_team_info(&cookie, &info, sizes[i]);
+			if (status != B_OK || info.team == getpid())
+				break;
+		}
+		found = status == B_OK && info.team == getpid();
+		snprintf(what, sizeof(what), "get_next_team_info with %s (%zu bytes)", names[i], sizes[i]);
+		if (!found)
+			printf("     %s: %s after %d calls\n", what, strerror(status), calls);
+		CHECK(what, found && team_info_is_mine(&info, sizes[i], what)
+			&& untouched(&info, sizes[i], sizeof(info), 0xa5));
+	}
+	team_info big[2];
+	int32 cookie = 0;
+	CHECK("get_team_info and get_next_team_info refuse a size above team_info's",
+		_get_team_info(B_CURRENT_TEAM, big, sizeof(team_info) + 1) == B_BAD_VALUE
+		&& _get_next_team_info(&cookie, big, sizeof(team_info) + 1) == B_BAD_VALUE);
+
+	/* A child's parent is this team, and it started after this team. */
+	team_info mine;
+	get_team_info(B_CURRENT_TEAM, &mine);
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		team_info its;
+		int ok = get_team_info(B_CURRENT_TEAM, &its) == B_OK
+			&& its.team == getpid() && its.parent == getppid()
+			&& its.start_time >= mine.start_time
+			&& its.start_time <= system_time();
+		_exit(ok ? 0 : 1);
+	}
+	int status = -1;
+	waitpid(child, &status, 0);
+	CHECK("a forked child's team_info names its parent and a later start",
+		child > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* get_image_info and get_next_image_info take any size up to image_info's
+   and copy only that much (image.cpp:_user_get_image_info,
+   _user_get_next_image_info); the image_info before api_version and abi
+   is the old one. */
+static void
+check_image_info(void)
+{
+	const size_t sizes[] = { sizeof(image_info), offsetof(image_info, api_version) };
+	const char* names[] = { "the current image_info", "the old image_info" };
+	for (int i = 0; i < 2; i++) {
+		char what[96];
+		image_info info;
+		int32 cookie = 0;
+		status_t status = B_OK;
+		int calls = 0;
+		while (calls++ < 10000) {
+			memset(&info, 0xa5, sizeof(info));
+			status = _get_next_image_info(B_CURRENT_TEAM, &cookie, &info, sizes[i]);
+			if (status != B_OK || info.type == B_APP_IMAGE)
+				break;
+		}
+		snprintf(what, sizeof(what), "get_next_image_info with %s (%zu bytes)", names[i], sizes[i]);
+		if (status != B_OK || info.type != B_APP_IMAGE)
+			printf("     %s: %s after %d calls\n", what, strerror(status), calls);
+		CHECK(what, status == B_OK && info.type == B_APP_IMAGE
+			&& untouched(&info, sizes[i], sizeof(info), 0xa5));
+		image_id id = info.id;
+		memset(&info, 0xa5, sizeof(info));
+		status = _get_image_info(id, &info, sizes[i]);
+		snprintf(what, sizeof(what), "get_image_info with %s (%zu bytes)", names[i], sizes[i]);
+		if (status != B_OK)
+			printf("     %s: %s\n", what, strerror(status));
+		CHECK(what, status == B_OK && info.id == id && info.type == B_APP_IMAGE
+			&& untouched(&info, sizes[i], sizeof(info), 0xa5));
+	}
+	image_info big[2];
+	int32 cookie = 0;
+	CHECK("get_image_info and get_next_image_info refuse a size above image_info's",
+		_get_image_info(1, big, sizeof(image_info) + 1) == B_BAD_VALUE
+		&& _get_next_image_info(B_CURRENT_TEAM, &cookie, big, sizeof(image_info) + 1)
+			== B_BAD_VALUE);
+}
+
 int
 main(int argc, char** argv)
 {
@@ -838,6 +986,10 @@ main(int argc, char** argv)
 	if (argc > 1) {
 		if (strcmp(argv[1], "fork") == 0)
 			check_fork_under_signal_lock();
+		else if (strcmp(argv[1], "info") == 0) {
+			check_team_info();
+			check_image_info();
+		}
 		else {
 			printf("unknown check %s\n", argv[1]);
 			return 2;
@@ -859,6 +1011,8 @@ main(int argc, char** argv)
 	check_set_area_protection_on_data_areas();
 	check_restart_keeps_timeout();
 	check_handler_after_uninterruptible_wait();
+	check_team_info();
+	check_image_info();
 	/* Last: before the fix, it leaves the thread's servercalls failing. */
 	check_altstack_jumps();
 	printf("%d failure(s)\n", failures);

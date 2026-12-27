@@ -23,34 +23,37 @@ fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     }
 }
 
-/// Now on the monotonic clock, in microseconds: the clock a guest's
-/// `system_time()` reads, so the base of its absolute timeouts.
-pub(crate) fn monotonic_micros() -> i64 {
+/// Now on Linux clock `clock`, in microseconds. Each clock asked for always
+/// exists, so the call cannot fail; were it to, the time is 0.
+fn clock_micros(clock: libc::clockid_t) -> i64 {
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: `now` is a valid, writable timespec. CLOCK_MONOTONIC always
-    // exists, so the call cannot fail; were it to, `now` stays zero.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    // SAFETY: `now` is a valid, writable timespec; a failing call leaves
+    // it zero.
+    unsafe { libc::clock_gettime(clock, &raw mut now) };
     now.tv_sec
         .saturating_mul(1_000_000)
         .saturating_add(now.tv_nsec / 1000)
 }
 
+/// Now on the monotonic clock, in microseconds: the clock a guest's
+/// `system_time()` reads, so the base of its absolute timeouts.
+pub(crate) fn monotonic_micros() -> i64 {
+    clock_micros(libc::CLOCK_MONOTONIC)
+}
+
 /// Now on the real-time clock, in microseconds since the epoch: the base of
 /// a guest's absolute timeouts with `B_TIMEOUT_REAL_TIME_BASE`.
 pub(crate) fn realtime_micros() -> i64 {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `now` is a valid, writable timespec. CLOCK_REALTIME always
-    // exists, so the call cannot fail; were it to, `now` stays zero.
-    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut now) };
-    now.tv_sec
-        .saturating_mul(1_000_000)
-        .saturating_add(now.tv_nsec / 1000)
+    clock_micros(libc::CLOCK_REALTIME)
+}
+
+/// Now on the boot-time clock (the monotonic clock plus the time suspended),
+/// in microseconds: the base of `/proc/<pid>/stat`'s `starttime`.
+pub(crate) fn boottime_micros() -> i64 {
+    clock_micros(libc::CLOCK_BOOTTIME)
 }
 
 /// A Linux scheduling policy [`set_scheduler`] can set.
@@ -669,9 +672,9 @@ pub(crate) fn read_some(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> io::Result<usi
     usize::try_from(n).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
 }
 
-/// The bytes of a plain value, for simulated guests' memory (only in the
-/// crate's tests and fuzz builds, see `simulated`).
-#[cfg(any(test, fuzzing))]
+/// The bytes of a plain value: for simulated guests' memory (see
+/// `simulated`), and for a guest that asked for only the first part of a
+/// structure (an older, smaller `image_info`).
 pub(crate) fn plain_bytes<T: hyclone_auth::Plain>(value: &T) -> &[u8] {
     // SAFETY: `value` is a valid T of size_of::<T>() bytes, borrowed for
     // the slice's lifetime, and `T: Plain` has no padding, so every byte
