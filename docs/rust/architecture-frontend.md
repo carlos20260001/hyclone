@@ -1,6 +1,11 @@
 # The PlanetDepot front end: settings, a control socket, host Deskbar entries, and no second shell
 
-- **Status:** design, revision 3 (2026-12-27). No production code yet.
+- **Status:** design, revision 4 (2026-12-27). No production code yet.
+- **Revision 4:** the launch socket gets peer checks, no ancillary data,
+  a strict token grammar and a lock against two cold starts; option D
+  says whom it serves; the registrar's handling of an exited
+  `pd-launch` is verified; two citations are corrected (§3.6.4, §3.6.3,
+  §6).
 - **Revision 3** answers two re-reviews of revision 2, all in the
   Vitruvian entry path (§2.6, §3.6.3, §3.6.4, F5b):
   - a second click on an entry now starts a short-lived launcher that is
@@ -431,8 +436,10 @@ Applications menu's launchers from desktop entries.
     icon, unsorted, skipping symlinked entries
     [V Vitruvian src/apps/deskbar/DeskbarMenu.cpp:285-311;
     src/kits/app/DesktopEntryScanner.cpp:53-90, 110-118]. The session
-    sets `XDG_DATA_DIRS` to `/system/data:/usr/local/share:/usr/share`
-    [V Vitruvian src/servers/janus_session/janus_session.cpp:662], so
+    starts Deskbar with `XDG_DATA_DIRS` set to
+    `/system/data:/usr/local/share:/usr/share` [V Vitruvian
+    src/servers/janus/janus.cpp:463], and the scanner's own default
+    includes `/usr/local/share` [V DesktopEntryScanner.cpp:78-79], so
     every entry in `/usr/local/share/applications` also shows there,
     and is started from there with `posix_spawnp`, not through the roster
     [V Vitruvian src/kits/app/DesktopEntryLauncher.cpp:85-180].
@@ -925,7 +932,7 @@ the server's prefix is refused.
 
 | Field | Origin | Server | Front end (and on Vitruvian, the root helper) |
 |---|---|---|---|
-| App or replicant name | guest file, guest program | the display title sanitizer, one implementation (display §6.5): UTF-8, controls and invisible characters removed, lookalikes of "Sandbox" removed, 64 characters and 200 bytes | checks UTF-8, no C0/C1, no `/`, not starting with `.`, ≤ 64 characters and 200 bytes; appends ` (Sandbox)` itself; escapes for the desktop-entry format (§3.6.3); never puts it in `Exec`, a path or a command. The helper checks the same again |
+| App or replicant name | guest file, guest program | the display title sanitizer, one implementation (display §6.5): UTF-8, controls and invisible characters removed, lookalikes of "Sandbox" removed, 64 characters and 200 bytes | checks UTF-8, no C0/C1, no `/`, not starting with `.`, ≤ 64 characters and 200 bytes; appends ` (Sandbox)` itself; on Koan escapes it for the desktop-entry format, on Vitruvian refuses `\`, `;` and a leading `-` instead (§3.6.3); never puts it in `Exec`, a path or a command. The helper checks the same again |
 | Signature | guest attribute | ASCII letters, digits and `.+-_/` only, ≤ 239 bytes [V StorageDefs.h:16-19], else dropped | shown in the Applications tab only; never registered or used as a host signature |
 | Category | guest folder name | an index into a fixed list (§2.1); unknown folders map to "Other" | used to filter by `deskbar.categories` only |
 | Icon, thumbnail pixels | rendered in the guest | size field one of the allowed values; length must match exactly | wrapped in a host `BBitmap` of that size; every byte is a valid pixel, so nothing is parsed (display §5.3). The helper gets raw pixels too, never an image file |
@@ -1312,13 +1319,19 @@ run the script.
 | **A. A PlanetDepot root helper, `pd-menu-helper`, started with `pkexec` under its own polkit action** | one small helper | fixed records on standard input: guest name parts and raw pixels, sanitized and validated by the helper | a lock in `vos-desktop-sync`; `pkexec` and `polkitd` on installed systems |
 | B. `vos-desktop-sync` extended to scan a PlanetDepot directory | the script, longer | desktop files written by a user process, parsed by root's `awk`, with `Icon=` paths that root's `iconraw` decodes | the script, and its lock |
 | C. A systemd path unit and a root service reading a per-user spool | a new service | files written by a user process | units in the packaging, the lock |
-| D. A root service on a socket unit, checking `SO_PEERCRED` | a small helper and a listener | the same records as A | the lock; no polkit |
+| D. A root service on a socket unit, checking `SO_PEERCRED` | a small helper, started on demand | the same records as A | the lock; no polkit and no setuid `pkexec` |
 
 **Option A is chosen:** root never parses a file or decodes an image a
 user process made, and the helper runs only when asked. It follows the
 pattern K2 plans for its package helper
-[R docs/goals/specs/K2-haikudepot.md:13-21]. D avoids `pkexec` but adds
-a root listener that runs all the time. A adds a root helper, a polkit
+[R docs/goals/specs/K2-haikudepot.md:13-21]. D avoids `pkexec`, a
+setuid program, at the cost of a root socket any local account can
+reach: it would serve only uids in the range of human accounts that
+belong to a configured group, take the uid from `SO_PEERCRED`, be
+socket-activated and exit after 30 s idle. For either route, the
+records can be parsed in a child process that has dropped root to the
+caller's uid, with only the validated result passed back to the root
+part. A adds a root helper, a polkit
 action and two package dependencies, and its menu is shared by all
 users; it waits for Q6.
 
@@ -1451,23 +1464,67 @@ none.
   1. the program file execs `/usr/libexec/pd-launch <prefix>:<token>`, a
      small C program that never creates a `BApplication`, so its
      registration is never completed;
-  2. `pd-launch` connects to the front end's launch socket,
-     `$XDG_RUNTIME_DIR/planetdepot/launch.sock` (a `0700` directory,
-     created and checked as `control/` is, §3.4.1), sends one fixed
+  2. `pd-launch` checks its argument against the grammar below, then
+     connects to the front end's launch socket (below), sends one fixed
      record (prefix id, token), and exits, within 100 ms;
   3. if nothing listens there, it starts the front end with
      `posix_spawn` (`<front end> --launch <prefix>:<token>`), detached,
      and exits; started that way, the front end registers itself, under
      its own signature and flags;
-  4. when `pd-launch` exits, the registrar drops its pre-registration
-     [A: through its pid watcher, Vitruvian
-     src/servers/registrar/TRoster.cpp:1295-1305, 1346 ff.; check in
-     F5b], so the next click on the same entry starts a new `pd-launch`.
+  4. when `pd-launch` exits, the registrar drops its pre-registration:
+     the team's deletion reaches `HandleRemoveApp`, which removes the
+     entry whatever its state and withdraws the pre-registrations it
+     still owed [V Vitruvian src/servers/registrar/Registrar.cpp:499-503;
+     TRoster.cpp:490-512] (the periodic `CheckSanity` is only a fallback
+     [V TRoster.cpp:1346]). So the next click on the same entry starts a
+     new `pd-launch`.
 
-  A click during the few milliseconds that `pd-launch` runs is lost. The
-  launch socket carries only prefix ids and tokens, which the front end
-  checks against its tables; a forged record can only start a guest
-  application that is already in the menu.
+  A click while `pd-launch` still runs is dropped by the roster
+  [V Vitruvian Roster.cpp:2198-2212]; that window is a few milliseconds.
+
+  **The token grammar,** for `pd-launch`'s argument and the front end's
+  `--launch` on both hosts: exactly 32 lower-case hexadecimal digits,
+  one `:`, exactly 16 lower-case hexadecimal digits, and nothing else,
+  49 bytes in all. It is checked byte by byte; no whitespace, sign, `0x`
+  prefix, upper case or other form a general number parser would accept.
+  Anything else exits with an error and starts nothing.
+
+  **The launch socket:**
+  - **Where:** `$XDG_RUNTIME_DIR/planetdepot/launch.sock`. The directory
+    is created `0700` and checked as `control/` is (owner, mode, no
+    symlink, §3.4.1). If `XDG_RUNTIME_DIR` is unset, not absolute, or not
+    a directory owned by the user with mode `0700`, the front end opens
+    no launch socket and `pd-launch` exits with an error after one line
+    on its standard error: launching from Vitruvian's menu then needs a
+    session that sets it.
+  - **One listener, decided by a lock.** Before it binds, the front end
+    takes an exclusive, non-blocking lock on `planetdepot/lock`
+    (`flock`). Only the holder binds; it binds a temporary name, listens,
+    then renames it to `launch.sock`, as for the control socket. A
+    front end that cannot take the lock is a second instance: it forwards
+    its `--launch` to the holder over the socket (waiting for the name
+    with the host node monitor, at most 5 s) and quits. Staleness is
+    decided by the lock alone: a `launch.sock` whose lock nobody holds is
+    stale and is replaced by the rename; no process unlinks the socket to
+    test it. So two `pd-launch` runs that both find nothing listening
+    start two front ends, one of which takes the lock and receives both
+    launches.
+  - **Peer checks, both ways:** the front end refuses a connection whose
+    `SO_PEERCRED` uid is not its own; `pd-launch` refuses a listener whose
+    uid is not its own. As on the control socket, both sides receive with
+    `recvmsg`, and a message with any control data or `MSG_CTRUNC` ends
+    the connection; neither side sends any.
+  - **What it carries:** one fixed record of prefix id and token. The
+    front end checks both against its tables; a forged record can only
+    start a guest application that is already in the menu. At most 4
+    launches a second are acted on.
+  - **Before M4,** a guest can take the lock and bind `launch.sock`
+    first, and so swallow every menu click. That is a visible denial (the
+    menu does nothing, and the front end, if it runs, reports that it
+    cannot take the lock), not an escalation: the same guest can already
+    kill the front end. After M4 the guest's mount view hides
+    `$XDG_RUNTIME_DIR/planetdepot` as it hides `control/` (§3.4.8;
+    assumption 22).
 - **Then, on both hosts:** the front end sends `Launch`, starting the
   prefix first if needed (§3.4.5). The server posts it to `pd_deskbar`'s
   port; `pd_deskbar` looks the token up in its own table and launches the
@@ -1812,8 +1869,14 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
     PlanetDepot running and not running, and removal removes the
     launcher; **clicking the same entry twice, ten times in a row, with
     PlanetDepot running and not running, launches the guest app each
-    time** (no click after `pd-launch` has exited is lost); the entry
-    also starts from "Installed applications"; `iconraw` is never started on a file outside
+    time** (no click after `pd-launch` has exited is lost); **two
+    `pd-launch` runs started at the same moment with no front end running
+    give one front end, which launches both apps**; a stale `launch.sock`
+    with no lock holder is replaced; a launch socket bound by another uid
+    is refused by `pd-launch`; `--launch` and `pd-launch` refuse
+    ` 0x…`, upper-case, signed, short, long and whitespace-padded tokens;
+    with `XDG_RUNTIME_DIR` unset, `pd-launch` fails with one line and
+    starts nothing; the entry also starts from "Installed applications"; `iconraw` is never started on a file outside
     `/var/lib/planetdepot/icons` (checked by a process audit during the
     test).
   - Done when the tests and the QEMU check pass.
@@ -1851,8 +1914,9 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
   - Done when M3's harness still passes with four live replicants
     drawing at their cap.
 - **F9: the hard boundary** (after M4).
-  - Tests: a confined guest cannot see `control/`; a confined guest
-    cannot bind a socket in `control/`; a confined process that is given
+  - Tests: a confined guest cannot see `control/` or
+    `$XDG_RUNTIME_DIR/planetdepot`; a confined guest cannot bind a socket
+    or take the lock in either; a confined process that is given
     the socket's path by other means and connects is refused by the
     namespace check. A descriptor passed by a host process is a stated
     limit (§3.4.8), and no test claims otherwise.
@@ -1903,10 +1967,9 @@ Still open:
 | 19 | The host accessibility API for accessible names | F4 |
 | 20 | How the server starts the guest system's own shutdown | F1 |
 | 21 | K1 delivers `/usr/bin/hyclone` and the user units | F0 |
-| 22 | M4's mount view can give guests `server.sock` without `control/` | M4, F9 |
+| 22 | M4's mount view can give guests `server.sock` without `control/`, and hides `$XDG_RUNTIME_DIR/planetdepot` | M4, F9 |
 | 23 | Connecting to the control socket relative to a directory descriptor on both hosts' C library | F4 |
 | 24 | Vitruvian: the roster starts a shell-script program file through its launcher symlink | F5b |
-| 26 | Vitruvian: the registrar drops a pre-registration whose process exits without registering | F5b |
 | 27 | Vitruvian: who may write `/usr/local/share/applications` on the target image (a group-writable directory would let its members plant entries that root's script processes) | F5b |
 | 28 | Holding dpkg's frontend lock excludes trigger runs of `vos-desktop-sync` (the fallback to the script's own lock) | F5b |
 
@@ -1924,7 +1987,8 @@ Settled since revision 1 (numbers as in revision 1):
 | 9 | Activation gives node-monitor events | it does not [R node_monitor.rs:1-5]; the server posts `Rescan` (§3.6.1) |
 | 11 | The background flag | `B_BACKGROUND_APP` = `0x4` [V headers/os/app/Roster.h:35], tested at [V src/apps/deskbar/BarApp.cpp:903] |
 | 15 | Icons, PNG and `TryExec` on the hosts | Koan uses an absolute `Icon` [V Koan DesktopEntry.cpp:1031-1035] and honours `TryExec`; on Vitruvian the menu goes through `vos-desktop-sync`, which takes the icon from `Icon=` and does not read `TryExec` (§2.6); both have a PNG translator (§2.7) |
-| 25 | Vitruvian: entries in `/usr/local/share/applications` also show in "Installed applications" | yes: the session's `XDG_DATA_DIRS` includes `/usr/local/share` [V Vitruvian janus_session.cpp:662] (§3.6.3) |
+| 25 | Vitruvian: entries in `/usr/local/share/applications` also show in "Installed applications" | yes: the session's `XDG_DATA_DIRS` includes `/usr/local/share` [V Vitruvian src/servers/janus/janus.cpp:463; DesktopEntryScanner.cpp:78-79] (§3.6.3) |
+| 26 | Vitruvian: the registrar drops a pre-registration whose process exits without registering | yes: team deletion reaches `HandleRemoveApp` and `RemoveApp` whatever the state [V Vitruvian src/servers/registrar/Registrar.cpp:499-503; TRoster.cpp:490-512] |
 | 16 | A desktop-entry launch reaches the running instance | on Koan only with `SingleMainWindow=true` [V Koan Roster.cpp:174-178]; on Vitruvian not through the front end, because a pre-registered argv-only application gets no second message [V Vitruvian Roster.cpp:2198-2212]; hence `pd-launch` (§3.6.4) |
 
 ## 7. Questions for the owner
