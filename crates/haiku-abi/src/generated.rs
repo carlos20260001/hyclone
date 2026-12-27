@@ -154,6 +154,7 @@ pub type uint32 = core::ffi::c_uint;
 pub type int64 = i64;
 pub type uint64 = u64;
 pub type status_t = int32;
+pub type haiku_pid_t = int32;
 pub type haiku_dev_t = int32;
 pub type haiku_ino_t = int64;
 pub type haiku_nlink_t = int32;
@@ -1044,11 +1045,18 @@ pub struct haiku_team_info {
     pub args: [core::ffi::c_char; 64usize],
     pub uid: haiku_uid_t,
     pub gid: haiku_gid_t,
+    pub real_uid: haiku_uid_t,
+    pub real_gid: haiku_gid_t,
+    pub group_id: haiku_pid_t,
+    pub session_id: haiku_pid_t,
+    pub parent: team_id,
+    pub name: [core::ffi::c_char; 32usize],
+    pub start_time: bigtime_t,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of haiku_team_info"][::core::mem::size_of::<haiku_team_info>() - 100usize];
-    ["Alignment of haiku_team_info"][::core::mem::align_of::<haiku_team_info>() - 4usize];
+    ["Size of haiku_team_info"][::core::mem::size_of::<haiku_team_info>() - 160usize];
+    ["Alignment of haiku_team_info"][::core::mem::align_of::<haiku_team_info>() - 8usize];
     ["Offset of field: haiku_team_info::team"]
         [::core::mem::offset_of!(haiku_team_info, team) - 0usize];
     ["Offset of field: haiku_team_info::thread_count"]
@@ -1069,6 +1077,20 @@ const _: () = {
         [::core::mem::offset_of!(haiku_team_info, uid) - 92usize];
     ["Offset of field: haiku_team_info::gid"]
         [::core::mem::offset_of!(haiku_team_info, gid) - 96usize];
+    ["Offset of field: haiku_team_info::real_uid"]
+        [::core::mem::offset_of!(haiku_team_info, real_uid) - 100usize];
+    ["Offset of field: haiku_team_info::real_gid"]
+        [::core::mem::offset_of!(haiku_team_info, real_gid) - 104usize];
+    ["Offset of field: haiku_team_info::group_id"]
+        [::core::mem::offset_of!(haiku_team_info, group_id) - 108usize];
+    ["Offset of field: haiku_team_info::session_id"]
+        [::core::mem::offset_of!(haiku_team_info, session_id) - 112usize];
+    ["Offset of field: haiku_team_info::parent"]
+        [::core::mem::offset_of!(haiku_team_info, parent) - 116usize];
+    ["Offset of field: haiku_team_info::name"]
+        [::core::mem::offset_of!(haiku_team_info, name) - 120usize];
+    ["Offset of field: haiku_team_info::start_time"]
+        [::core::mem::offset_of!(haiku_team_info, start_time) - 152usize];
 };
 pub const B_TEAM_USAGE_SELF: _bindgen_ty_4 = 0;
 pub const B_TEAM_USAGE_CHILDREN: _bindgen_ty_4 = -1;

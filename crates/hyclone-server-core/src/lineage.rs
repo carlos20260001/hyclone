@@ -73,6 +73,10 @@ pub(crate) struct Inherited {
 struct Record {
     identity: u64,
     had: Inherited,
+    /// The start time of the team that went (`Team::start_time`), for the
+    /// same process connecting again; `None` for a named child, whose team
+    /// is a new one.
+    start_time: Option<u64>,
 }
 
 /// The identities of the teams' processes, and the records of processes
@@ -124,6 +128,9 @@ impl Origin {
 pub(crate) enum Start {
     /// From what it, or its parent, had.
     Inherited(Inherited),
+    /// The same process again: what its team had, its start time
+    /// included (the kernel's team never ended).
+    Returned(Inherited, Option<u64>),
     /// From the host, with these ids.
     Host(GuestIds),
 }
@@ -132,8 +139,16 @@ impl Start {
     /// The team's ids.
     pub(crate) fn ids(&self) -> GuestIds {
         match self {
-            Self::Inherited(had) => had.ids,
+            Self::Inherited(had) | Self::Returned(had, _) => had.ids,
             Self::Host(ids) => *ids,
+        }
+    }
+
+    /// The start time the team keeps, when it continues one that went.
+    pub(crate) fn start_time(&self) -> Option<u64> {
+        match self {
+            Self::Returned(_, start_time) => *start_time,
+            Self::Inherited(_) | Self::Host(_) => None,
         }
     }
 }
@@ -181,10 +196,11 @@ pub(crate) fn start_locked(
     let mut lineage = server.lineage();
     let named = lineage.named.remove(&pid);
     let retired = lineage.retired.remove(&pid);
-    for record in [named, retired].into_iter().flatten() {
-        if record.identity == identity {
-            return Ok(Start::Inherited(record.had));
-        }
+    if let Some(record) = named.filter(|record| record.identity == identity) {
+        return Ok(Start::Inherited(record.had));
+    }
+    if let Some(record) = retired.filter(|record| record.identity == identity) {
+        return Ok(Start::Returned(record.had, record.start_time));
     }
     // The parent read before the lock is the team with that pid only if
     // that team's process is the one read, and it started no later than
@@ -212,7 +228,7 @@ pub(crate) fn begin_locked(
 ) {
     filed_locked(server, pid, identity);
     match start {
-        Start::Inherited(had) => {
+        Start::Inherited(had) | Start::Returned(had, _) => {
             if let Some(team) = teams.team_mut(TeamId(pid)) {
                 team.groups = had.groups;
             }
@@ -244,17 +260,27 @@ pub(crate) fn identity_locked(server: &Server, pid: i32) -> Option<u64> {
     server.lineage().identities.get(&pid).copied()
 }
 
-/// Keeps what process `pid`'s team had, now that the team went with its
-/// last connection while the process (which started at `identity`) may
-/// live on. With the teams lock held; reads nothing.
-pub(crate) fn retire_locked(server: &Server, pid: i32, identity: u64, mut had: Inherited) {
+/// Keeps what process `pid`'s team had (its start time included), now
+/// that the team went with its last connection while the process (which
+/// started at `identity`) may live on. With the teams lock held; reads
+/// nothing.
+pub(crate) fn retire_locked(
+    server: &Server,
+    pid: i32,
+    (identity, start_time): (u64, Option<u64>),
+    mut had: Inherited,
+) {
     // Its descriptors and working directory went with the team; its ids,
     // groups and root are what must not start over.
     had.cwd = None;
-    server
-        .lineage()
-        .retired
-        .insert(pid, Record { identity, had });
+    server.lineage().retired.insert(
+        pid,
+        Record {
+            identity,
+            had,
+            start_time,
+        },
+    );
 }
 
 /// `name_spawned_child(child)`: the caller's loader spawned process
@@ -282,10 +308,14 @@ pub(crate) fn name_spawned_child(server: &Server, pid: i32, child: i32) -> Resul
             return Ok(());
         }
         let had = of_locked(server, &teams, pid).ok_or(Status::BAD_VALUE)?;
-        server
-            .lineage()
-            .named
-            .insert(child, Record { identity, had });
+        server.lineage().named.insert(
+            child,
+            Record {
+                identity,
+                had,
+                start_time: None,
+            },
+        );
     }
     clean(server);
     Ok(())

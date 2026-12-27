@@ -255,7 +255,7 @@ fn images_register_describe_walk_and_unregister() {
     assert_eq!(info.text_size, 4096);
     assert_eq!(name_of(&info.name), b"/lib/libroot.so");
     // image.cpp:_user_get_image_info refuses only a size above image_info;
-    // a shorter one is accepted.
+    // a shorter one is accepted, and only that many bytes are written.
     assert_eq!(
         guest.call(
             Call::GetImageInfo,
@@ -263,6 +263,16 @@ fn images_register_describe_walk_and_unregister() {
         ),
         0
     );
+    let mut short = [0xa5u8; size_of::<haiku_image_info>()];
+    assert_eq!(
+        guest.call(
+            Call::GetImageInfo,
+            &[lib, address_mut(&mut short), basic - 8]
+        ),
+        0
+    );
+    assert_eq!(&short[..4], &i32::try_from(lib).unwrap().to_ne_bytes());
+    assert_eq!(short[short.len() - 8..], [0xa5; 8]);
     assert_eq!(
         guest.call(
             Call::GetImageInfo,
@@ -419,13 +429,34 @@ fn team_info_is_registered_by_the_team_and_walked() {
     assert_eq!(name_of(&mine.args), b"app -x");
     // The server's own counts: two connected threads, one image.
     assert_eq!((mine.thread_count, mine.image_count), (2, 1));
+    // The R1 fields (team.cpp:fill_team_info): the program's file name,
+    // the parent, its group and session, and a start time. This process's
+    // parent (the test runner) is no team, so the parent is the system
+    // team, the server's process (here this one): in the kernel a parent
+    // is always a team (team.cpp:team_remove_team moves orphans to the
+    // kernel team).
+    assert_eq!(name_of(&mine.name), b"app");
+    assert_ne!(
+        std::os::unix::process::parent_id(),
+        u32::try_from(pid()).unwrap()
+    );
+    assert_eq!(i64::from(mine.parent), pid());
+    assert!(mine.group_id > 0 && mine.session_id > 0);
+    assert!(mine.start_time > 0);
     let by_id = guest.team_info(pid()).1;
     assert_eq!((by_id.team, by_id.argc), (mine.team, mine.argc));
+    assert_eq!(
+        (by_id.name, by_id.parent, by_id.start_time),
+        (mine.name, mine.parent, mine.start_time)
+    );
 
-    // The system team is the server's process (here, this one).
+    // The system team is the server's process (here, this one), named and
+    // parented as the kernel team (team.cpp:team_init).
     let (status, system) = guest.team_info(1);
     assert_eq!((status, i64::from(system.team)), (0, pid()));
     assert!(system.thread_count > 0 && system.argc > 0);
+    assert_eq!(name_of(&system.name), b"kernel_team");
+    assert_eq!(system.parent, -1);
     assert_eq!(guest.team_info(i64::from(i32::MAX)).0, err(B_BAD_TEAM_ID));
 
     // The walk (team.cpp:_get_next_team_info): the teams by id, the
@@ -448,6 +479,34 @@ fn team_info_is_registered_by_the_team_and_walked() {
     assert_eq!(cookie, end);
     assert_eq!(next(&mut guest, &mut cookie).0, err(B_BAD_TEAM_ID));
     assert_eq!(cookie, end);
+}
+
+/// team.cpp:2060 (`exec_team`) and `load_image_internal`:
+/// `Team::SetName(path)` names a team after its program's file name (after
+/// the last `/`, at most 31 bytes), not after its arguments: neither an
+/// argv[0] other than the path (`exec -a`) nor a path longer than
+/// `team_info::args` changes it.
+#[test]
+fn a_team_is_named_after_its_program_file() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let path =
+        b"/boot/home/a/directory/whose/name/is/long/enough/to/fill/the/args/field/my_program";
+    assert!(path.len() > 64);
+    guest.register_image(haiku_image_type_B_APP_IMAGE, path);
+    let register = |guest: &mut Client, args: &[u8]| {
+        let mut info: haiku_team_info = zeroed();
+        info.team = i32::try_from(pid()).unwrap();
+        info.argc = 1;
+        put(&mut info.args, &args[..args.len().min(63)]);
+        info.debugger_nub_thread = -1;
+        info.debugger_nub_port = -1;
+        assert_eq!(guest.call(Call::RegisterTeamInfo, &[address(&info)]), 0);
+    };
+    register(&mut guest, path);
+    assert_eq!(name_of(&guest.team_info(0).1.name), b"my_program");
+    register(&mut guest, b"renamed -x");
+    assert_eq!(name_of(&guest.team_info(0).1.name), b"my_program");
 }
 
 /// A team reports its effective ids (team.cpp:fill_team_info: `info->uid =

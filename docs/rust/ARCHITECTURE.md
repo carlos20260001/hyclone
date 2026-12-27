@@ -1234,6 +1234,43 @@ round trip; 5 kernel tests for the events. The security suite passes.
   `register_team_info`.
 - `get_thread_info` reports the stack the thread registered; `/proc` (the
   main thread's start, and 0) only without one (antipattern O5).
+- `get_team_info` and `get_next_team_info` write the system's current
+  `team_info` (160 bytes) with its R1 fields (`team.cpp:fill_team_info`):
+  the real ids from the server's table; the name of the program's file
+  (the leaf of its `B_APP_IMAGE`'s path, as `Team::SetName(path)`; empty
+  until that image registers); a start time set once when the team is
+  filed (its process's start, moved onto the monotonic clock to
+  clock-tick precision, as `Team::Create` sets `start_time` once, and
+  kept when the same process connects again); the Linux parent when that
+  is a filed team, otherwise the system team (in the kernel a parent is
+  always a team: `team_remove_team` moves orphans to the kernel team);
+  and the process group and session (`/proc/<pid>/stat`). monika copies only the
+  size the caller passed (any size up to 160, `_user_get_team_info`). The
+  C++ server leaves the R1 fields as the loader registered them (0).
+- A team's `team_info` name is empty from its connect until its program
+  image registers, and between an `exec` and the new image's
+  registration; the kernel's is set from the path at `load_image` and
+  `exec_team` and is never empty. The server does not know the guest
+  program's path before then: `/proc/<pid>/exe` is the loader, and the
+  arguments (argv[0]) may name something else. The team's own code does
+  not run in that window (the loader registers the image before the
+  program starts), but another team's `get_team_info` can see the empty
+  name.
+- monika's getppid reports the Linux parent, while `team_info.parent`
+  reports the system team for a parent that is not a team. The kernel's
+  getppid (`team.cpp:_user_process_info`, `PARENT_ID`, `_getppid`) reports
+  `team->parent`, the same contract; it is not changed yet, since a
+  getppid naming the server's process would send a child's
+  `kill(getppid(), …)` to the server.
+- The system team (`B_SYSTEM_TEAM`) is the server's own process: it is
+  named `kernel_team`, has root's real ids and no parent (-1), as the
+  kernel team (`team.cpp:team_init`), but its group, session and start
+  time are the server process's (the start computed once), where the
+  kernel's come from `team_init` at boot.
+- `get_image_info` and `get_next_image_info` take any size up to
+  `image_info`'s and write only that many bytes
+  (`image.cpp:_user_get_image_info`, `_user_get_next_image_info`); the C++
+  server refuses any size but the full one.
 - A `connect` waiting for an `exec` goes on after 10 s and clears the
   mark (the C++ server waits forever).
 

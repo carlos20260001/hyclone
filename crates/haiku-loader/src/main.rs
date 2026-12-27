@@ -232,6 +232,14 @@ fn register_process(program: &[Vec<u8>]) {
         args: [0; 64],
         uid: 0,
         gid: 0,
+        // The server fills the R1 fields itself.
+        real_uid: 0,
+        real_gid: 0,
+        group_id: 0,
+        session_id: 0,
+        parent: 0,
+        name: [0; 32],
+        start_time: 0,
     };
     let joined = args::team_args(program, team.args.len());
     hostcalls::set_name(&mut team.args, &joined);

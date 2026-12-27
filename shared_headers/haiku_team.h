@@ -17,6 +17,16 @@ typedef struct
     char args[64];
     haiku_uid_t uid;
     haiku_gid_t gid;
+
+    /* The R1 fields (headers/os/kernel/OS.h, team_info): filled only for a
+       caller whose size reaches them (team.cpp:fill_team_info). */
+    haiku_uid_t real_uid;
+    haiku_gid_t real_gid;
+    haiku_pid_t group_id;
+    haiku_pid_t session_id;
+    team_id parent;
+    char name[B_OS_NAME_LENGTH];
+    bigtime_t start_time;
 } haiku_team_info;
 
 #define B_CURRENT_TEAM	0

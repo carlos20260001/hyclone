@@ -112,6 +112,11 @@ pub struct Team {
     pub images: IdTable<Image>,
     /// What the team registered about itself.
     pub info: TeamInfo,
+    /// When the team was made, in microseconds on the clock a guest's
+    /// `system_time()` reads: set once, by the server, when it files the
+    /// team (`team.cpp:Team::Create`: `team->start_time = system_time()`),
+    /// and never changed. `None` only for a team filed without it.
+    pub start_time: Option<u64>,
     /// Its fork unlock and exec hand-off. Shared, so a call can wait on it
     /// without the teams lock.
     pub events: Arc<TeamEvents>,
@@ -263,6 +268,7 @@ impl Teams {
                 incarnation: self.incarnations,
                 images: IdTable::new(),
                 info: TeamInfo::new(ids.uid, ids.gid),
+                start_time: None,
                 events: Arc::new(TeamEvents::new()),
             },
         );
