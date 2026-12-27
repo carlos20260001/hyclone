@@ -1,6 +1,17 @@
 # Display: a headless screen, and guest windows on the host desktop
 
-- **Status:** design, revision 2 (2026-12-27). No production code yet.
+- **Status:** design, revision 3 (2026-12-27). No production code yet.
+- **Revision 3** applies the owner's answers of 2026-12-27 and the
+  review's findings:
+  - the title format, `Title (Sandbox)`;
+  - lookalikes from an in-tree table, with no new crates (§6.5);
+  - a real user session (M1a);
+  - a dialog that resists click-jacking, and symlinks refused in drops
+    (§6.3);
+  - invisible characters stripped from titles, and the suffix always
+    shown (§6.5);
+  - the memfd checks of the host library call, and Koan's module marked
+    to verify (§5.3).
 - **Revision 2** applies the owner's answers to the first version:
   - the virtual screen is for headless sessions only, and is not the
     multi-monitor mechanism; real screens come only from a display
@@ -212,11 +223,12 @@ are for M1a's writer, under the loop-first rules.
    Prediction: `user_main` returns `B_NAME_NOT_FOUND` at
    LaunchDaemon.cpp:2116-2120.
 
-Fallback if the session cannot be made to work in M1: a HyClone launch
-file, shipped in a HyClone package, could declare app_server at system
-level. The system daemon's `FindJob` would then answer `GetData` directly
-[V LaunchDaemon.cpp:733]. This is only a fallback: it risks a duplicate
-job once sessions work. Open question Q1.
+**The owner's decision (2026-12-27): a real user session.** autologin
+must start the user launch_daemon, and that daemon must start app_server,
+as the system does. A system-level app_server job in a HyClone launch
+file would answer `GetData` directly [V LaunchDaemon.cpp:733]. That is
+rejected: it hides the session bug, and it would duplicate the job once
+sessions work.
 
 ### 1.4 Measurements
 
@@ -671,14 +683,29 @@ token, team, port or area.
       exposes them through `__vos_area_memfd`
       [V airos-haiku-master src/system/libroot2/area.cpp:179-207;
       headers/private/system/area_memfd.h:20].
-    - Its module takes `create.fd` without checking the file at all
-      [V airos-haiku-master src/system/kernel/nexus/nexus/area.c:95-130].
+    - Its module seems to take `create.fd` without checking the file:
+      no file-kind or size check before it registers the area. This is
+      **to verify**. The writer read it at airos-haiku-master
+      src/system/kernel/nexus/nexus/area.c:95-130, but the review did not
+      check nexus `71e5929`. The library call below does its own checks,
+      so the design does not depend on what the module checks.
   - **So the plan is:**
     - Add one small private library call on each host,
       `_kern_create_area_from_memfd(name, address, spec, size, lock,
-      protection, fd)`. It refuses any descriptor that is not a memfd
-      already sealed with `F_SEAL_SHRINK | F_SEAL_GROW` (checked with
-      `F_GET_SEALS`), and registers it as a default-kind area.
+      protection, fd)`. Before it registers anything, it checks:
+      - that the descriptor **is a memfd**:
+        - `fcntl(fd, F_GET_SEALS)` succeeds. It fails with `EINVAL` on
+          files that do not support seals;
+        - the file is a regular file on the kernel's shmem, which the
+          Vitruvian module already tests with `shmem_mapping`
+          [V Vitruvian nexus/area.c:111-113];
+        - [A: the exact userspace memfd test is chosen in M5];
+      - that `F_GET_SEALS` includes **at least `F_SEAL_SHRINK |
+        F_SEAL_GROW`**;
+      - that the file's size is at least the area's size.
+
+      Anything else is `B_BAD_VALUE`. Then it registers the file as a
+      default-kind area.
     - The bridge seals the heap and wraps it in a host area with this
       call. The HyClone server maps the same memfd into the guest.
       Nothing is copied, and no process can resize the file.
@@ -816,7 +843,18 @@ token, team, port or area.
   - a guest file drop is taken only for files inside the guest's view of
     the shared folder, translated to the host path;
   - nothing else is ever turned into a path on the other side;
-  - with no shared folder configured, file drops are refused.
+  - with no shared folder configured, file drops are refused;
+  - **symlinks are refused, not resolved.** A path inside the shared
+    folder can be a symlink, or pass through one, that leads out of it.
+    Each dropped path is opened relative to the shared folder's
+    descriptor with `openat2(dirfd, path, &how)`, where
+    `how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+    RESOLVE_NO_MAGICLINKS`. Any symlink on the way, a `..` that leaves
+    the folder, or a magic link fails, and the file is left out of the
+    drop. Only a path that opens this way is translated, and the open
+    descriptor is what proves it (no second lookup by name). Resolving
+    the link and checking again was rejected, because the check races
+    with renames.
 
 **Policy values,** per direction: `on`, `off` or `ask`.
 
@@ -855,6 +893,16 @@ names the command (bounded logging, `rules/bounded-logging.md`).
 - **While the dialog is open,** the transfer is held in the bridge, never
   in the host app_server. The guest is not blocked. With no answer in
   60 s, the transfer is denied.
+- **Against click-jacking:** a guest could raise a window under the
+  pointer just as the dialog appears, so that a click meant for its own
+  window lands on "Allow always". So:
+  - the dialog is modal and frontmost: modal to all windows, above every
+    guest window, and no guest activation request is honoured while it
+    is open;
+  - its buttons are enabled only after a delay of about 1 s from when it
+    is first shown and frontmost, and the delay starts again if it is
+    covered or moved;
+  - no button is the default for Enter while the delay runs.
 - **At most one dialog per session at a time.** After "Deny", the same
   direction asks again at most once a minute, so that a guest cannot
   flood the user with dialogs.
@@ -910,41 +958,80 @@ in the host waits on the guest.
 
 **The format.**
 
-- On the host, every guest title is shown as `<guest title> (Sandbox)`,
-  for example `Untitled 1 (Sandbox)`.
+- On the host, every guest title is shown as `Title (Sandbox)`: the
+  window title, a space, then `(Sandbox)`, with no brackets around the
+  title (the owner's decision). For example `Untitled 1 (Sandbox)`.
 - An empty guest title becomes `Untitled (Sandbox)`.
-- The brief writes it `[Window-Title] (Sandbox)`, which this document
-  reads as a placeholder for the title [A: if the brackets are meant
-  literally, only the format constant changes].
 - The bridge appends the suffix. The guest never supplies it.
 
 **Sanitizing the guest's title, before the suffix is appended.** Titles
 change rarely and are limited to 20 changes a second per window, so this
 runs off the latency path of §5.
 
-1. Check that it is UTF-8 (§4.2), and remove the characters that can
-   hide or reorder text:
+1. **Check that it is UTF-8 (§4.2), and remove every character that
+   is invisible or can reorder text:**
    - C0 and C1 controls;
-   - all format characters (category Cf): the bidirectional embeddings,
-     overrides and isolates (U+202A–U+202E, U+2066–U+2069), LRM and RLM,
-     ZWSP, ZWJ and ZWNJ, U+FEFF;
-   - variation selectors, and tag characters.
+   - every **Default_Ignorable_Code_Point**. This covers:
+     - the format characters: the bidirectional embeddings, overrides
+       and isolates (U+202A–U+202E, U+2066–U+2069), LRM and RLM, ZWSP,
+       ZWJ and ZWNJ, U+FEFF;
+     - variation selectors and tag characters;
+     - the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0;
+   - **blanks that are not default-ignorable but show nothing:** U+2800
+     (Braille blank), U+2000–U+200A and U+205F (spaces other than U+0020;
+     these are turned into U+0020, not removed), and the other entries of
+     the blank list in the table below.
 
    Without this, a guest could move the suffix visually, for example with
-   a right-to-left override.
-2. **Strip "Sandbox" lookalikes.** Compute the title's skeleton: NFKC,
-   case folding, then the confusable mapping of Unicode TR39 (UTS #39).
-   Remove every span whose skeleton is the skeleton of `sandbox`, with or
-   without brackets around it. Repeat until nothing changes, because a
-   removal can join two pieces into a new match (`SandSandboxbox`).
+   a right-to-left override, or pad a title with invisible characters.
+   Several spaces in a row become one.
+2. **Strip "Sandbox" lookalikes, with an in-tree table and no new
+   crates.** The owner ruled out new crates.
+   - **The table:**
+     - a Rust source file generated from a pinned copy of Unicode's
+       `confusables.txt` (UTS #39), version 16.0.0 [A: the version is
+       fixed when M3 starts];
+     - kept, like the other fixtures, as plain text in
+       `crates/hyclone-display-proto/data/` (a new crate of this workspace, not an outside dependency), with its sha256 in that
+       directory's `PINNED.sha256`, as `crates/hpkg/tests/fixtures`
+       does [V crates/hpkg/tests/fixtures/PINNED.sha256];
+     - it keeps **only the entries whose skeleton is one of `s`, `a`,
+       `n`, `d`, `b`, `o`, `x` (either case) or a bracket (`(`, `)`,
+       `[`, `]`, `{`, `}`)**: a few hundred entries rather than the full
+       file;
+     - the same file holds the Default_Ignorable_Code_Point ranges and
+       the blank list of step 1, from the same pinned Unicode version
+       (`DerivedCoreProperties.txt`, also sha256-pinned).
+   - **Matching.** Each character of the title is reduced to a skeleton
+     character:
+     - fullwidth forms U+FF01–U+FF5E fold arithmetically to U+0021–U+007E
+       (code point − 0xFEE0), with no table;
+     - combining marks (general category Mn, Mc and Me) are ignored, so
+       `s̈ạn͟dbox` matches;
+     - ASCII letters are lower-cased;
+     - anything in the table maps to its skeleton;
+     - everything else is its own skeleton.
+
+     Then every span whose skeleton reads `sandbox` is removed, with or
+     without a bracket on either side. This repeats until nothing
+     changes, because a removal can join two pieces into a new match
+     (`SandSandboxbox`).
    - This fails closed: a guest title cannot contain the word at all,
      even innocently.
-   - It needs the Unicode normalization and confusable tables. That
-     means vendoring a normalization crate and a TR39 crate, reviewed
-     under `cargo deny` and recorded in `docs/rust/DEPENDENCIES.md`
-     [A: dependency approval]. Only `unicode-ident` is vendored today
-     [V vendor/].
-3. Cap the guest's part at 64 characters, cutting at a character
+   - **Regenerating and reviewing the table:**
+     - `cargo xtask confusables --update <dir>` reads the two pinned
+       Unicode files, checks their sha256 against `PINNED.sha256`,
+       filters them, and writes the generated Rust file with a header
+       naming the Unicode version and both hashes;
+     - `cargo xtask confusables --check` regenerates it in memory and
+       fails if it differs from the file in the tree; it runs in the
+       gates, so a hand edit cannot pass;
+     - a new Unicode version is a separate commit that changes the
+       pinned files, their hashes and the generated file together;
+     - its reviewer diffs the generated table, and checks that every
+       added entry's skeleton is in the kept set and that the confusable
+       test table (M3) still passes.
+3. **Cap the guest's part** at 64 characters, cutting at a character
    boundary, then append ` (Sandbox)`.
 
 **Every title-bearing surface:**
@@ -974,10 +1061,19 @@ titles:
   src/add-ons/decorators/ModernTabDecorator/ModernTabDecorator.cpp:556;
   MacDecorator.cpp:638; WinDecorator.cpp:370].
 
-Shortening at the end can hide the suffix. The 64-character cap makes
-that rarer but cannot prevent it in narrow tabs. The fix is a host
-change in M5: the bridge marks its windows, and decorators shorten only
-the part before the suffix.
+Shortening at the end can hide the suffix, and the 64-character cap
+cannot prevent it in narrow tabs. **So the decorator must always show
+the suffix, even when it shortens the title.** This is a host change in
+M5:
+- the bridge marks its windows as sandbox windows;
+- for a marked window, every decorator, and every tab or stack label,
+  shortens only the part before ` (Sandbox)` and always draws the suffix
+  whole;
+- when not even the suffix fits, it shows `(Sandbox)` alone rather than
+  the start of the title.
+
+Until that change lands on a host, seamless windows are not enabled
+there.
 
 ## 7. Milestones
 
@@ -993,13 +1089,31 @@ back-end, so it comes with each back-end.
 | M5 seamless windows | M4 |
 | M6 multi-monitor through the back-end | M5 |
 
-- **M1a: app_server reachable from launch.**
-  - Diagnose §1.3 with a loop and probes.
-  - Fix the user session so that `launch_roster info
-    x-vnd.Haiku-app_server` answers. If owner question Q1 decides so,
-    ship the system-level fallback instead.
-  - Test (red first): a G1 step showing that the job is known and
-    running.
+- **M1a: a real user session under HyClone** (the owner's decision).
+  - The problem: no user session survives under HyClone. As a result
+    app_server is never started by launch, and media_server crash-loops
+    headless (§1.1).
+  - The goal: autologin starts the user launch_daemon, and that daemon
+    starts app_server, as the system does (`data/launch/user`:1-4,
+    autologin.cpp, `user_main`) [V §1.1].
+  - **Method,** as `docs/bug-fixing.md` requires; no guessed fix:
+    1. a loop: one command that goes red when, 10 s after autologin, no
+       second launch_daemon is running, or `launch_roster info
+       x-vnd.Haiku-app_server` fails;
+    2. the ranked hypotheses of §1.3, each probed with a tagged probe,
+       one variable at a time, against the kernel sources;
+    3. a regression test at the seam where the cause lies, shown red;
+    4. then the fix, in the loader, monika or the server.
+
+    If the cause is a contract between components, its own
+    `architecture-<error>-fix.md` comes first.
+  - Done when:
+    - on a fresh prefix, with no manual steps, the user launch_daemon
+      and app_server are running after boot;
+    - `launch_roster info x-vnd.Haiku-app_server` answers;
+    - the test is a G1 step.
+
+    With the headless screen of M1b, media_server then stays up.
 - **M1b: the headless screen.**
   - The emulated `/dev/graphics/hyclone_display` node in the server.
   - `hyclone_display.accelerant` in its headless profile: one fixed
@@ -1029,9 +1143,12 @@ back-end, so it comes with each back-end.
     every limit.
   - A cargo-fuzz target on raw ring bytes (`fuzz/fuzz_targets`), 10
     minutes in the matrix.
-  - The title sanitizer of §6.5, with its own fuzz target and a table
-    of confusable cases (Cyrillic and Greek lookalikes, fullwidth forms,
-    bidirectional overrides, `SandSandboxbox`).
+  - The title sanitizer of §6.5:
+    - its generated table and `xtask confusables --check`;
+    - its own fuzz target;
+    - a table of test cases: Cyrillic and Greek lookalikes, fullwidth
+      forms, combining marks, bidirectional overrides, U+3164, U+115F,
+      U+FFA0 and U+2800 padding, and `SandSandboxbox`.
   - **The benchmark harness:**
     - added latency p50, p99 and p99.9, against a host-native baseline;
     - mixes:
@@ -1039,7 +1156,7 @@ back-end, so it comes with each back-end.
       - text (many small damage rects);
       - small updates (cursor and geometry);
       - a bitmap upload (a 4K surface attach and present);
-    - the target hardware class is open question Q3;
+    - the target hardware class is open question Q2;
     - **in CI, a p99 above 0.50 ms per record fails the build.**
 - **M4: confinement** (before any seamless window), so that the
   sanitizer and the policy store also hold against hostile guests
@@ -1097,27 +1214,27 @@ service. It does not replace M1.
 
 ## 8. Open questions for the owner
 
-Decided in revision 2: the screen sources, clipboard and drag-and-drop
-consent, window identity, the milestone order and host areas (Q3 of the
-first version, settled in §5.3). Still open:
+Decided:
 
-1. **The session:** should HyClone run a real user session (autologin,
-   then the user launch_daemon, then app_server, M1a)? Or is a
-   system-level app_server job in a HyClone package acceptable as the
-   permanent answer?
-2. **Headless default:** with no back-end attached, should the headless
+- **In revision 2:** the screen sources, clipboard and drag-and-drop
+  consent, window identity, the milestone order, and host areas (Q3 of
+  the first version, settled in §5.3).
+- **On 2026-12-27:**
+  - the title format, `Title (Sandbox)`;
+  - lookalikes from an in-tree table, with no new crates;
+  - a real user session (M1a).
+
+Still open:
+
+1. **Headless default:** with no back-end attached, should the headless
    screen be on for every session? Or only for sessions that start GUI
    services?
-3. **The benchmark's target hardware class,** and whether the CI runner
+2. **The benchmark's target hardware class,** and whether the CI runner
    counts as it.
-4. **Bluetooth in the prefix:** the packaged launch file starts
+3. **Bluetooth in the prefix:** the packaged launch file starts
    bluetooth_server only when `/dev/bluetooth` appears. Is that the
    intended configuration for HyClone guests, or should the source
    tree's `initial_volumes_mounted` apply?
 
-To confirm (assumed in this revision):
-
-- the title format is `<title> (Sandbox)`, without literal brackets
-  (§6.5);
-- the G2 remote-desktop path is replaced by a whole-desktop mode of a
-  back-end (§3.3).
+To confirm (assumed): the G2 remote-desktop path is replaced by a
+whole-desktop mode of a back-end (§3.3).
