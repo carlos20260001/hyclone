@@ -70,6 +70,10 @@ struct State {
     capacity: usize,
     total_count: i32,
     messages: VecDeque<Message>,
+    /// Places taken by writers that are copying their message
+    /// ([`Slot`]): they count against the capacity, as the system's
+    /// `write_count` does once a writer has its place.
+    reserved: usize,
     closed: bool,
     deleted: bool,
     /// The `wait_for_objects` calls watching it (`select_infos`).
@@ -77,16 +81,69 @@ struct State {
 }
 
 impl State {
+    /// Whether every place in the queue is taken, by a message or by a
+    /// writer copying one.
+    fn full(&self) -> bool {
+        self.messages.len().saturating_add(self.reserved) >= self.capacity
+    }
+
     /// What is true of the port now, for a selection (`select_port`).
     fn events(&self) -> u16 {
         let mut events = 0;
         if !self.messages.is_empty() {
             events |= EVENT_READ;
         }
-        if self.messages.len() < self.capacity {
+        if !self.full() {
             events |= EVENT_WRITE;
         }
         events
+    }
+}
+
+/// A writer's place in a port's queue, taken by [`Port::reserve`] once
+/// there is room, before the message is copied, as the system's
+/// `port.cpp:writev_port_etc` takes its place (`write_count--`), waiting
+/// if it must, and only then copies the buffer. [`Slot::fill`] queues the
+/// message; dropping the slot unfilled (a failed copy) gives the place
+/// back and wakes the next writer, as `writev_port_etc`'s error path does.
+/// No lock is held while a slot lives.
+#[derive(Debug)]
+#[must_use = "a slot holds a place in the queue until it is filled or dropped"]
+pub struct Slot<'p> {
+    port: &'p Port,
+    filled: bool,
+}
+
+impl Slot<'_> {
+    /// Queues `message` in this place.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_PORT_ID` when the port was closed or deleted meanwhile.
+    pub fn fill(mut self, mut message: Message) -> Result<(), Status> {
+        self.filled = true;
+        message.info.size = message.data.len();
+        let mut state = self.port.lock();
+        state.reserved = state.reserved.saturating_sub(1);
+        if state.deleted || state.closed {
+            return Err(Status::BAD_PORT_ID);
+        }
+        state.messages.push_back(message);
+        state.selectors.notify(EVENT_READ);
+        self.port.readable.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if self.filled {
+            return;
+        }
+        let mut state = self.port.lock();
+        state.reserved = state.reserved.saturating_sub(1);
+        state.selectors.notify(EVENT_WRITE);
+        self.port.writable.notify_one();
     }
 }
 
@@ -119,6 +176,7 @@ impl Port {
                 capacity,
                 total_count: 0,
                 messages: VecDeque::new(),
+                reserved: 0,
                 closed: false,
                 deleted: false,
                 selectors: Selectors::default(),
@@ -179,40 +237,56 @@ impl Port {
         }
     }
 
-    /// Queues `message` (`write_port_etc`). A full queue waits for room up to
-    /// `timeout`.
+    /// Queues `message` (`write_port_etc`): [`Port::reserve`], then
+    /// [`Slot::fill`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Port::reserve`] and [`Slot::fill`].
+    pub fn write<'w>(
+        self: &Arc<Self>,
+        message: Message,
+        timeout: Timeout,
+        wait: impl Into<Wait<'w>>,
+    ) -> Result<(), Status> {
+        self.reserve(timeout, wait)?.fill(message)
+    }
+
+    /// Takes a place in the queue for a message still to be copied
+    /// ([`Slot`]). A full queue waits for room up to `timeout`.
     ///
     /// # Errors
     ///
     /// `B_WOULD_BLOCK` or `B_TIMED_OUT` when the queue stays full;
     /// `B_BAD_PORT_ID` when the port is closed or deleted; `B_INTERRUPTED`.
-    pub fn write<'w>(
+    pub fn reserve<'w>(
         self: &Arc<Self>,
-        mut message: Message,
         timeout: Timeout,
         wait: impl Into<Wait<'w>>,
-    ) -> Result<(), Status> {
-        message.info.size = message.data.len();
+    ) -> Result<Slot<'_>, Status> {
         let mut state = self.lock();
-        let full = |s: &State| s.messages.len() >= s.capacity;
-        if full(&state) {
+        if state.deleted || state.closed {
+            return Err(Status::BAD_PORT_ID);
+        }
+        if state.full() {
             if timeout == Timeout::Immediate {
                 return Err(Status::WOULD_BLOCK);
             }
             state = self.wait(state, &self.writable, timeout, wait.into(), |s| {
-                s.closed || !full(s)
+                s.closed || !s.full()
             })?;
         }
         if state.deleted || state.closed {
             return Err(Status::BAD_PORT_ID);
         }
-        if full(&state) {
+        if state.full() {
             return Err(Status::TIMED_OUT);
         }
-        state.messages.push_back(message);
-        state.selectors.notify(EVENT_READ);
-        self.readable.notify_one();
-        Ok(())
+        state.reserved = state.reserved.saturating_add(1);
+        Ok(Slot {
+            port: self,
+            filled: false,
+        })
     }
 
     /// Takes the oldest message (`read_port_etc`), waiting up to `timeout`

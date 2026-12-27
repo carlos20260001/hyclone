@@ -4,6 +4,7 @@
 
 use std::{
     io::{Read, Write},
+    mem::offset_of,
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::{
@@ -16,11 +17,11 @@ use std::{
 };
 
 use haiku_abi::{
-    B_BAD_ADDRESS, B_BAD_TEAM_ID, B_BAD_THREAD_ID, B_BAD_VALUE, B_NAME_NOT_FOUND, B_NO_MEMORY,
-    B_NOT_ALLOWED, B_RELATIVE_TIMEOUT, B_TIMED_OUT, HAIKU_POSIX_ENOSYS, HAIKU_POSIX_ESRCH,
-    haiku_extended_image_info, haiku_image_info, haiku_image_type_B_APP_IMAGE,
-    haiku_image_type_B_LIBRARY_IMAGE, haiku_team_info, haiku_thread_info,
-    haiku_thread_state_B_THREAD_SUSPENDED,
+    B_BAD_ADDRESS, B_BAD_TEAM_ID, B_BAD_THREAD_ID, B_BAD_VALUE, B_ENTRY_NOT_FOUND,
+    B_NAME_NOT_FOUND, B_NO_MEMORY, B_NOT_ALLOWED, B_RELATIVE_TIMEOUT, B_TIMED_OUT,
+    HAIKU_POSIX_ENOSYS, HAIKU_POSIX_ESRCH, haiku_extended_image_info, haiku_image_info,
+    haiku_image_type_B_APP_IMAGE, haiku_image_type_B_LIBRARY_IMAGE, haiku_team_info,
+    haiku_thread_info, haiku_thread_state_B_THREAD_SUSPENDED,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{MAX_DATA_SIZE, Server};
@@ -251,36 +252,114 @@ fn images_register_describe_walk_and_unregister() {
     assert_eq!(info.type_, haiku_image_type_B_LIBRARY_IMAGE);
     assert_eq!(info.text_size, 4096);
     assert_eq!(name_of(&info.name), b"/lib/libroot.so");
+    // image.cpp:_user_get_image_info refuses only a size above image_info;
+    // a shorter one is accepted.
     assert_eq!(
         guest.call(
             Call::GetImageInfo,
             &[lib, address_mut(&mut info), basic - 1]
         ),
-        err(B_BAD_VALUE)
+        0
     );
     assert_eq!(
-        guest.call(Call::GetImageInfo, &[999, address_mut(&mut info), basic]),
+        guest.call(
+            Call::GetImageInfo,
+            &[lib, address_mut(&mut info), basic + 1]
+        ),
         err(B_BAD_VALUE)
     );
+    // image.cpp:_get_image_info: an unknown id is B_ENTRY_NOT_FOUND.
+    assert_eq!(
+        guest.call(Call::GetImageInfo, &[999, address_mut(&mut info), basic]),
+        err(B_ENTRY_NOT_FOUND)
+    );
 
-    // The walk: team 0 is the caller; the cookie moves on, then is -1.
+    // The walk (image.cpp:_get_next_image_info): team 0 is the caller; the
+    // cookie is the index of the next image, moved on by one for each, and
+    // left as it was when the walk ends with B_ENTRY_NOT_FOUND.
     let mut cookie = 0i32;
     let (status, first) = guest.next_image(0, &mut cookie);
     assert_eq!((status, i64::from(first.id)), (0, app));
-    assert_eq!(i64::from(cookie), lib);
+    assert_eq!(cookie, 1);
     let (status, second) = guest.next_image(pid(), &mut cookie);
     assert_eq!((status, i64::from(second.id)), (0, lib));
-    assert_eq!(cookie, -1);
-    assert_eq!(guest.next_image(0, &mut cookie).0, err(B_BAD_VALUE));
-    // An unknown team (a host process, say) is B_BAD_VALUE.
+    assert_eq!(cookie, 2);
+    assert_eq!(guest.next_image(0, &mut cookie).0, err(B_ENTRY_NOT_FOUND));
+    assert_eq!(cookie, 2);
+    // An unknown team: Team::Get fails, B_BAD_TEAM_ID.
     let mut cookie = 0i32;
-    assert_eq!(guest.next_image(1, &mut cookie).0, err(B_BAD_VALUE));
+    assert_eq!(guest.next_image(1, &mut cookie).0, err(B_BAD_TEAM_ID));
 
     assert_eq!(guest.call(Call::UnregisterImage, &[app]), 0);
-    assert_eq!(guest.call(Call::UnregisterImage, &[app]), err(B_BAD_VALUE));
+    // image.cpp:unregister_image: an id the team does not have is
+    // B_ENTRY_NOT_FOUND.
+    assert_eq!(
+        guest.call(Call::UnregisterImage, &[app]),
+        err(B_ENTRY_NOT_FOUND)
+    );
     let mut cookie = 0i32;
     assert_eq!(i64::from(guest.next_image(0, &mut cookie).1.id), lib);
     assert_eq!(guest.call(Call::ImageRelocated, &[app]), err(B_BAD_VALUE));
+}
+
+/// A short buffer and a guard pattern after it: an image call given the
+/// short size may write the buffer, and must leave the guard alone.
+const GUARDED: usize = size_of::<haiku_image_info>() + 64;
+
+#[test]
+fn a_short_size_writes_only_that_many_bytes() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let lib = guest.register_image(haiku_image_type_B_LIBRARY_IMAGE, b"/lib/libroot.so");
+    // image.cpp:_user_get_image_info and _user_get_next_image_info copy
+    // `size` bytes (user_memcpy(userInfo, &info, size)), never more.
+    let short = offset_of!(haiku_image_info, name) + 4;
+    let length = i64::try_from(short).unwrap();
+    for walk in [false, true] {
+        let mut buffer = [0xa5u8; GUARDED];
+        let at = address_mut(&mut buffer);
+        let status = if walk {
+            let mut cookie = 0i32;
+            guest.call(
+                Call::GetNextImageInfo,
+                &[0, address_mut(&mut cookie), at, length],
+            )
+        } else {
+            guest.call(Call::GetImageInfo, &[lib, at, length])
+        };
+        assert_eq!(status, 0, "walk {walk}");
+        assert_eq!(&buffer[short - 4..short], b"/lib", "walk {walk}");
+        assert!(
+            buffer[short..].iter().all(|&b| b == 0xa5),
+            "walk {walk}: bytes past the size were written"
+        );
+        // An unknown id writes no further either.
+        let mut buffer = [0xa5u8; GUARDED];
+        let at = address_mut(&mut buffer);
+        assert_eq!(
+            guest.call(Call::GetImageInfo, &[999, at, length]),
+            err(B_ENTRY_NOT_FOUND)
+        );
+        assert!(buffer[short..].iter().all(|&b| b == 0xa5));
+    }
+}
+
+#[test]
+fn a_huge_or_negative_cookie_ends_the_walk() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    guest.register_image(haiku_image_type_B_APP_IMAGE, b"/bin/app");
+    // image.cpp:_get_next_image_info: no image at the cookie's index is
+    // B_ENTRY_NOT_FOUND, and the cookie is left as it was.
+    for start in [i32::MAX, i32::MIN, -1, 1, 500] {
+        let mut cookie = start;
+        assert_eq!(
+            guest.next_image(0, &mut cookie).0,
+            err(B_ENTRY_NOT_FOUND),
+            "cookie {start}"
+        );
+        assert_eq!(cookie, start);
+    }
 }
 
 #[test]
@@ -691,7 +770,9 @@ fn a_new_image_waits_for_the_old_one_and_inherits_a_clean_team() {
     assert_eq!(old.call(Call::Disconnect, &[]), 0);
     drop(old);
     let (images, port, argc) = finishes(new, "the new image's connect");
-    assert_eq!(images, err(B_BAD_VALUE));
+    // team.cpp:exec_team drops the old images, and
+    // image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND.
+    assert_eq!(images, err(B_ENTRY_NOT_FOUND));
     assert_eq!(port, err(B_NAME_NOT_FOUND));
     assert_eq!(argc, 4);
 }
@@ -705,6 +786,8 @@ fn a_team_that_leaves_takes_its_images_with_it() {
     drop(guest);
     let mut fresh = harness.client();
     let mut cookie = 0i32;
-    assert_eq!(fresh.next_image(0, &mut cookie).0, err(B_BAD_VALUE));
+    // No images left: image.cpp:_get_next_image_info ends the walk with
+    // B_ENTRY_NOT_FOUND.
+    assert_eq!(fresh.next_image(0, &mut cookie).0, err(B_ENTRY_NOT_FOUND));
     assert!(fresh.team_info(0).1.argc > 0);
 }

@@ -2,7 +2,7 @@
 # Runs the analysis tools of docs/rust/ANTIPATTERNS.md ("Tools in use") in
 # the checks image (tools/airos-objects/Containerfile.checks), offline:
 #
-#   tools/run-checks.sh deny|miri|tsan|loom|all
+#   tools/run-checks.sh deny|miri|tsan|loom|stack|all
 #
 # DEPS (default ../hyclone-deps) holds the cargo home and the target
 # directories; each check gets its own target directory.
@@ -41,12 +41,11 @@ miri() {
 # dev profile's panic = "abort" is set back to "unwind" here: tests unwind
 # anyway, and -Zbuild-std cannot build the library with the mixed
 # strategies.
-tsan() {
-    # ThreadSanitizer needs a memory layout that full address randomisation
-    # does not give: it turns randomisation off for itself with
-    # personality(ADDR_NO_RANDOMIZE) and re-executes. The default seccomp
-    # profile refuses that one value, so this run gets a copy of the
-    # default profile with exactly that value allowed, nothing else.
+#
+# The default seccomp profile refuses personality(ADDR_NO_RANDOMIZE); the
+# runs that need it get a copy of the default profile with exactly that
+# value allowed, nothing else, written to $deps/seccomp-tsan.json.
+no_randomize_profile() {
     profile="$deps/seccomp-tsan.json"
     python3 -I - "${SECCOMP_DEFAULT:-/usr/share/containers/seccomp.json}" "$profile" <<'PY'
 import json, sys
@@ -58,6 +57,13 @@ profile["syscalls"].append({
 })
 json.dump(profile, open(sys.argv[2], "w"))
 PY
+}
+
+tsan() {
+    # ThreadSanitizer needs a memory layout that full address randomisation
+    # does not give: it turns randomisation off for itself with
+    # personality(ADDR_NO_RANDOMIZE) and re-executes.
+    no_randomize_profile
     PODMAN_EXTRA="--security-opt seccomp=$profile" run rust-target-tsan 'rm -rf /tmp/vendor-all && mkdir /tmp/vendor-all \
         && cp -r vendor/. /opt/std-vendor/. /tmp/vendor-all/ \
         && RUSTFLAGS="-Zsanitizer=thread" RUSTDOCFLAGS="-Zsanitizer=thread" \
@@ -79,8 +85,18 @@ loom() {
         cargo test --release -p hyclone-kernel --lib models::'
 }
 
+# A port message from the top of the main thread's stack, in a child run
+# with setarch -R, whose stack ends above the system's USER_TOP
+# (hyclone-server-core tests/ipc.rs). The gates' default profile refuses
+# the personality change, so the test fails there; this is where it runs.
+stack() {
+    no_randomize_profile
+    PODMAN_EXTRA="--security-opt seccomp=$profile" run rust-target-stack \
+        'cargo test -p hyclone-server-core --test ipc -- --exact a_port_message_can_come_from_the_main_stack'
+}
+
 case $which in
-deny | miri | tsan | loom) "$which" ;;
-all) deny && miri && tsan && loom ;;
-*) echo "usage: $0 deny|miri|tsan|loom|all" >&2; exit 2 ;;
+deny | miri | tsan | loom | stack) "$which" ;;
+all) deny && miri && tsan && loom && stack ;;
+*) echo "usage: $0 deny|miri|tsan|loom|stack|all" >&2; exit 2 ;;
 esac
