@@ -27,7 +27,10 @@ use std::{
 use hyclone_auth::{AuthError, ThreadHandle};
 use hyclone_kernel::{HostThread, Status, Timeout};
 
-use crate::{server::Server, sys::Policy};
+use crate::{
+    server::Server,
+    sys::{self, Policy},
+};
 
 #[cfg(not(any(test, fuzzing)))]
 pub(crate) use hyclone_auth::{Peer, ProcessHandle as Process, Registry as Guests};
@@ -118,9 +121,8 @@ pub(crate) fn claim_thread(peer: &Peer, tid: i32) -> Result<Arc<dyn HostThread>,
     peer.claim_thread(tid)
 }
 
-/// The lowest address Linux maps for a process when
-/// `/proc/sys/vm/mmap_min_addr` cannot be read: its usual default.
-const DEFAULT_MMAP_MIN_ADDR: usize = 0x1_0000;
+/// The page size to assume when the system does not say.
+const DEFAULT_PAGE_SIZE: usize = 4096;
 
 /// One past the highest user-space address of a host process: Linux's
 /// `TASK_SIZE` (`TASK_SIZE_MAX`) on x86_64 with 4-level paging, the last
@@ -139,16 +141,25 @@ pub(crate) const TASK_SIZE: usize = 0x1_0000_0000_0000;
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("guest::TASK_SIZE: the host's user-space limit is not known for this architecture");
 
-/// The lowest address a guest can have mapped: the host's
-/// `vm.mmap_min_addr`, read once, and never below 1, so NULL is refused.
+/// The lowest address a guest can have mapped, from the host's
+/// `vm.mmap_min_addr` and page size: at least one page, so NULL and the
+/// first page are always refused, as the kernel refuses all below
+/// `USER_BASE`, even where `mmap_min_addr` is 0 (which lets a process map
+/// page 0, and would otherwise make address 1 a user address). An unknown
+/// page size is taken as 4 KiB; an unreadable `mmap_min_addr` as one page.
+fn low_bound(mmap_min_addr: Option<usize>, page_size: Option<usize>) -> usize {
+    let page = page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+    mmap_min_addr.unwrap_or(page).max(page).max(1)
+}
+
+/// [`low_bound`] for this host, read once.
 fn mmap_min_addr() -> usize {
     static MIN: OnceLock<usize> = OnceLock::new();
     *MIN.get_or_init(|| {
-        std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
+        let min = std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
             .ok()
-            .and_then(|text| text.trim().parse().ok())
-            .unwrap_or(DEFAULT_MMAP_MIN_ADDR)
-            .max(1)
+            .and_then(|text| text.trim().parse().ok());
+        low_bound(min, sys::page_size())
     })
 }
 
@@ -159,7 +170,8 @@ fn mmap_min_addr() -> usize {
 /// A guest's memory is a host process's, laid out by Linux, not the
 /// system's `USER_BASE..=USER_TOP` (arch/x86/arch_kernel.h), which would
 /// refuse the main thread's stack just below `TASK_SIZE`. So the bounds are
-/// the host's: NULL and anything below `vm.mmap_min_addr`, or at or above
+/// the host's: anything below [`low_bound`] (`vm.mmap_min_addr`, at least
+/// a page), or at or above
 /// `TASK_SIZE`, can never be mapped and are refused. For any other address
 /// this is no answer: it is an extra refusal, made before the call looks
 /// at anything else, and the copy's own checks stay (`process_vm_readv`
@@ -239,7 +251,7 @@ pub(crate) fn set_scheduler(server: &Server, tid: i32, policy: Policy) -> io::Re
 
 #[cfg(test)]
 mod tests {
-    use super::{TASK_SIZE, is_user_address, mmap_min_addr};
+    use super::{TASK_SIZE, is_user_address, low_bound, mmap_min_addr};
 
     /// The host's bounds, not the system's USER_BASE..=USER_TOP: the top
     /// page of a main thread's stack without address randomisation is
@@ -254,6 +266,20 @@ mod tests {
         assert!(is_user_address(TASK_SIZE - 1));
         assert!(!is_user_address(TASK_SIZE));
         assert!(!is_user_address(usize::MAX));
+    }
+
+    /// The low bound is at least a page, whatever mmap_min_addr says:
+    /// address 1 is never a user address.
+    #[test]
+    fn the_low_bound_is_at_least_a_page() {
+        assert_eq!(low_bound(Some(0), Some(4096)), 4096);
+        assert_eq!(low_bound(Some(1), Some(4096)), 4096);
+        assert_eq!(low_bound(Some(0x1_0000), Some(4096)), 0x1_0000);
+        assert_eq!(low_bound(Some(0), Some(0x1_0000)), 0x1_0000);
+        assert_eq!(low_bound(None, Some(16384)), 16384);
+        assert_eq!(low_bound(Some(0), None), 4096);
+        assert_eq!(low_bound(None, None), 4096);
+        assert!(low_bound(Some(0), Some(4096)) > 1);
     }
 
     /// x86_64: the stack without randomisation ends at 0x7fff_ffff_f000.
