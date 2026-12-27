@@ -194,6 +194,9 @@ impl Client {
     }
 
     /// `team`'s areas through `get_next_area_info`: (id, address, mapping).
+    /// The walk ends with `B_ENTRY_NOT_FOUND`, and the cookie holds the
+    /// last area's base + 1 (`vm/vm.cpp:_get_next_area_info`; this helper
+    /// expected `B_BAD_VALUE` and the base before, as the C++ server).
     fn walk(&mut self, team: i64) -> Vec<(i32, usize, u32)> {
         let mut cookie = 0u64;
         let mut found = Vec::new();
@@ -210,10 +213,10 @@ impl Client {
                 ],
             );
             if status != 0 {
-                assert_eq!(status, err(B_BAD_VALUE));
+                assert_eq!(status, err(B_ENTRY_NOT_FOUND));
                 return found;
             }
-            assert_eq!(cookie, u64::try_from(out.address.addr()).unwrap());
+            assert_eq!(cookie, u64::try_from(out.address.addr()).unwrap() + 1);
             found.push((out.area, out.address.addr(), mapping));
         }
     }
@@ -287,7 +290,10 @@ fn an_area_is_registered_described_and_unregistered() {
     let got = guest.area_info(area).unwrap();
     assert_eq!(i64::from(got.area), area);
     assert_eq!(i64::from(got.team), pid());
-    assert_eq!((got.size, got.protection), (0x4000, RW));
+    // The kernel's access too (vm/vm.cpp:fix_protection), which a caller
+    // running as root sees (_user_get_area_info); this test expected the
+    // user's bits only before.
+    assert_eq!((got.size, got.protection), (0x4000, RW | 0x30));
     assert_eq!(got.address.addr(), 0x10_0000);
     assert_eq!(
         got.name[..5]
@@ -304,7 +310,7 @@ fn an_area_is_registered_described_and_unregistered() {
     assert_eq!(guest.call(Call::ResizeArea, &[area, 0x8000]), 0);
     assert_eq!(guest.call(Call::SetAreaProtection, &[area, 1]), 0);
     let got = guest.area_info(area).unwrap();
-    assert_eq!((got.size, got.protection), (0x8000, 1));
+    assert_eq!((got.size, got.protection), (0x8000, 0x11));
     // A size whose end does not fit, and lock types the system lacks.
     assert_eq!(guest.call(Call::ResizeArea, &[area, -1]), err(B_BAD_VALUE));
     assert_eq!(
@@ -366,21 +372,97 @@ fn next_area_info_walks_a_team_by_address() {
     .map(|(id, at, mapping)| (i32::try_from(id).unwrap(), at, mapping));
     assert_eq!(guest.walk(0), expected);
     assert_eq!(guest.walk(pid()), expected);
-    // A team the server does not know, and a cookie it cannot read.
-    assert!(guest.walk(0x7fff_fff0).is_empty());
+    // A cookie it cannot read; a team the server does not know
+    // (vm/vm.cpp:_get_next_area_info: B_BAD_TEAM_ID; this test expected an
+    // empty walk before, ended by B_BAD_VALUE).
     let mut out = empty_info();
     assert_eq!(
         guest.call(Call::GetNextAreaInfo, &[0, 8, address_mut(&mut out), 0]),
         err(B_BAD_ADDRESS)
     );
+    let mut cookie = 0u64;
+    assert_eq!(
+        guest.call(
+            Call::GetNextAreaInfo,
+            &[
+                0x7fff_fff0,
+                address_mut(&mut cookie),
+                address_mut(&mut out),
+                0
+            ]
+        ),
+        err(haiku_abi::B_BAD_TEAM_ID)
+    );
+    // Cookies the guest made up: -1 ends the walk before the team is
+    // looked at; one past every area ends it too, and the cookie stays as
+    // it was (the kernel does not copy it back).
+    for (team, start) in [
+        (0x7fff_fff0, u64::MAX),
+        (0, u64::MAX),
+        (0, 0x9000_0001),
+        (0, u64::MAX - 1),
+        (0, 1 << 63),
+    ] {
+        let mut cookie = start;
+        assert_eq!(
+            guest.call(
+                Call::GetNextAreaInfo,
+                &[team, address_mut(&mut cookie), address_mut(&mut out), 0]
+            ),
+            err(B_ENTRY_NOT_FOUND),
+            "{team:#x} {start:#x}"
+        );
+        assert_eq!(cookie, start);
+    }
+    // The cookie of the last area is its base + 1; from its base, it is
+    // found again.
+    let mut cookie = 0x9000_0000u64;
+    assert_eq!(
+        guest.call(
+            Call::GetNextAreaInfo,
+            &[0, address_mut(&mut cookie), address_mut(&mut out), 0]
+        ),
+        0
+    );
+    assert_eq!((i64::from(out.area), cookie), (high, 0x9000_0001));
 }
 
+/// An area at the very end of the address space: its cookie would wrap,
+/// so it is -1, which ends the walk.
 #[test]
-fn protecting_and_unmapping_part_of_an_area_splits_it() {
+fn a_walk_past_the_last_address_ends() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let last = guest.register(&info(b"last", usize::MAX, 0, RW), 0);
+    assert!(last > 0, "register_area: {last}");
+    let mut out = empty_info();
+    let mut cookie = 0u64;
+    assert_eq!(
+        guest.call(
+            Call::GetNextAreaInfo,
+            &[0, address_mut(&mut cookie), address_mut(&mut out), 0]
+        ),
+        0
+    );
+    assert_eq!((i64::from(out.area), cookie), (last, u64::MAX));
+    assert_eq!(
+        guest.call(
+            Call::GetNextAreaInfo,
+            &[0, address_mut(&mut cookie), address_mut(&mut out), 0]
+        ),
+        err(B_ENTRY_NOT_FOUND)
+    );
+}
+
+/// vm/vm.cpp:_user_set_memory_protection keeps an area whole when part of
+/// it changes: its pages get their own protections, and the area loses its
+/// access bits (allocate_area_page_protections). This test expected three
+/// areas before, as the C++ server split them.
+#[test]
+fn protecting_part_of_an_area_keeps_it_and_unmapping_cuts_it() {
     let harness = Harness::new();
     let mut guest = harness.client();
     let area = guest.register(&info(b"split", 0x40_0000, 0x3000, RW), 0);
-    // The middle page made read-only: three areas.
     assert_eq!(
         guest.call(Call::SetMemoryProtection, &[0x40_1000, 0x1000, 1]),
         0
@@ -390,12 +472,49 @@ fn protecting_and_unmapping_part_of_an_area_splits_it() {
         .iter()
         .map(|&(id, at, _)| (at, guest.area_info(i64::from(id)).unwrap().protection))
         .collect();
-    assert_eq!(pieces, [(0x40_0000, RW), (0x40_1000, 1), (0x40_2000, RW)]);
-    assert_eq!(guest.call(Call::AreaFor, &[0x40_0000]), area);
+    assert_eq!(pieces, [(0x40_0000, 0)]);
+    assert_eq!(guest.call(Call::AreaFor, &[0x40_2000]), area);
+    // A range reaching past the area, or one that is not page-aligned, or
+    // one that wraps, or bits besides read, write and execute: refused,
+    // nothing changed.
+    let no_memory = err(haiku_abi::B_NO_MEMORY);
+    for (args, status) in [
+        ([0x40_2000, 0x2000, 1], no_memory),
+        ([0x3f_f000, 0x2000, 1], no_memory),
+        ([0x40_0800, 0x1000, 1], err(B_BAD_VALUE)),
+        ([0x40_0000, -0x40_0000, 1], no_memory),
+        // Outside the host's user space (below vm.mmap_min_addr, which is
+        // at least 0x1000 here, or reaching TASK_SIZE).
+        ([0, 0x1000, 1], no_memory),
+        ([0x7fff_ffff_e000, 0x2000, 1], no_memory),
+        ([0x40_0000, 0x1000, 8], err(B_BAD_VALUE)),
+    ] {
+        assert_eq!(
+            guest.call(Call::SetMemoryProtection, &args),
+            status,
+            "{args:x?}"
+        );
+    }
+    // A length within a page of the largest is 0 once rounded to pages
+    // (PAGE_ALIGN): nothing to change.
+    assert_eq!(
+        guest.call(Call::SetMemoryProtection, &[0x40_0000, -1, 1]),
+        0
+    );
+    assert_eq!(guest.walk(0).len(), 1);
+    // set_area_protection drops the page protections and refuses bits it
+    // does not take (vm/vm.cpp:_user_set_area_protection).
+    assert_eq!(
+        guest.call(Call::SetAreaProtection, &[area, 0x13]),
+        err(B_BAD_VALUE)
+    );
+    assert_eq!(guest.area_info(area).unwrap().protection, 0);
+    assert_eq!(guest.call(Call::SetAreaProtection, &[area, 3]), 0);
+    assert_eq!(guest.area_info(area).unwrap().protection, 0x33);
 
-    // The last page unmapped: two areas; then everything.
+    // The last page unmapped: the area is cut; then everything goes.
     assert_eq!(guest.call(Call::UnmapMemory, &[0x40_2000, 0x1000]), 0);
-    assert_eq!(guest.walk(0).len(), 2);
+    assert_eq!(guest.walk(0).len(), 1);
     assert_eq!(guest.call(Call::AreaFor, &[0x40_2000]), -1);
     assert_eq!(guest.call(Call::UnmapMemory, &[0, -1]), 0);
     assert!(guest.walk(0).is_empty());

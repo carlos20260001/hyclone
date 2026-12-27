@@ -397,7 +397,7 @@ started and the shared areas mapped again from their files.
 
 ## 4. The `unsafe` inventory
 
-**Total: 111 sites** (2026-12-24, after the fix round; 104 before the R3 rest), all in `crates/haiku-loader/src/sys/`;
+**Total: 112 sites** (2026-12-26, with the page protections restored after `fork`; 111 on 2026-12-24, 104 before the R3 rest), all in `crates/haiku-loader/src/sys/`;
 `hyclone-loader-core` has none (`forbid(unsafe_code)`), and the rest of
 `haiku-loader` denies `unsafe_code`. A site is an `unsafe` block, an
 `unsafe impl`, an `#[unsafe(...)]` attribute, an `unsafe extern "C" fn`
@@ -417,7 +417,7 @@ Why each kind cannot be safe:
 | `sys/guest.rs` | 9 | copies in and out of guest memory with `process_vm_readv`/`writev` on the process itself, the `Plain` marker for what may be copied in, the guest's mutex word as an `AtomicI32` | guest pointers (only the kernel can check them; it does here) |
 | `sys/thread.rs` | 8 | `pthread_create` on the guest's stack, a single `pthread_join` (the handle is consumed), names, the thread's own stack, the start hand-off on the creator's stack | foreign calls; a pointer to the creator's frame shared until the new thread signals |
 | `sys/signals.rs` | 10 | `pthread_sigmask`, `sigaction`, `tgkill`, `sigaltstack` (whether a handler runs on the alternate stack), the empty `sigset_t` constant, the kill-only mask, taking glibc's internal signals out of a raw mask | foreign calls; a zeroed C struct |
-| `sys/mem.rs` | 6 | the loader's own `Mapping` (`mmap`, `mprotect`, writes, `munmap`, each checked against the mapping), `MAP_FIXED` of a shared area's file over pages `/proc/self/maps` shows mapped | raw memory |
+| `sys/mem.rs` | 7 | the loader's own `Mapping` (`mmap`, `mprotect`, writes, `munmap`, each checked against the mapping), `MAP_FIXED` of a shared area's file over pages `/proc/self/maps` shows mapped, and their protections set back as `/proc/self/maps` showed them | raw memory |
 | `sys/tls.rs` | 4 | the guest's TLS slots and `user_thread` in the loader's TLS | raw pointers into thread-local storage handed to guest code |
 | `sys/futex.rs` | 6 | `FUTEX_WAIT`, `FUTEX_WAKE` (on a word, and on an address only), the thread's mutex wait slot (a reference to the waiter it owns, taken back once, and marked gone by the kill handler) | raw system calls; a reference kept by a thread-local slot |
 | `sys/profile.rs` | 8 | the profiler's sampling timers (`timer_create` on another thread's user-time clock (`CPUCLOCK_VIRT`) with `SIGEV_THREAD_ID`, `timer_settime`, `timer_delete`, `Send` for the timer id), the zeroed `sigevent`, the interrupted instruction and frame pointers read from the handler's `ucontext_t` (one block per architecture) | foreign calls; a C struct; the kernel's context of a running handler |
@@ -471,7 +471,8 @@ Why each kind cannot be safe:
 | `crates/haiku-loader/src/sys/mem.rs:67` | `fill` | a range of this mapping (checked), which only the loader |
 | `crates/haiku-loader/src/sys/mem.rs:84` | `put` | room for a T at offset inside this mapping (checked); |
 | `crates/haiku-loader/src/sys/mem.rs:98` | `unmap` | the loader's own mapping, given up here: `self` is |
-| `crates/haiku-loader/src/sys/mem.rs:122` | `map_file_over` | MAP_FIXED replaces mapped pages of the child's (checked |
+| `crates/haiku-loader/src/sys/mem.rs:125` | `map_file_over` | MAP_FIXED replaces mapped pages of the child's (checked |
+| `crates/haiku-loader/src/sys/mem.rs:142` | `map_file_over` | a range of the mapping just made (the runs are cut to |
 | `crates/haiku-loader/src/sys/proc.rs:9` | `pid` | getpid has no preconditions. |
 | `crates/haiku-loader/src/sys/proc.rs:15` | `tid` | gettid has no preconditions. |
 | `crates/haiku-loader/src/sys/proc.rs:21` | `ids` | the id getters have no preconditions. |
