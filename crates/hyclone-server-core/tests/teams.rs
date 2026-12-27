@@ -480,6 +480,78 @@ fn team_info_is_registered_by_the_team_and_walked() {
 /// A team reports its effective ids (team.cpp:fill_team_info: `info->uid =
 /// team->effective_uid`, `info->gid = team->effective_gid`), not the ids
 /// its loader registered: after `setreuid` and `setregid` to 1000, 1000.
+/// team.cpp:574 (`Team::Create`): a team's `start_time` is set once, when
+/// the team is made, and `fill_team_info` reports it as it is: every call
+/// gives the same value, also while every CPU is busy and the server's
+/// thread is preempted between its reads.
+#[test]
+fn a_team_s_start_time_is_set_once() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let (status, first) = guest.team_info(0);
+    assert_eq!(status, 0);
+    assert!(first.start_time > 0);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cpus = thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let hogs: Vec<_> = (0..cpus * 2)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                let mut spins = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    spins = std::hint::black_box(spins.wrapping_add(1));
+                }
+            })
+        })
+        .collect();
+    let mut differing = Vec::new();
+    for _ in 0..2000 {
+        let start = guest.team_info(0).1.start_time;
+        if start != first.start_time {
+            differing.push(start);
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for hog in hogs {
+        hog.join().unwrap();
+    }
+    assert_eq!(
+        differing.len(),
+        0,
+        "first {}, then {:?}",
+        first.start_time,
+        &differing[..differing.len().min(5)]
+    );
+}
+
+/// team.cpp:2060 (`exec_team`) and `load_image_internal`:
+/// `Team::SetName(path)` names a team after its program's file name (after
+/// the last `/`, at most 31 bytes), not after its arguments: neither an
+/// argv[0] other than the path (`exec -a`) nor a path longer than
+/// `team_info::args` changes it.
+#[test]
+fn a_team_is_named_after_its_program_file() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let path =
+        b"/boot/home/a/directory/whose/name/is/long/enough/to/fill/the/args/field/my_program";
+    assert!(path.len() > 64);
+    guest.register_image(haiku_image_type_B_APP_IMAGE, path);
+    let register = |guest: &mut Client, args: &[u8]| {
+        let mut info: haiku_team_info = zeroed();
+        info.team = i32::try_from(pid()).unwrap();
+        info.argc = 1;
+        put(&mut info.args, &args[..args.len().min(63)]);
+        info.debugger_nub_thread = -1;
+        info.debugger_nub_port = -1;
+        assert_eq!(guest.call(Call::RegisterTeamInfo, &[address(&info)]), 0);
+    };
+    register(&mut guest, path);
+    assert_eq!(name_of(&guest.team_info(0).1.name), b"my_program");
+    register(&mut guest, b"renamed -x");
+    assert_eq!(name_of(&guest.team_info(0).1.name), b"my_program");
+}
+
 #[test]
 fn team_info_reports_the_effective_ids() {
     let harness = Harness::new();

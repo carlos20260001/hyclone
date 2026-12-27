@@ -424,6 +424,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         };
         if teams.add_team(TeamId(pid), start.ids()) {
             notices.push(Event::Team(TeamEvent::Added, pid));
+            team_calls::started_locked(&mut teams, pid, origin.identity());
             lineage::begin_locked(server, &mut teams, pid, origin.identity(), start);
         }
     }
@@ -594,6 +595,7 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
         .map(|ids| {
             if teams.add_team(TeamId(child), ids) {
                 notices.push(Event::Team(TeamEvent::Added, child));
+                team_calls::started_locked(&mut teams, child, identity);
                 lineage::filed_locked(server, child, identity);
             }
             team_calls::forked_locked(&mut teams, context.pid, child);

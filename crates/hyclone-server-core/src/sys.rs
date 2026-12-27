@@ -50,27 +50,11 @@ pub(crate) fn realtime_micros() -> i64 {
     clock_micros(libc::CLOCK_REALTIME)
 }
 
-/// How far the boot-time clock (the base of `/proc/<pid>/stat`'s
-/// `starttime`) is ahead of the monotonic one, in microseconds: the time
-/// the system spent suspended.
-///
-/// The two clocks are read one after the other, so a fresh difference
-/// varies by the time between the reads, and a start time moved by it
-/// would differ by a microsecond from one call to the next. Linux keeps
-/// the difference fixed between suspends (`offs_boot`), so the first one
-/// read is kept until a fresh one is more than a millisecond away from it,
-/// which only a suspend does.
-pub(crate) fn suspended_micros() -> i64 {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    /// The difference kept; `i64::MIN` until the first read.
-    static KEPT: AtomicI64 = AtomicI64::new(i64::MIN);
-    let fresh = clock_micros(libc::CLOCK_BOOTTIME).saturating_sub(monotonic_micros());
-    let kept = KEPT.load(Ordering::Relaxed);
-    if kept != i64::MIN && fresh.abs_diff(kept) <= 1000 {
-        return kept;
-    }
-    KEPT.store(fresh, Ordering::Relaxed);
-    fresh
+/// Now on the boot-time clock (the monotonic clock plus the time
+/// suspended), in microseconds: the base of `/proc/<pid>/stat`'s
+/// `starttime`.
+pub(crate) fn boottime_micros() -> i64 {
+    clock_micros(libc::CLOCK_BOOTTIME)
 }
 
 /// A Linux scheduling policy [`set_scheduler`] can set.

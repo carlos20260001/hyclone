@@ -1236,13 +1236,21 @@ round trip; 5 kernel tests for the events. The security suite passes.
   main thread's start, and 0) only without one (antipattern O5).
 - `get_team_info` and `get_next_team_info` write the system's current
   `team_info` (160 bytes) with its R1 fields (`team.cpp:fill_team_info`):
-  the real ids from the server's table, the program's file name, the
-  parent and start the lineage uses (the Linux parent; the process start
-  filed at connect, moved onto the monotonic clock, to clock-tick
-  precision) and the process group and session (`/proc/<pid>/stat`); the
-  system team is `kernel_team` with no parent (-1). monika copies only the
+  the real ids from the server's table; the name of the program's file
+  (the leaf of its `B_APP_IMAGE`'s path, as `Team::SetName(path)`; empty
+  until that image registers); a start time set once when the team is
+  filed (its process's start, moved onto the monotonic clock to
+  clock-tick precision, as `Team::Create` sets `start_time` once); the
+  Linux parent (what getppid reports), or the system team when none is
+  known (`team_remove_team` moves orphans to the kernel team); and the
+  process group and session (`/proc/<pid>/stat`). monika copies only the
   size the caller passed (any size up to 160, `_user_get_team_info`). The
   C++ server leaves the R1 fields as the loader registered them (0).
+- The system team (`B_SYSTEM_TEAM`) is the server's own process: it is
+  named `kernel_team`, has root's real ids and no parent (-1), as the
+  kernel team (`team.cpp:team_init`), but its group, session and start
+  time are the server process's (the start computed once), where the
+  kernel's come from `team_init` at boot.
 - `get_image_info` and `get_next_image_info` take any size up to
   `image_info`'s and write only that many bytes
   (`image.cpp:_user_get_image_info`, `_user_get_next_image_info`); the C++

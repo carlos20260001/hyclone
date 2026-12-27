@@ -55,7 +55,9 @@
 //!   image registers.
 //! - `get_team_info` writes the R1 fields (real ids, group, session,
 //!   parent, name, start time; [`TeamInfoAbi::of`]); the C++ server leaves
-//!   them as registered.
+//!   them as registered. The system team's group, session and start time
+//!   are the server process's, not those `team.cpp:team_init` gives the
+//!   kernel team.
 //! - A `connect` that waits for its team's `exec` gives up after
 //!   [`EXEC_WAIT`] and clears the mark (the C++ server waits forever).
 //! - `get_extended_team_info` is in `fs_calls` (R2e); the team and thread
@@ -91,7 +93,6 @@ use crate::{
     guest::{self, Process},
     image,
     ipc::{Orphans, caller, int, size, uint, write},
-    lineage,
     requests::request_signal,
     server::{Connection, Server},
     sys::{self, Policy},
@@ -251,17 +252,18 @@ impl TeamInfoAbi {
         let info = &team.info;
         Self {
             // The R1 fields (`team.cpp:fill_team_info`): the real ids from
-            // the server's table, the program's file name (`Team::SetName`:
-            // after the last `/`, at most 31 bytes); the parent and start
-            // time from the lineage (`fill_lineage`), the group and session
-            // from `/proc` (`fill_from_proc`).
+            // the server's table, the name of its program's file
+            // ([`program_name`]), the start time set when the team was
+            // filed; the parent from the lineage's source
+            // ([`Self::fill_parent`]), the group and session from `/proc`
+            // ([`Self::fill_from_proc`]).
             real_uid: team.ids.uid,
             real_gid: team.ids.gid,
             group_id: 0,
             session_id: 0,
-            parent: 0,
-            name: team_name_field(&crate::fs_calls::team_name(&info.args)),
-            start_time: 0,
+            parent: -1,
+            name: team_name_field(&program_name(team)),
+            start_time: team.start_time.unwrap_or(0),
             team: team.id().0,
             thread_count: count(teams.live_thread_count(team.id())),
             image_count: count(team.images.len()),
@@ -359,21 +361,78 @@ impl TeamInfoAbi {
         }
     }
 
-    /// Fills the parent and the start time from what the lineage uses
-    /// ([`crate::lineage`]): the Linux parent ([`guest::parent_of`], what
-    /// monika's getppid reports; -1 when there is none, as the kernel's
-    /// `team->parent == NULL`), kept at -1 for the system team; and the
-    /// start of the team's process, `identity` as filed at connect, or read
-    /// now ([`guest::identity_of`]) when none was. With no lock held.
-    fn fill_lineage(&mut self, server: &Server, identity: Option<u64>) {
-        if self.parent == 0 {
-            self.parent = guest::parent_of(server, self.team).unwrap_or(-1);
-        }
-        let identity = identity.or_else(|| guest::identity_of(server, self.team));
-        if let Some(ticks) = identity {
-            self.start_time = start_micros(ticks, sys::clock_ticks(), sys::suspended_micros());
-        }
+    /// Fills the parent of a registered team: its Linux parent
+    /// ([`guest::parent_of`], the lineage's source), which is what monika's
+    /// getppid reports, as the kernel's getppid and `fill_team_info` both
+    /// report `team->parent`. With no parent known (the process is gone),
+    /// the kernel team's id: the kernel gives every team but its own a
+    /// parent, and moves the children of a team that ends to the kernel
+    /// team (`team.cpp:team_remove_team`, "move the team's children to the
+    /// kernel team"); here the system team is the server's process. With
+    /// no lock held.
+    fn fill_parent(&mut self, server: &Server) {
+        self.parent = guest::parent_of(server, self.team).unwrap_or_else(system_team_id);
     }
+}
+
+/// The system team's id, as `get_team_info` and the walk report it: the
+/// server's own process.
+fn system_team_id() -> i32 {
+    i32::try_from(std::process::id()).unwrap_or(i32::MAX)
+}
+
+/// The leaf of the path of team `team`'s program (its newest
+/// `B_APP_IMAGE`'s path, after the last `/`), as `Team::SetName(path)` names
+/// a team from the path it runs (`team.cpp:load_image_internal`,
+/// `exec_team`; a forked child keeps its parent's name, and here its
+/// images). Empty while no program image is registered.
+fn program_name(team: &Team) -> Vec<u8> {
+    team.images
+        .iter()
+        .filter(|(_, image)| image.kind == haiku_abi::haiku_image_type_B_APP_IMAGE)
+        .last()
+        .map(|(_, image)| {
+            let path = &image.name;
+            let leaf = path
+                .iter()
+                .rposition(|&b| b == b'/')
+                .map_or(0, |slash| slash + 1);
+            path[leaf..].to_vec()
+        })
+        .unwrap_or_default()
+}
+
+/// When a team just filed was made, for [`Team::start_time`], computed once
+/// when it is filed: its process's start (`identity`, `/proc/<pid>/stat`
+/// field 22 in clock ticks on the boot-time clock) moved onto the
+/// monotonic clock with the clocks' difference read now, or, with no
+/// start known, now (`team.cpp:Team::Create`: `team->start_time =
+/// system_time()`).
+fn start_time_of(identity: Option<u64>) -> u64 {
+    let now = sys::monotonic_micros();
+    match identity {
+        Some(ticks) => start_micros(
+            ticks,
+            sys::clock_ticks(),
+            sys::boottime_micros().saturating_sub(now),
+        ),
+        None => u64::try_from(now).unwrap_or(0),
+    }
+}
+
+/// Team `pid` was just filed (by `connect` or `fork`), its process
+/// started at `identity`: sets its start time, once (see
+/// [`start_time_of`]). With the teams lock held; reads no file.
+pub(crate) fn started_locked(teams: &mut Teams, pid: i32, identity: Option<u64>) {
+    if let Some(team) = teams.team_mut(TeamId(pid)) {
+        team.start_time = Some(start_time_of(identity));
+    }
+}
+
+/// The system team's start time: its process's, computed once.
+fn system_start_time(server: &Server) -> u64 {
+    static START: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *START.get_or_init(|| start_time_of(guest::identity_of(server, system_team_id())))
 }
 
 /// A process start (`/proc/<pid>/stat` field 22: `ticks` clock ticks after
@@ -547,17 +606,20 @@ fn register_team_info(server: &Server, pid: i32, address: i64) -> Result<(), Sta
 /// `get_team_info`: a team's information (`B_SYSTEM_TEAM` is the server's
 /// own process, `B_CURRENT_TEAM` the caller).
 fn get_team_info(server: &Server, pid: i32, team: i32, address: i64) -> Result<(), Status> {
-    let (mut info, identity) = if team == B_SYSTEM_TEAM {
-        (TeamInfoAbi::system(), None)
+    let mut info = if team == B_SYSTEM_TEAM {
+        let mut info = TeamInfoAbi::system();
+        info.start_time = system_start_time(server);
+        info
     } else {
         let teams = server.teams();
         let found = teams.team(team_id(pid, team)).ok_or(Status::BAD_TEAM_ID)?;
-        let identity = lineage::identity_locked(server, found.id().0);
-        (TeamInfoAbi::of(&teams, found), identity)
+        TeamInfoAbi::of(&teams, found)
     };
     // /proc is read with no lock held.
     info.fill_from_proc(&server.users);
-    info.fill_lineage(server, identity);
+    if team != B_SYSTEM_TEAM {
+        info.fill_parent(server);
+    }
     write(&caller(server, pid)?, address, &info)
 }
 
@@ -583,28 +645,34 @@ fn get_next_team_info(server: &Server, pid: i32, cookie: i64, address: i64) -> R
     // `if (slot < 1) slot = 1;`: a cookie of any size, negative or not,
     // is a place to start from, never an index.
     let slot = slot.max(1);
-    let system = i32::try_from(std::process::id()).unwrap_or(i32::MAX);
+    let system = system_team_id();
     let registered = {
         let teams = server.teams();
         // `slot - 1` cannot overflow: `slot` is at least 1.
-        teams.next_team_after(TeamId(slot - 1)).map(|team| {
-            let identity = lineage::identity_locked(server, team.id().0);
-            (team.id().0, TeamInfoAbi::of(&teams, team), identity)
-        })
+        teams
+            .next_team_after(TeamId(slot - 1))
+            .map(|team| (team.id().0, TeamInfoAbi::of(&teams, team)))
     };
     let found = match registered {
-        Some((id, ..)) if system >= slot && system < id => {
-            Some((system, TeamInfoAbi::system(), None))
-        }
-        None if system >= slot => Some((system, TeamInfoAbi::system(), None)),
-        found => found,
+        Some((id, _)) if system >= slot && system < id => None,
+        None if system >= slot => None,
+        None => return Err(Status::BAD_TEAM_ID),
+        Some(found) => Some(found),
     };
-    let (id, mut info, identity) = found.ok_or(Status::BAD_TEAM_ID)?;
+    // `None`: the system team comes next.
+    let (id, mut info) = found.unwrap_or_else(|| {
+        let mut info = TeamInfoAbi::system();
+        info.start_time = system_start_time(server);
+        (system, info)
+    });
     // `*cookie = ++slot`: below i32::MAX, as every team id is.
     let next = id.checked_add(1).ok_or(Status::BAD_TEAM_ID)?;
+    let registered = id != system;
     info.team = id;
     info.fill_from_proc(&server.users);
-    info.fill_lineage(server, identity);
+    if registered {
+        info.fill_parent(server);
+    }
     write(&process, cookie, &next)?;
     write(&process, address, &info)
 }
