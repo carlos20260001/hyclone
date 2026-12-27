@@ -145,7 +145,10 @@ jobs:
           toolchain=$(sed -n 's/.*cargo +\([0-9.]*\) install .*CARGO_DENY_VERSION.*/\1/p' tools/airos-objects/Containerfile.checks)
           [ -n "$toolchain" ] || { echo "::error::no cargo-deny toolchain in Containerfile.checks"; exit 1; }
           rustup toolchain install "$toolchain" --profile minimal
-          cargo +"$toolchain" install --locked --version "$(pin CARGO_DENY_VERSION)" --root "$RUNNER_TEMP/checks" cargo-deny
+          # Outside the checkout: the repository's .cargo/config.toml makes
+          # cargo offline and limited to vendor/, where cargo-deny isn't.
+          version=$(pin CARGO_DENY_VERSION)
+          (cd "$RUNNER_TEMP" && cargo +"$toolchain" install --locked --version "$version" --root "$RUNNER_TEMP/checks" cargo-deny)
           echo "$RUNNER_TEMP/checks/bin" >> "$GITHUB_PATH"
           # deny.toml's db-path; cargo-deny names the directory after the URL.
           db=$(pin ADVISORY_DB_DIR)

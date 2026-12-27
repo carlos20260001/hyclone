@@ -45,7 +45,11 @@ if [ ! -f "$BUILD/build/BuildConfig" ]; then
 fi
 
 echo "== jam ($(date -u +%FT%TZ))"
-"$JAM" -q -j"$JOBS" libroot.so runtime_loader kernel_core.o "<build>fs_shell.a"
+# The glue objects (start_dyn.o, init_term_dyn.o, crti.o, crtn.o) are what
+# the guest test programs link with (tests/guest/kernel/build.sh); their
+# merge targets in src/system/glue build them.
+"$JAM" -q -j"$JOBS" libroot.so runtime_loader kernel_core.o "<build>fs_shell.a" \
+    "<$ARCH>glue_common.o" "<$ARCH>glue_arch_$ARCH.o"
 
 echo "== export ($(date -u +%FT%TZ))"
 "$SCRIPT_DIR/export-objects.sh" "$SRC" "$BUILDTOOLS" "$BUILD" "$EXPORT"

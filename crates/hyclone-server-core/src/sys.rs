@@ -778,7 +778,10 @@ pub(crate) fn poll(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> io::Res
 
 #[cfg(test)]
 mod tests {
-    use std::{io, os::fd::AsRawFd, os::unix::net::UnixListener};
+    use std::{
+        io,
+        os::{fd::AsRawFd, unix::net::UnixListener},
+    };
 
     use super::{AcceptFailure, accept_failure, activation_count, is_listening_unix_stream};
 
