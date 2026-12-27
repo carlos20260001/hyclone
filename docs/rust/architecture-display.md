@@ -33,9 +33,12 @@
 
 Sources and how claims are marked:
 
-- `src/…` and `data/…` are the system's sources at
-  `/home/carlos/github/hyclone-deps/airos`, commit `12ad0480dc`. That
-  tree matches the guest objects.
+- `src/…` and `data/…` are the system's sources in the **guest tree**:
+  the air/OS checkout `hyclone-deps/airos` beside this repository,
+  commit `12ad0480dc`. That tree matches the guest objects.
+- "Vitruvian" names the **Vitruvian tree** (a VitruvianOS checkout) and
+  "airos-haiku-master" the **Koan tree** (a Koan checkout); both are
+  cited by paths relative to their roots.
 - "package" means the system package installed in the test prefix
   (`hyclone-deps/prefix-fresh`, release `airos_release-20261208.1138`).
   Its launch files differ from the source tree; the differences are
