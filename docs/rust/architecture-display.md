@@ -1,0 +1,772 @@
+# Display: an always-present screen, and guest windows on the host desktop
+
+- **Status:** design (2026-12-27). No production code yet.
+- **Relates to:** G1 (system servers), G2 (nested desktop), G4 (seamless
+  windows), ARCHITECTURE.md §6.4 (the security boundary, on the
+  `pfix-misc` branch at the time of writing), the shared-folder plan
+  (`architecture-shared-folder.md`, to be written).
+- **Method:** `docs/bug-fixing.md`, "When a fix needs a design". The fix
+  is a contract between components (launch_daemon, app_server, the
+  HyClone server and the host), so it needs a design document first.
+
+Sources and how claims are marked:
+
+- `src/…` and `data/…` are the system's sources at
+  `/home/carlos/github/hyclone-deps/airos`, commit `12ad0480dc`. That
+  tree matches the guest objects.
+- "package" means the system package installed in the test prefix
+  (`hyclone-deps/prefix-fresh`, release `airos_release-20261208.1138`).
+  Its launch files differ from the source tree; the differences are
+  noted where they matter.
+- **[V file:line]**: verified in the source at that place.
+- **[M]**: measured. The command and result are in §1.4.
+- **[A]**: assumed, not checked. Each [A] is a claim to verify before
+  the milestone that depends on it.
+
+## 0. Summary
+
+1. **The crash loop** is media_server, measured at 514 to 539 starts in
+   20 s. media_server is a GUI server: it needs a running app_server with
+   a screen [V][M]. Once an app_server with a screen is running and
+   registered, media_server stays up: 1 process in 20 s [M].
+   bluetooth_server is *not* looping in the packaged system: its job
+   starts only when `/dev/bluetooth` appears [V package]. The user session
+   that should start app_server does not survive under HyClone. Its cause
+   is not yet found (§1.3).
+2. **The always-present screen** is still justified on its own merits,
+   and it fixes the loop. It is a guest accelerant add-on, loaded by
+   app_server's own accelerant mechanism [V], on a virtual graphics
+   device that the HyClone server provides. It has N display outputs, so
+   multi-monitor setups and hot-plug come for free [V].
+3. **Seamless windows.** The guest keeps its own app_server. A host-side
+   **bridge** process forwards *windows*, not protocol: surfaces, damage,
+   geometry and titles go out, and input comes back. The bridge is an
+   ordinary client of the host app_server. The guest never sends one byte
+   to the host app_server. The host only receives what the bridge's own
+   trusted libbe produces from validated values. Proxying the full link
+   protocol (about 289 codes) was examined and rejected (§3.2): it is
+   much wider, it exposes host areas, tokens and ports, and its font and
+   picture data cannot be validated within the budget.
+4. **The sanitizer** is in the bridge: a Rust parser with an allow-list,
+   working in place on a shared ring, with fixed-size records and no
+   allocation. Large pixel data is never copied or scanned. It goes
+   through sealed shared memory that the host app_server maps itself.
+   **Budget: under 0.50 ms p99 added per message.** The measured hop is
+   8 to 15 µs p99 per round trip on this machine (§5).
+5. **Plainly stated:** the sanitizer protects the host against a buggy
+   guest. Against a *malicious* guest it is only effective once guests are
+   confined. Today a guest runs as the host user and can ptrace or open
+   anything that user can (§6.4), including the host app_server's
+   process. Confinement is a prerequisite milestone (M6).
+
+## 1. Diagnosis of the crash loop
+
+### 1.1 The claims in the brief, checked
+
+| # | Claim | Result |
+|---|---|---|
+| 1 | bluetooth_server and media_server are GUI BApplications that fail in `_InitGUIContext` | **Confirmed for media_server, refuted as a looping job for bluetooth_server** |
+| 2 | `GetData("application/x-vnd.Haiku-app_server")` fails because the user session never starts | **Confirmed in the sources**; the session daemon is absent [M]; the exact return value was not probed |
+| 3 | launch_daemon restarts a crashing job with no throttle | **Confirmed**; services are restarted by design |
+| 4 | The real system would loop the same way without a session | **Inference only**: it follows from 1–3, but was not measured on a real system |
+
+**1. GUI servers.**
+
+- bluetooth_server: `class BluetoothServer : public BApplication`
+  [V src/servers/bluetooth/BluetoothServer.h:52]. It is constructed with
+  `BApplication(BLUETOOTH_SIGNATURE)` [V BluetoothServer.cpp:81], which
+  is `_InitData(signature, true, NULL)`, so the GUI is on and there is no
+  error pointer [V src/kits/app/Application.cpp:251-256]. A failed GUI
+  init then ends in `exit(0)` [V Application.cpp:530-544].
+- But the packaged system starts bluetooth_server only `on_demand` and
+  `on device_added /dev/bluetooth` [V package
+  `system/data/launch/system`:49-54]. Headless it is never started, and
+  no bluetooth_server process appeared in 20 s of sampling [M]. The
+  source tree at `12ad0480dc` still has `on initial_volumes_mounted`
+  [V data/launch/system:46-51]. A prefix built from those sources would
+  loop on it as well [A].
+- media_server: `class ServerApp : public BServer`, constructed with
+  `BServer(B_MEDIA_SERVER_SIGNATURE, true, &error)`
+  [V src/servers/media/media_server.cpp:73,105]. The `initGUI` argument
+  `true` goes straight through to BApplication
+  [V src/kits/app/Server.cpp:14-19]. With an error pointer there is no
+  `exit(0)`: `main` returns `EXIT_FAILURE` [V media_server.cpp:1017-1027].
+  Run by hand headless, it exits with status 1 [M].
+- The causal check: with app_server running on a screen, media_server
+  goes from 514 starts in 20 s to 1 [M, §1.4]. Its failure is the
+  missing desktop connection. Its `QueryPort: write_port failed … port
+  -222` messages were seen in both runs and were not investigated.
+
+**2. Where app_server's launch data comes from.**
+
+- app_server is a *user-session* service:
+  `service x-vnd.Haiku-app_server { launch /system/servers/app_server }`
+  [V data/launch/user:1-4; the same in package
+  `system/data/user_launch/user`:1-4]. It is not in the system launch
+  file.
+- A BApplication finds it in `create_desktop_connection`, through
+  `BMessenger("application/x-vnd.Haiku-app_server")`
+  [V src/kits/app/AppMisc.cpp:211-235]. That messenger first asks
+  `BLaunchRoster().GetData` and then the registrar
+  (`be_roster->GetAppInfo`) [V src/kits/app/Messenger.cpp:319-341].
+- The system launch_daemon does not know the job. It forwards the request
+  to the session daemon registered for that user. With no session, it
+  answers `B_NAME_NOT_FOUND`
+  [V src/servers/launch/LaunchDaemon.cpp:724-741].
+- A session is started by the `x-vnd.Haiku-autologin` job
+  [V package launch/system:150-152; data/launch/system:122-124]. That
+  job runs `BLaunchRoster().StartSession(getpwuid(0)->pw_name)`, and only
+  as uid 0 [V src/bin/autologin.cpp:14-31]. `_StartSession` spawns
+  launch_daemon with the login name [V LaunchDaemon.cpp:2024-2038], and
+  that process becomes the user daemon (`user_main`: getpwnam, setsid,
+  initgroups, setgid, setuid, `LaunchDaemon(true)`)
+  [V LaunchDaemon.cpp:2114-2160].
+- Under HyClone [M]: the guest is `uid=0(vitruvian)`. `launch_roster
+  info x-vnd.Haiku-app_server` fails both before and after running
+  `autologin` by hand. `autologin` itself exits 0, but no second
+  launch_daemon process exists 5 s later. The session daemon dies or is
+  never started; *why* is not diagnosed yet (see §1.3).
+- Why app_server started by hand works (G1): it is a BServer
+  [V src/servers/app/AppServer.cpp:51-54], registered with the registrar
+  (`roster` lists it [M]). The messenger then succeeds through the
+  registrar fallback [V Messenger.cpp:334-340].
+
+**3. Restarts.** When a job's team ends, launch_daemon relaunches it if
+it is a service and no shutdown is in progress. The relaunch has no
+throttle: `// TODO: take restart throttle into account`
+[V LaunchDaemon.cpp:575-592]. `Job::TeamDeleted` puts a service back to
+waiting-to-run [V src/servers/launch/Job.cpp:423-432]. media_server is a
+`service` [V package launch/system:36-41], so it is meant to be
+restarted. `legacy` only controls whether launch_daemon creates the
+default port [V LaunchDaemon.cpp:1605-1616]. Measured rate: about 26
+starts per second [M].
+
+**4. The real system.** On a real system the user session exists, and a
+`GetData` for app_server before it runs would launch it on demand
+[V LaunchDaemon.cpp:742-765]. The loop only follows if the session is
+missing. That is the HyClone condition, but it was not reproduced on real
+hardware.
+
+### 1.2 Is the always-present screen still justified?
+
+Yes, for two reasons that do not depend on the session question:
+
+- Every GUI BApplication needs a desktop, and a desktop needs a screen
+  [V src/servers/app/Desktop.cpp:551-563]. Without a target, app_server
+  only tries the accelerant path [V src/servers/app/ScreenManager.cpp:247-268].
+  If no screen exists, `AcquireScreens` returns `B_ENTRY_NOT_FOUND`
+  [V ScreenManager.cpp:123-167] and `Desktop::Init` fails.
+- When `Desktop::Init` fails, G1 found a use-after-free in the system's
+  `~Desktop` (G1 spec, "Limits"). An always-present screen keeps every
+  client off that path.
+
+But a screen alone does not register app_server with launch_daemon.
+M1 has two parts: the screen (M1b), and app_server reachable from
+launch (M1a, §1.3).
+
+### 1.3 Still open: why the session daemon does not stay up
+
+Hypotheses, ranked. Each has the prediction that would confirm it. These
+are for M1a's writer, under the loop-first rules.
+
+1. `posix_spawn` of a guest program from a guest program does not go
+   through the loader's spawn path, so the child never becomes a guest
+   team. Prediction: no team registration for the spawned pid in the
+   server, and a host `exec` of `/boot/system/servers/launch_daemon`
+   fails with ENOENT.
+2. `initgroups` or `setgid`/`setuid` fails, and `user_main` exits with
+   `EXIT_FAILURE` [V LaunchDaemon.cpp:2128-2133]. Prediction: the child
+   ends with status 1 soon after `setsid`, and a probe at each step shows
+   which one fails.
+3. `RegisterSessionDaemon` fails, or the system daemon refuses the
+   session, and the user daemon quits. Prediction: the user daemon
+   reaches `ReadyToRun` [V LaunchDaemon.cpp:504-507], then exits.
+4. `getpwnam("vitruvian")` disagrees with `getpwuid(0)` (P1 user names).
+   Prediction: `user_main` returns `B_NAME_NOT_FOUND` at
+   LaunchDaemon.cpp:2116-2120.
+
+Fallback if the session cannot be made to work in M1: a HyClone launch
+file, shipped in a HyClone package, could declare app_server at system
+level. The system daemon's `FindJob` would then answer `GetData` directly
+[V LaunchDaemon.cpp:733]. This is only a fallback: it risks a duplicate
+job once sessions work. Open question Q1.
+
+### 1.4 Measurements
+
+All runs used `localhost/hyclone-objects-env` with
+`podman run --network=none --userns=keep-id`, install
+`hyclone-deps/install-mti` (koan `b4d0b69`), and a fresh copy of
+`prefix-fresh`. Every guest `haiku_loader` process's command line was
+sampled every 20 ms for 20 s, starting 25 to 30 s after the server
+started, and distinct pids were counted per program. Samples miss very
+short-lived processes, so the counts are lower bounds. The scripts are
+throwaway; they were kept in the session scratchpad only.
+
+| Run | media_server pids in 20 s | Others |
+|---|---|---|
+| A: headless, as today (two runs) | 539, 514 | registrar, debug_server, package_daemon, syslog_daemon, mount_server, mcp_server: 1 each; bluetooth_server: none |
+| B: `TARGET_SCREEN=10901`, guest app_server started by hand, `screenmode` → "Resolution: 640 480" | before app_server: 514; after: **1** | `roster` lists app_server and `x-vnd.Be.media-server` |
+
+## 2. What a guest GUI program needs
+
+All verified unless marked:
+
+1. **registrar.** It is running (G1).
+2. **app_server reachable by signature,** through `GetData` or the
+   registrar (§1.1 item 2).
+3. **A desktop for the user and target.** app_server finds one or
+   creates one from `AS_GET_DESKTOP`. The request carries `user`
+   (`getuid()`), `version` and `target` (the client's `TARGET_SCREEN`)
+   [V AppMisc.cpp:218-221; AppServer.cpp:112-143].
+4. **A screen for that desktop.** `VirtualScreen::SetConfiguration` gets
+   it from `ScreenManager::AcquireScreens`. With a target, that function
+   makes a `RemoteHWInterface(target)`, which listens on TCP
+   [V ScreenManager.cpp:147-163; RemoteHWInterface.cpp:39-75]. Without
+   one, it uses the accelerant interface found at start
+   [V ScreenManager.cpp:82-90, 247-268].
+5. **A mode.** The preferred mode, else 1024×768, else 800×600
+   [V VirtualScreen.cpp:113-150].
+6. **An event stream.** It comes from the HWInterface if it has one,
+   else from input_server, which the desktop launches
+   [V Desktop.cpp:660-667, 2872-2890].
+
+So the **minimal always-present screen** is an HWInterface that
+initialises without hardware and offers a mode. Input can be absent:
+EventDispatcher works without input_server, and the desktop only tries to
+launch it [A: no input_server under HyClone is harmless; check in M1b].
+
+**Mechanism chosen: an accelerant add-on, not a patched app_server.**
+
+- `AccelerantHWInterface` scans `/dev/graphics/*`, asks the device for
+  its accelerant name (`B_GET_ACCELERANT_SIGNATURE`), and loads
+  `add-ons/accelerants/<name>` from any add-on directory through
+  `BPathFinder` [V drawing/interface/local/AccelerantHWInterface.cpp:242-273, 326-420].
+  A HyClone package can therefore ship one.
+- It needs the hooks for mode count, mode list, frame-buffer config,
+  set/get display mode and pixel-clock limits [V AccelerantHWInterface.cpp:426-445].
+- It can also report display outputs, their modes and layout, and a port
+  for monitor changes [V AccelerantHWInterface.cpp:486-540]:
+  `display_output` has a position, a size, `scale` and `render_scale`
+  [V headers/os/add-ons/graphics/Accelerant.h:229-264].
+- The device node needs new work in the server. The guest's `/dev` is
+  the host's `/dev` today (`DevfsDevice` is a `HostfsDevice("/dev")`
+  [V hyclone_server/fs/devfs.cpp:8-10]). HyClone must provide one
+  emulated node, `/dev/graphics/hyclone_display`, that answers
+  `B_GET_ACCELERANT_SIGNATURE` and refuses every other ioctl.
+- Rejected:
+  - `TARGET_SCREEN` for everyone: it is an unauthenticated TCP listener
+    (G2), and it needs the variable in every client's environment.
+  - A new app_server HWInterface: a system-source patch, and upstream
+    work.
+
+## 3. The forwarding path
+
+### 3.1 The two candidate boundaries
+
+**(A) No guest app_server; a protocol proxy between guest clients and
+the host app_server.** What would have to cross:
+
+- **The link protocol.** Batched `message_header {size, code, flags}`
+  records in port messages of up to 64 KiB
+  [V src/kits/app/link_message.h:15-25]. Attachments of 64 KiB or more
+  become an *area transferred to the receiving team*
+  [V src/kits/app/LinkSender.cpp:150-213]. The receiver reads and deletes
+  that area [V src/kits/app/LinkReceiver.cpp:288-314].
+- **About 289 codes** [V headers/private/app/ServerProtocol.h:32-405],
+  handled in `ServerApp` (123 cases) and `ServerWindow` (245 cases)
+  [V `grep -c "case AS_"`].
+- **Host objects handed to the client:**
+  - the shared read-only desktop area that every client clones
+    [V Desktop.cpp:525-527; Application.cpp:1431-1457];
+  - bitmap areas from the server's allocator, which clients clone
+    (`AS_CREATE_BITMAP` replies with an area id and offset)
+    [V ServerApp.cpp:731-790; ClientMemoryAllocator.cpp:295-296];
+  - per-window server ports;
+  - input events written straight to client looper ports.
+- **Codes that take another client's identifiers without an ownership
+  check:**
+  - `AS_GET_WINDOW_INFO` (any server token) [V ServerApp.cpp:598-604];
+  - `AS_MINIMIZE_TEAM` and `AS_BRING_TEAM_TO_FRONT` (any team)
+    [V ServerApp.cpp:622-636];
+  - `AS_READ_WINDOW_BITMAP`, which reads any window's contents, covered
+    or not [V ServerApp.cpp:638-657; Desktop.cpp:2605-2670].
+- **Codes that make app_server clone an area the client names:**
+  - `AS_RECONNECT_BITMAP` [V ServerApp.cpp:890-925; BitmapManager.cpp:192-207];
+  - `AS_ADD_FONT_MEMORY` [V ServerApp.cpp:1700-1730].
+- **Host-wide settings:** `AS_SET_UI_COLOR`, `AS_SET_DECORATOR`,
+  `AS_SCREEN_SET_MODE` and others [V ServerProtocol.h:156,186-188].
+- **Data parsed by the host app_server:** font files (FreeType), pictures,
+  shapes, and flattened BMessages for drag and drop
+  [V ServerWindow.cpp:2381-2410].
+- **The desktop target** chosen by the client, which can make app_server
+  open a new remote screen listener [V AppServer.cpp:116-131;
+  ScreenManager.cpp:147-163].
+- Ports, areas and tokens are HyClone objects on one side and the host's
+  on the other. The proxy would translate every one of them, both ways,
+  including mapping host areas into guests.
+
+**(B) The guest keeps its app_server; windows are forwarded at the
+window level.**
+
+- The guest renders everything itself: fonts, pictures and shapes never
+  leave the guest.
+- What crosses is a small, fixed schema (§4.2): surfaces with damage,
+  window geometry and state, titles, cursors, input, clipboard and drag
+  offers, and display layout.
+- The guest-side seams already exist:
+  - **Window lifecycle:** `DesktopListener` (`WindowAdded`, `Removed`,
+    `Moved`, `Resized`, `Activated`, `Hidden`, `Minimized`, …)
+    [V src/servers/app/DesktopListener.h:27-65]. It is registered from
+    the current decorator add-on [V Desktop.cpp:486-490;
+    decorator/DecorManager.cpp:93, 227-229, 291-300]. A "seamless"
+    decorator add-on that draws no frame (the host draws the frame) can
+    supply it [A: a decorator with zero-size borders works].
+  - **Window contents,** including covered windows: the per-window
+    capture used by `read_window_bitmap` (`Window::QueueCapture`,
+    `AS_CAPTURE_WINDOW_CONTENT`) [V Desktop.cpp:2605-2670]. For
+    uncovered windows, the frame buffer is read directly.
+  - **Screens:** the accelerant of §2.
+  - **Input into the guest:** an input_server device add-on
+    (`BInputServerDevice::EnqueueMessage`)
+    [V headers/os/add-ons/input_server/InputServerDevice.h:42-58].
+
+### 3.2 Decision: (B)
+
+| | (A) protocol proxy | (B) window bridge |
+|---|---|---|
+| Message types to validate | about 289, many with nested data | about 15 fixed-size records (§4.2) |
+| Untrusted data parsed on the host | fonts, pictures, shapes, flattened BMessages | none: pixels are never parsed; clipboard and drag data go through an allow-listed, fuzzed parser in the bridge only |
+| Host objects exposed to the guest | desktop area, allocator areas, ports, tokens | only the memory of the guest's own surfaces |
+| Cross-client reach to remove | GET_WINDOW_INFO, MINIMIZE_TEAM, READ_WINDOW_BITMAP, … | none: the bridge holds only its own windows |
+| Font and picture validation within 0.5 ms | **no** (§5.4) | not needed |
+| Guest app_server crashes | n/a | contained in the guest |
+| Cost | none extra | the guest renders, and covered windows are captured [A: capture cost acceptable; measure in M4] |
+
+(B) is the narrower boundary and the one that can be validated. The
+owner's "forward in the same protocol" still holds on the host side: the
+bridge speaks the host app_server protocol, as any host application
+does, through the host's own libbe. Koan only appends codes after the
+system's [G4 spec, verified there].
+
+### 3.3 The pieces
+
+```
+ guest (HyClone)                                         host (Koan / Vitruvian)
+ ┌────────────────────────────────────┐                 ┌───────────────────────────┐
+ │ guest apps ──link──► guest app_server│                 │ hyclone-display-bridge    │
+ │   hyclone_display.accelerant (screens)│  ring + sealed │  (Rust sanitizer, then a  │
+ │   seamless decorator + DesktopListener│ ═ shared mem ═►│   host BApplication)      │
+ │   input_server device add-on   ◄──────┼── input ring ──┤  back-end: host app_server│──► host app_server
+ └────────────────────────────────────┘   (memfd, futex) └───────────────────────────┘
+```
+
+- **Guest side (system add-ons, no app_server patch):** the accelerant,
+  the seamless decorator with its DesktopListener, and the input device.
+  All three are C++ (guest ABI). They share one guest library,
+  `libhyclone_display`, that owns the rings.
+- **HyClone server:**
+  - creates the session's sealed memory and passes it out;
+  - provides the `/dev/graphics/hyclone_display` node (§2);
+  - starts the bridge for a session, if a back-end is configured.
+- **Bridge:** one host-native process per guest session. Its back-ends
+  are add-ons behind one Rust trait, `DisplayBackend` (§4.1):
+  - `virtual` (the default): no host display; outputs from the
+    configuration; surfaces accepted and discarded; the always-present
+    case;
+  - `host-app-server`: Koan and Vitruvian; the primary seamless
+    back-end;
+  - `wayland` and `x11`: later, secondary; same trait.
+- **The remote-desktop screen (G2)** stays what it is: a
+  `RemoteHWInterface` selected by `TARGET_SCREEN`, outside the bridge.
+  It is a whole-desktop path, not seamless.
+
+**Where the sanitizer runs: in the bridge, a separate process.**
+
+| Placement | Added hops | Isolation |
+|---|---|---|
+| In the guest app_server | 0 | none: the guest validates itself |
+| In the HyClone server | 0 extra for guest→server, but the server would have to link the host's libbe | a bridge crash takes every guest down; it mixes the server's trust with the host GUI |
+| **Separate bridge process** | **+1 each way** (8–15 µs p99 per round trip, measured, §5.1) | a crash ends only that session's windows. The host app_server sees an ordinary client die, which it already handles (it cleans up crashed clients, e.g. `AS_APP_CRASHED`) [V ServerApp.cpp:530-550] |
+
+## 4. The back-end interface
+
+### 4.1 Responsibilities
+
+`DisplayBackend` has one implementation per back-end. The bridge core
+owns the rings, the sanitizer, the limits and the guest's object table.
+
+- **Screens and multi-monitor:**
+  - `outputs()` returns a list of outputs. Each has an id that stays
+    stable while the output exists, a name, a position in logical pixels,
+    a size, `scale` and `render_scale` in percent, and a mode list. These
+    map 1:1 onto `display_output` and `display_output_config`
+    [V Accelerant.h:229-264].
+  - `on_outputs_changed` is a push for hot-plug. The guest accelerant
+    forwards it to app_server's display change port
+    [V AccelerantHWInterface.cpp:495, 540].
+  - The host back-end reads the host layout with `get_display_layout`
+    [V src/kits/interface/InterfaceDefs.cpp:1694-1700; ServerApp.cpp:3212].
+    On the host this is a public call; on the guest it is the same
+    accelerant mechanism.
+- **Why one HWInterface with N outputs, not N HWInterfaces:**
+  `VirtualScreen::AddScreen` keeps only the last screen's interface and
+  engine (`TODO: this works only for single screen configurations`), and
+  `UpdateFrame` sets screens side by side
+  [V src/servers/app/VirtualScreen.cpp:113-163, 176-195]. Multi-monitor
+  support in this app_server is the display layout of *one* interface
+  [V drawing/HWInterface.h:97-135; Desktop.cpp:538-548].
+- **Per-output scale:** the guest mirrors the host's scale for each
+  output. That keeps logical sizes equal on both sides, so geometry
+  crosses without rescaling.
+- **Windows:**
+  - `create(id, frame, look, feel, flags, title)`, `destroy`, `move`,
+    `resize`, `show`/`hide`, `minimize`, `activate_request`,
+    `set_title`, `set_size_limits`;
+  - from the host: `close_requested`, `frame_changed`, `activated`,
+    `minimized`, `workspace_changed`;
+  - the host window frame is drawn by the host.
+- **Surfaces and damage:**
+  - a surface is a slot in the session's sealed memory region, with
+    width, height, stride and format;
+  - each surface is double-buffered, with a generation counter;
+  - `present(surface, generation, damage[≤ 64 rects])` publishes a
+    frame;
+  - the back-end displays it **without copying** (§5.3).
+- **Input:**
+  - host to guest only: pointer, buttons, wheel, keys and modifiers;
+  - each event is addressed to one guest window, in its coordinates, and
+    only while that host window has the pointer or the focus;
+  - the guest never sends input.
+- **Cursors:** `set_cursor(window, bitmap ≤ 256×256, hotspot)`. It
+  applies only inside that guest window (a view cursor on the host).
+- **Clipboard and drag and drop:** these are offers, not pushes. The
+  policy is in §6.3.
+
+### 4.2 The wire format
+
+The session's sealed memory region holds:
+
+1. a control page, with version, limits and counters;
+2. a guest→host ring;
+3. a host→guest ring;
+4. a surface heap.
+
+Each record has a 16-byte header: `u16 type`, `u16 flags`,
+`u32 length`, `u64 sequence`. A fixed-layout body follows, little-endian,
+with no pointers, no area ids and no port ids. Records only name objects
+by small **guest-local ids** (window 1..=256, surface 1..=1024). The
+bridge maps those ids to its own objects. A guest can never name a host
+token, team, port or area.
+
+| Type | Direction | Body |
+|---|---|---|
+| `Hello` | g→h | version, the limits it expects |
+| `WindowCreate` / `Destroy` | g→h | id, frame (4×i32), look, feel, flags (allow-list), title length, title (UTF-8, ≤ 256 B) |
+| `WindowGeometry` | g→h | id, frame, size limits |
+| `WindowState` | g→h | id, shown, minimized, activation request |
+| `WindowTitle` | g→h | id, title |
+| `SurfaceAttach` | g→h | window id, surface id, heap offset, width, height, stride, format (B_RGB32 or B_RGBA32) |
+| `Present` | g→h | surface id, generation, count n ≤ 64, n rects |
+| `Cursor` | g→h | window id, surface id (≤ 256×256), hotspot |
+| `ClipboardOffer` / `DragOffer` | g→h | MIME list (allow-list), size, heap offset |
+| `Outputs` | h→g | n ≤ 16 `display_output`-shaped records |
+| `Input` | h→g | window id, kind, position, buttons, key, modifiers, time |
+| `WindowEvent` | h→g | id, close, frame, activated, minimized |
+| `ClipboardData` / `DropData` | h→g | as offered by the host, after the same parser |
+| `Ping` / `Pong` | both | liveness |
+
+## 5. Performance: under 0.50 ms p99
+
+### 5.1 Units, and measured hop costs
+
+- **Unit of the budget:** the added latency, at p99, from the guest
+  back-end publishing a record to the bridge's call into host libbe,
+  compared with a host-native client making the same call. This is per
+  record. Records are batched per ring drain, as link messages are
+  batched per port write.
+- **Also stated:**
+  - **per round trip** (window create, then the host's reply), where the
+    hop counts twice;
+  - **per frame** (`Present` through to the host's drawing), where pixel
+    transfer dominates.
+- **Measured hop** on this machine (AMD Ryzen AI 9 HX 370, 24 threads,
+  kernel 7.0). Two processes ping-pong over an `AF_UNIX`
+  `SOCK_SEQPACKET` socketpair, 200 000 round trips each [M]:
+  - 64 B: p50 4.5, p99 15.1, p99.9 53.2 µs;
+  - 2 KiB: p50 3.5, p99 8.4, p99.9 23.1 µs;
+  - 64 KiB: p50 10.0, p99 32.3, p99.9 80.4 µs.
+- **What that leaves.** One extra hop each way is at most about 15 µs at
+  p99 per small round trip: 3% of the budget. A shared-memory ring with a
+  futex doorbell costs no more than a socket. It costs less when the
+  bridge is already draining, because then no wake is needed
+  [A: measure in M2].
+- **Memory copies** on the same machine, best of 50 runs [M]:
+  - 64×64×4 bytes: 0.3 µs;
+  - 256×256×4 bytes: 4.5 µs;
+  - 1080p frame: **247 µs**;
+  - 4K frame: **1 323 µs**.
+
+### 5.2 Validation in place, with no allocation
+
+- The bridge reads each record where it lies in the ring, mapped
+  read-only into the bridge. The guest can still write the ring while the
+  bridge reads it. So the parser first copies the **fixed-size header and
+  body**, at most 4 KiB, into a stack buffer, and validates that copy.
+  That is one bounded `memcpy`, about 0.1 µs, and it removes
+  time-of-check to time-of-use for structured fields. Variable data (a
+  title of 256 bytes or less, up to 64 rects) is part of that copy.
+- Fields are decoded with `from_le_bytes` into typed values (newtype ids,
+  `rules/newtype-ids.md`), checked against the limits, and handed on as
+  a `&Record`.
+- No `Vec`, `Box` or `String` is created on that path: object tables are
+  fixed-capacity arrays sized by the limits.
+- Expected cost: well under 1 µs per record [A: benchmarked in M3; a
+  record whose cost goes over 5 µs p99 is a design bug].
+
+### 5.3 Large payloads: shared, bounds-checked, never scanned
+
+- **Pixels are never parsed.** Every byte value is a valid pixel, so the
+  only checks are:
+  - offset + stride × height lies inside the heap, using checked
+    arithmetic;
+  - stride ≥ width × 4;
+  - width and height are between 1 and 16 384;
+  - the guest's total surface bytes stay within its quota.
+- **Torn frames** are the guest's own problem. Double buffering with a
+  generation counter gives the guest a way to avoid them. The host cannot
+  be harmed by them.
+- **The memory must never shrink.** The bridge and the host app_server
+  map the heap. If a guest could truncate the file behind it, their next
+  read would fault (SIGBUS) and kill the host app_server. So the heap is
+  a memfd sealed with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`, like
+  the server's own kernel areas [V crates/hyclone-server-core/src/sys.rs:288-311;
+  area.rs:311-360].
+- **Correction to the brief:** guest *shared areas* are **not** sealed
+  memfds today. They are plain files in `shm/`
+  [V area.rs:1-15, 609-660]. The display heap must not use them. It must
+  stay writable (`F_SEAL_WRITE` would stop the guest from drawing).
+- **Zero copy into the host app_server:**
+  - A host client can make a `BBitmap` over its own area,
+    `BBitmap(area_id, offset, …)` [V headers/os/interface/Bitmap.h:60].
+    app_server then clones that area through `AS_RECONNECT_BITMAP` and
+    `CloneFromClient` [V src/kits/interface/Bitmap.cpp:1284;
+    ServerApp.cpp:890-925; BitmapManager.cpp:192-207].
+  - The bridge makes the host area over the sealed heap, makes one
+    BBitmap per surface buffer, and draws it into the host window with
+    `DrawBitmap` of the damaged rects. The host app_server reads the
+    guest's pixels where they lie.
+  - [A, open question Q3]: whether a Koan or Vitruvian area can be backed
+    by a given memfd. If not, the bridge creates the host area and the
+    HyClone server maps *that* memory into the guest. It must then still
+    be sealed against shrinking, or have no file the guest can reach.
+- **The copy fallback is not acceptable for full frames.** A full 1080p
+  copy (247 µs best case) uses half the budget. A 4K copy (1.3 ms) is
+  over it. A copy is allowed only for damage below a fixed size, about
+  256 KiB (4.5 µs).
+
+### 5.4 Floods and limits, with no per-message system calls
+
+- **Limits are counters in the bridge's own memory.** Each guest gets a
+  token bucket for records per second and bytes per second. It is
+  refilled once per ring drain from `clock_gettime(CLOCK_MONOTONIC)`,
+  which is a vDSO call, not a system call.
+- **The rings are fixed-size.** When the guest→host ring is full, the
+  *guest* waits. The bridge never buffers without bound.
+- **Doorbells:**
+  - the bridge sleeps on a futex only when the ring is empty;
+  - the guest wakes it only if a "sleeping" flag is set;
+  - so a busy stream needs no system calls at all.
+- **Fixed limits (initial values, in the control page):**
+  - 256 windows;
+  - 1024 surfaces;
+  - 512 MiB of surface heap;
+  - 64 damage rects per present, more being merged to their bounding
+    box;
+  - 256 B titles;
+  - 256×256 cursors;
+  - 16 outputs;
+  - 4 MiB of clipboard or drag data;
+  - 200 window creations per second.
+
+**What cannot meet the budget, plainly stated:**
+
+- In design (A), font files, pictures and shapes would be parsed by the
+  host app_server. Validating them is a full parse, which grows with the
+  input size. That cannot be held under 0.5 ms for real fonts (hundreds
+  of KiB) or large pictures. This is one more reason for (B), where they
+  never leave the guest.
+- In (B), the only variable-size structured data is clipboard and drag
+  data. It is **off the latency path**:
+  - it is validated on its own thread, after a user action;
+  - its size is capped;
+  - it is fail-closed: on a timeout or a parse error, the offer is
+    dropped and nothing reaches the host.
+
+## 6. "Sanitized": security of the guest–host display path
+
+### 6.1 The trust boundary today
+
+- ARCHITECTURE.md §6.4 (on `pfix-misc`) says the boundary between guests
+  and the host is **the host user**. A guest can make raw Linux system
+  calls past monika, exec host binaries, and see the host's whole tree
+  through `/SystemRoot`.
+- So today a malicious guest can skip any display bridge:
+  - it can `ptrace` the bridge, or the host app_server if it runs as the
+    same user;
+  - it can open `/proc/<pid>/mem`;
+  - it can use the host's IPC (Nexus) directly, as a native host client
+    [A: the Nexus device is reachable by that user].
+- **Until guests are confined, the sanitizer protects against buggy
+  guests, not against hostile ones.** Confinement is M6, which extends
+  the shared-folder plan:
+  - a separate user namespace;
+  - seccomp that denies `ptrace`, `process_vm_*`, `pidfd_getfd` and raw
+    access to host IPC devices;
+  - no `/SystemRoot`;
+  - no exec of host binaries.
+
+### 6.2 Threats and mitigations (with B)
+
+| Threat | Mitigation |
+|---|---|
+| Malformed or oversized records | Length checked against the type's fixed size and the ring bounds; unknown `type` ⇒ the session is dropped (fail closed); fuzzed (M3) |
+| Bogus codes | Allow-list of about 15 types; window `flags`, `look` and `feel` are allow-lists too (no `B_FLOATING_ALL`, screen feels or modal-all) |
+| Huge or negative sizes, rects or bitmap dimensions | All i32 rects normalised and clamped to the union of the host outputs ± 16 384; widths and heights 1..=16 384; checked multiplication for stride × height; heap quota |
+| Area sharing, host memory | The guest names only offsets in its own sealed heap; no area id, port or token crosses; the host never clones a guest-named area |
+| Fonts and shapes | Never leave the guest (rendered by the guest app_server) |
+| Floods | Token buckets, fixed rings, guest-side backpressure (§5.4) |
+| Window counts, nesting, cursor data | 256 windows; no views cross, so there is nothing to nest; cursor ≤ 256×256, scoped to its own window |
+| Focus and input stealing | Activation only on a user action in that session's window, or rate-limited to one request per second while the session already has focus; input goes only to the guest window under the pointer or with focus; the guest never sends input |
+| Clipboard injection or snooping | §6.3 |
+| Drag-and-drop injection | Drops are rebuilt by the bridge from allow-listed MIME types; `entry_ref`s are refused, and file drops go through the shared folder only (Q5) |
+| Holding host locks, blocking replies | The guest never takes a host lock; the bridge never waits on the guest while holding a host `BWindow` lock; guest replies (`Pong`, close acknowledgement) have deadlines of 2 s; past one, the windows are marked unresponsive, and past 10 s the session is dropped |
+| Access to other apps' windows, tokens or ports | The bridge holds only its own windows; guest ids are indices into the bridge's per-session table; there is no API to enumerate or address host windows |
+| Bridge bug | Rust, with `unsafe` fenced to the ring and mapping module (`rules/unsafe-fenced-and-documented.md`); parser fuzzed; one process per session; a crash only drops that session's windows |
+
+### 6.3 Clipboard and drag-and-drop policy (proposed; Q4)
+
+- The guest's clipboard lives in the guest registrar
+  [V src/servers/registrar/ClipboardHandler.cpp:67,161]. It is never
+  shared directly with the host.
+- **Host to guest:** when a guest window gains host focus, the bridge
+  offers the current host clipboard's allowed types (`text/plain`,
+  `image/png`) up to 4 MiB.
+- **Guest to host:** a guest clipboard change is taken only while a guest
+  window has host focus, and within 1 s of a key or pointer event the
+  bridge delivered.
+- Both directions can be switched off per session. The default is Q4.
+
+### 6.4 Failure isolation
+
+The bridge drops a session (its host windows, rings and memory) in any
+of these cases:
+
+- a record fails validation;
+- a quota is broken repeatedly;
+- the deadlines of §6.2 pass;
+- the guest's team or the HyClone server ends (a pidfd on the server).
+
+In each case the host app_server sees one client end normally. Nothing
+in the host waits on the guest.
+
+## 7. Milestones
+
+Each milestone has a writer (a subagent in its own worktree) and a
+different, read-only reviewer, as in `docs/bug-fixing.md`. Regression
+tests come first.
+
+- **M1a: app_server reachable from launch.**
+  - Diagnose §1.3 with a loop and probes.
+  - Fix the user session so that `launch_roster info
+    x-vnd.Haiku-app_server` answers. If owner question Q1 decides so,
+    ship the system-level fallback instead.
+  - Test (red first): a G1 step showing that the job is known and
+    running.
+- **M1b: the always-present virtual screen.**
+  - The emulated `/dev/graphics/hyclone_display` node in the server.
+  - `hyclone_display.accelerant` with a single 1024×768 output and the
+    required hooks [V AccelerantHWInterface.cpp:426-445].
+  - Packaged as a HyClone add-on package (K1).
+  - Tests:
+    - `screenmode` in a guest with no `TARGET_SCREEN` reports the
+      virtual mode;
+    - **the G1 check: no job relaunches more than 3 times in 20 s.**
+      Today it fails (media_server 514–539). The count comes from the
+      server's team registrations per image path, not from sampling
+      `/proc`, so that it counts events.
+  - Done when that check passes on a fresh prefix, twice, and
+    media_server is in the roster after 60 s.
+- **M2: the bridge skeleton and the `virtual` back-end.**
+  - The session memory (sealed memfd), the rings and doorbells, `Hello`
+    and `Outputs`.
+  - Outputs from configuration, so the accelerant is driven by the
+    bridge.
+  - The trait and the session lifetime (pidfd).
+- **M3: the sanitizer, its fuzzing and the benchmark harness.**
+  - The parser and validator of §4.2 and §5.2, with property tests for
+    every limit.
+  - A cargo-fuzz target on raw ring bytes (`fuzz/fuzz_targets`), 10
+    minutes in the matrix.
+  - **The benchmark harness:**
+    - added latency p50, p99 and p99.9, against a host-native baseline;
+    - mixes:
+      - a drawing-heavy window (60 presents per second, 32 rects);
+      - text (many small damage rects);
+      - small updates (cursor and geometry);
+      - a bitmap upload (a 4K surface attach and present);
+    - the target hardware class is the CI runner plus the owner's
+      reference machine (Q6);
+    - **in CI, a p99 above 0.50 ms per record fails the build.**
+- **M4: seamless forwarding on the host app_server back-end.**
+  - The seamless decorator with its DesktopListener; window capture for
+    covered windows; the input_server device add-on.
+  - On the host: one BWindow per guest window, zero-copy BBitmaps
+    (§5.3), input back to the guest.
+  - Spike first: G4's one window with one rectangle.
+  - Done when a guest StyledEdit window is a host window, and the M3
+    harness still passes.
+- **M5: multi-monitor.**
+  - N outputs from the host layout, hot-plug through the display change
+    port, per-output scale.
+  - Tests: two or three virtual outputs at 100, 125, 150 and 175
+    percent; unplugging and plugging an output; window geometry across
+    outputs.
+- **M6: confinement**, so that the sanitizer also holds against hostile
+  guests (§6.1).
+  - Shared with the shared-folder design: a user namespace, seccomp, no
+    exec of host binaries, no `/SystemRoot`.
+  - Until M6 is done, the documentation states that seamless windows
+    trust the guest.
+- **Later: other back-ends.** `wayland` and `x11` behind the same trait.
+  The remote-desktop screen (G2) stays a separate path.
+
+Optional, upstream: a restart throttle in launch_daemon
+[V LaunchDaemon.cpp:590]. This is defence in depth for any crashing
+service. It does not replace M1.
+
+## 8. Open questions for the owner
+
+1. **The session:** should HyClone run a real user session (autologin,
+   then the user launch_daemon, then app_server, M1a)? Or is a
+   system-level app_server job in a HyClone package acceptable as the
+   permanent answer?
+2. **Headless default:** with no host display, is `virtual` (a screen
+   that nobody sees) the right default for every session? Or only for
+   sessions that start GUI services?
+3. **Host areas:** can Koan or Vitruvian back an area with a sealed
+   memfd the bridge supplies? This decides whether frames are zero-copy
+   (§5.3).
+4. **Clipboard and drag and drop defaults:** on, off, or on after a
+   confirmation, per direction? Should file drops be limited to the
+   shared folder?
+5. **Window identity on the host:** should guest windows be marked
+   (badge, tint, or a "HyClone" group in the stack and tab model), so
+   that a guest cannot pose as a host dialog?
+6. **The benchmark's target hardware class,** and whether the CI runner
+   counts as it.
+7. **M6 before M4?** Should seamless windows ship before guests are
+   confined, labelled "trusts the guest", or wait for M6?
+8. **Bluetooth in the prefix:** the packaged launch file starts
+   bluetooth_server only when `/dev/bluetooth` appears. Is that the
+   intended configuration for HyClone guests, or should the source
+   tree's `initial_volumes_mounted` apply?
