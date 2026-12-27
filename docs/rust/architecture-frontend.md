@@ -1,6 +1,19 @@
 # The PlanetDepot front end: settings, a control socket, host Deskbar entries, and no second shell
 
-- **Status:** design, revision 1 (2026-12-27). No production code yet.
+- **Status:** design, revision 2 (2026-12-27). No production code yet.
+- **Revision 2** answers two reviews of revision 1:
+  - the control socket: what peer credentials prove when a descriptor is
+    passed, no ancillary data, `SO_PEERPIDFD` required, bind then
+    rename, and the slots and the fake server before M4 (§3.4);
+  - stable tokens with no refusal after a restart, and a record for every
+    control (§3.4.4, §3.4.5);
+  - host entries redesigned for each host: user desktop entries on Koan,
+    and on Vitruvian a small root helper feeding `vos-desktop-sync`; every
+    field validated, every file opened through a directory descriptor,
+    and host-side caps on writes (§3.6);
+  - corrected facts on both hosts, on file panels, tray persistence,
+    zombies, exclusive launch, blocked entries and package events (§2);
+  - resolved claims moved out of §6, with their evidence.
 - **Relates to:**
   - `architecture-display.md` (revision 3): the window bridge, the
     clipboard and drop policy and its store (§6.3), the ` (Sandbox)` rule
@@ -11,24 +24,25 @@
     (Deskbar launchers), which this design refines;
   - the shared-folder plan (`architecture-shared-folder.md`, to be
     written), which replaces `/SystemRoot`.
-- **Method:** `docs/bug-fixing.md`, "When a fix needs a design". This is a
-  contract between five components (the runtime, guest launch data,
-  guest stand-in programs, the host front end and the host Deskbar), so
-  it is designed before any code.
+- **Method:** `docs/bug-fixing.md`, "When a fix needs a design": the
+  work is a contract between five components (the runtime, guest launch
+  data, guest stand-in programs, the host front end and the host
+  Deskbar).
 
 Sources and how claims are marked:
 
-- **Guest:** `src/…`, `data/…`, `build/…` and `headers/…` without a
-  prefix are the system sources at `/home/carlos/github/hyclone-deps/airos`,
-  commit `12ad0480dc`, the tree the guest objects come from (as in
-  architecture-display.md).
-- **Vitruvian:** `/home/carlos/github/Vitruvian`, commit `e5138e01f2`
-  (V\OS 0.7.0 merge plus the app_server restore). That checkout has
-  uncommitted user changes; only tracked files were cited, and none of the
-  cited files is modified there.
-- **Koan:** `/home/carlos/github/airos-haiku-master`, commit `7a80a27022`.
-  Its README says Koan is a fork of air/OS with patches from VitruvianOS
-  [V Koan README.md:5]. The guest tree above is air/OS itself.
+- **The guest tree:** the air/OS checkout `hyclone-deps/airos` beside
+  this repository, commit `12ad0480dc`, the tree the guest objects come
+  from (as in architecture-display.md). `src/…`, `data/…`, `build/…` and
+  `headers/…` without a prefix are in it.
+- **The Vitruvian tree:** a VitruvianOS checkout at commit `e5138e01f2`
+  (V\OS 0.7.0 plus the app_server restore), cited as "Vitruvian …". The
+  checkout has uncommitted user changes; the cited files are tracked and
+  unmodified, except `docs/hyclone/PLAN.md`, which is untracked there.
+- **The Koan tree:** a Koan checkout (`airos-haiku-master`) at commit
+  `7a80a27022`, cited as "Koan …". Koan is a fork of air/OS with patches
+  from VitruvianOS [V Koan README.md:5]. The Koan host is this tree; the
+  guest tree is air/OS itself.
 - **Repo:** this repository, branch `koan` at `fdb3de3`.
 - **[V file:line]**: verified in the source at that place.
 - **[R file:line]**: a fact about this repository.
@@ -49,41 +63,50 @@ Sources and how claims are marked:
 2. **The control socket** is a second listening socket of
    `hyclone_server`, in its own `0700` subdirectory of the runtime
    directory. It is `SOCK_SEQPACKET`, with fixed-size records, a 16-byte
-   header, a version handshake, an allow-list of 22 types and fixed
-   limits. **No message on it changes a host security policy**, and every
-   command it carries is one a guest can already perform. Its other
-   content is guest-derived data, which the server sanitizes and the front
-   end validates again (§3.4).
+   header, a version handshake, an allow-list of 24 types, no ancillary
+   data, and fixed limits. **No message on it changes a host security
+   policy**, and every command it carries is one a guest can already
+   perform. Its other content is guest-derived data, which the server
+   sanitizes and the front end validates again (§3.4).
 3. **Installed software** is found the way the guest's own Deskbar finds
    it: the merged menu directories named by `menu_entries`
    [V src/apps/deskbar/BarWindow.cpp:114-137; src/data/deskbar/menu_entries:1-5].
    A guest program in the sandbox does the scan and rasterizes the icons,
-   so the host never parses a guest icon. The host gets names that went
-   through the ` (Sandbox)` sanitizer, and pixels of a fixed size (§3.6).
-4. **Host Deskbar entries are freedesktop desktop entries** in
-   `$XDG_DATA_HOME/applications`. Both hosts' Deskbars already list
-   those: Vitruvian in an "Installed applications" submenu
-   [V Vitruvian src/apps/deskbar/DeskbarMenu.cpp:285-313], Koan inside
-   Applications [V Koan src/apps/deskbar/DeskbarUtils.cpp:196-203]. The
-   `Exec` line holds no guest data at all, only the front end's path and
-   an opaque token. Files are written only when their bytes change.
+   so the host gets names that went through the ` (Sandbox)` sanitizer
+   and pixels of a fixed size, never a guest image (§3.6).
+4. **Host Deskbar entries, per host** (§3.6.3):
+   - **Koan:** freedesktop desktop entries in the user's
+     `$XDG_DATA_HOME/applications`, which Koan's Deskbar mounts, flat,
+     into Applications [V Koan src/apps/deskbar/DeskbarUtils.cpp:193-203].
+     No privilege is needed.
+   - **Vitruvian:** its Applications menu is made by `vos-desktop-sync`,
+     a root script that reads only system applications directories
+     [V Vitruvian data/libexec/vos-desktop-sync:23-26]. A small root
+     helper of PlanetDepot, started through polkit, writes one desktop
+     entry and one per-app launcher file per guest application into
+     those directories, from fixed-format, validated input, and runs the
+     script. Root never decodes an image or parses a file that a user
+     process made.
+   - Every file is written only when its bytes change, at a capped rate.
 5. **No second shell.** In the guest's user session, the Tracker and
    Deskbar jobs are amended to start two small HyClone **stand-ins**
-   that keep the Tracker and Deskbar signatures, so that `BDeskbar`,
-   folder opens and file panels get a safe answer instead of a missing
-   peer. The real binaries are hidden from the guest by the server's
-   package file system, so that they cannot be started by signature
-   either (§3.5).
+   that keep the Tracker and Deskbar signatures, as exclusive-launch
+   applications. While they run, the registrar sends them every launch of
+   those signatures and every folder open, and refuses the real binaries
+   [V src/servers/registrar/TRoster.cpp:223-231]. The real binaries are
+   also hidden from the guest's package file system. A guest that copies
+   Tracker under another name can still start it; it still cannot show a
+   desktop on the host, because the bridge refuses the desktop's look and
+   feel (§3.5).
 6. **Replicants run only in the sandbox.** One guest process, the
    **shelf host**, owns the desktop shelf and the tray shelf and runs
    every guest replicant. The host sees metadata, fixed-size thumbnails
    and, after M5, live replicant windows through the display bridge.
    Guest replicant code is never loaded into a host process (§3.7).
-7. **Plainly stated:** until confinement (display M4), a guest runs as
-   the host user and can reach every socket and file that user can
-   (ARCHITECTURE.md §6.4). The design is built so that this gains a guest
-   nothing over what it already has; it becomes a hard boundary only with
-   M4 (§3.4.8).
+7. **Before confinement (display M4)**, a guest runs as the host user and
+   can reach the control socket and every file that user can
+   (ARCHITECTURE.md §6.4). §3.4.8 lists what that allows. It becomes a
+   hard boundary only with M4.
 
 ## 1. The problem
 
@@ -93,7 +116,8 @@ PlanetDepot front end on a Vitruvian or Koan host; installed guest
 software detected and entered into the host's Deskbar; and the sandbox
 must not duplicate Deskbar or the Tracker desktop folder. A later
 addition: a host Deskbar applet or a user-run gallery, "like a current
-widget library exposé", showing every replicant guest apps add.
+widget library exposé", showing every replicant guest apps add. On
+Vitruvian, host menu entries go through `vos-desktop-sync`.
 
 What is wrong or missing today:
 
@@ -101,7 +125,7 @@ What is wrong or missing today:
   [R crates/hyclone-server-core/src/runtime.rs:18-19, 151-175].
 - The policy store of display §6.3 is designed but not built; the
   `hyclone` command is planned in K1 (`run`, `shell`) and has no
-  `sandbox` subcommand yet [R docs/goals/specs/K1-koan-packaging.md:18-20;
+  `sandbox` subcommand yet [R docs/goals/specs/K1-koan-packaging.md:17-20;
   architecture-display.md §6.3, marked [A] there].
 - Once the user session works (display M1a), the guest's launch data
   starts Tracker, with its desktop window, and Deskbar
@@ -109,9 +133,13 @@ What is wrong or missing today:
   the host as a second desktop and a second Deskbar.
 - K3 planned launchers from a scan of the guest's `apps/` and
   `preferences/` with `hyclone run <app>`
-  [R docs/goals/specs/K3-deskbar.md:10-16]. The guest's own menu is
-  built differently (§2.1), and both hosts already have a native entry
-  mechanism (§2.6, §2.7).
+  [R docs/goals/specs/K3-deskbar.md:10-16], and the Vitruvian tree's
+  HyClone plan says the same, with a "Haiku apps" submenu, HVIF icons
+  passed through unchanged, and prefixed signatures
+  [V Vitruvian docs/hyclone/PLAN.md:736-756]. The guest's own menu is
+  built differently (§2.1), neither host's menu has submenus for these
+  entries (§2.6, §2.7), and guest icons are not passed to the host
+  unchanged in this design (§3.6.1).
 
 ## 2. What the sources promise
 
@@ -132,19 +160,21 @@ What is wrong or missing today:
   packaged ones [V src/data/deskbar/menu_entries:1-5].
 - Tracker reads the file as driver settings and collects every value of
   every `directory` parameter [V src/kits/tracker/VirtualDirectoryManager.cpp:259-271].
-  The directories are merged into one listing
-  [V src/kits/tracker/VirtualDirectoryEntryList.cpp:141 ff.]. Which of
-  two same-named entries wins is **to verify** in the guest tree (Koan's
-  copy says the first directory wins [V Koan
-  src/kits/tracker/VirtualDirectoryEntryList.cpp:184-189]).
+  The directories are merged with the policy "always first": of two
+  entries with the same name, the one from the earlier directory is
+  listed [V src/kits/tracker/VirtualDirectoryEntryList.cpp:28, 52,
+  141-150].
 - The entries are symlinks. The system package makes the category
   folders (Applications, Office, Media, Developer, Utilities, Desktop
   applets, Preferences, Demos) under `data/deskbar/menu`, with links to
   `../../../../apps/<name>` and so on; other packages supply their own
   links [V build/jam/packages/Haiku:566-624].
+- **Names.** Tracker's models show an entry's localized name only when
+  the locale's preference for translated file names is on, else the
+  entry's own name [V src/kits/tracker/Model.cpp:400-403, 606-613].
 - So "what the guest's Deskbar would list" is: the merged directories
-  named by the effective `menu_entries`, their category subfolders, and
-  the targets of the links in them.
+  named by the effective `menu_entries`, their category subfolders, the
+  targets of the links in them, and their names as above.
 
 ### 2.2 Application identity and icons in guest files
 
@@ -153,8 +183,10 @@ What is wrong or missing today:
   icons and localized name have attributes of their own (`BEOS:APP_FLAGS`,
   `BEOS:M:`/`BEOS:L:` with `STD_ICON` bitmaps, `BEOS:ICON` vector icons,
   `SYS:NAME`) [V src/kits/storage/AppFileInfo.cpp:41-51, 53-60].
-- Whether the guest Deskbar shows the link name or the localized
-  `SYS:NAME` is **to verify**.
+- The launch flags are `B_SINGLE_LAUNCH` 0x0, `B_MULTIPLE_LAUNCH` 0x1,
+  `B_EXCLUSIVE_LAUNCH` 0x2, `B_BACKGROUND_APP` 0x4 and `B_ARGV_ONLY` 0x8
+  [V headers/os/app/Roster.h:31-36]. The guest's Deskbar tests
+  `B_BACKGROUND_APP` [V src/apps/deskbar/BarApp.cpp:903].
 - Package activation is recorded in `administrative/activated-packages`
   of each packages directory
   [V headers/private/package/PackagesDirectoryDefs.h:12-13].
@@ -198,14 +230,25 @@ What is wrong or missing today:
 - **Starting by signature does not need launch_daemon.**
   `BRoster::Launch` resolves the application from the type or reference
   [V src/kits/app/Roster.cpp:1922, 2122, 2232] and starts it with
-  `load_image` [V Roster.cpp:1964]. So a disabled Tracker job does not
-  stop `be_roster->Launch` of Tracker's signature, or of a folder, whose
-  preferred application is Tracker.
+  `load_image` [V Roster.cpp:1964]. A signature is resolved through the
+  type's application hint [V Roster.cpp:2509-2524], or else a query for
+  the `BEOS:APP_SIG` attribute on the volumes [V Roster.cpp:321-350].
+  Whether queries work under `hpkgvfs` is **to verify**.
+- **The folder type's preferred application is Tracker's signature**
+  [V src/data/mime_db/application/x-vnd.be-directory:10].
+- **Tracker and Deskbar are exclusive-launch applications**
+  [V src/apps/tracker/Tracker.rdef:17; src/apps/deskbar/Deskbar.rdef:17].
+  The registrar refuses to register an exclusive-launch application
+  whose signature is already registered or pre-registered, answering
+  `B_ALREADY_RUNNING` [V src/servers/registrar/TRoster.cpp:223-231].
 - **Tracker always makes the desktop.** Its application constructor
   creates the desktop window [V src/kits/tracker/Tracker.cpp:296-298]. The
   desktop window uses the private desktop look and feel
   [V src/kits/tracker/DeskWindow.cpp:211;
   headers/private/interface/WindowPrivate.h:14, 19].
+- **Deskbar's window** is a bordered window [V src/apps/deskbar/BarWindow.cpp:90],
+  with the floating-all feel only when "always on top" is set
+  [V BarWindow.cpp:100-101].
 
 ### 2.4 Replicants and shelves
 
@@ -216,9 +259,11 @@ What is wrong or missing today:
   enforced, asks `CanAcceptReplicantMessage`, refuses a second copy of a
   `be:load_each_time` replicant of the same class and add-on, then
   instantiates the archive [V Shelf.cpp:1259-1310]. If instantiation
-  fails, the shelf keeps a zombie when zombies are allowed and shown,
-  else refuses [V Shelf.cpp:1322-1328]. Instantiation is wrapped to
-  catch C++ exceptions only [V Shelf.cpp:1545-1553].
+  gives no view: with zombies allowed and shown, the shelf keeps a
+  zombie; with zombies not allowed, it refuses; with zombies allowed but
+  not shown, it neither keeps a zombie nor refuses
+  [V Shelf.cpp:1319-1328]. Instantiation is wrapped to catch C++
+  exceptions only [V Shelf.cpp:1545-1553].
 - **Which code runs.** `instantiate_object` reads the archive's `class`
   and `add_on` fields [V src/kits/support/Archivable.cpp:44-45, 650-661].
   It first looks for the class's instantiation function in the images
@@ -254,15 +299,13 @@ What is wrong or missing today:
     reference by loading the file into Deskbar and calling
     `instantiate_deskbar_entry` or `instantiate_deskbar_item`
     [V StatusView.cpp:95-96, 637-700].
-  - The tray shelf is named `DeskbarShelf` [V
-    src/apps/deskbar/StatusViewShelf.cpp:49]. Replicants are limited to
-    129 pixels wide and the tab height
-    [V StatusView.cpp:150-157].
-  - Add-on items persist: their paths are kept as `replicant_path` in
-    the `replicants` file of Deskbar's settings directory and reloaded at
-    start [V StatusView.cpp:97-98, 479-507]. Whether archived-view items
-    persist across a Deskbar restart is **to verify** (no save of them
-    was found).
+  - The tray shelf is named `DeskbarShelf` and has no save location
+    [V src/apps/deskbar/StatusViewShelf.cpp:49]. Replicants are limited
+    to 129 pixels wide and the tab height [V StatusView.cpp:150-157].
+  - **Only add-on items persist:** their paths are kept as
+    `replicant_path` in the `replicants` file of Deskbar's settings
+    directory and reloaded at start [V StatusView.cpp:97-98, 479-507,
+    696-698]. Archived-view items are lost when Deskbar ends.
 - **Other shelves in the guest sources:** the login application's
   desktop shelf in `B_SYSTEM_SETTINGS_DIRECTORY/x-vnd.Haiku-Login/Shelf`
   [V src/apps/login/DesktopWindow.cpp:44-58], and the "shelf" screen
@@ -274,55 +317,110 @@ What is wrong or missing today:
 
 - **File panels run in the application's own process.** `BFilePanel`
   creates a `TFilePanel` window in the caller
-  [V src/kits/tracker/FilePanel.cpp:61-77]. The panel messages Tracker by
-  signature: it starts and stops watching Tracker settings
-  [V src/kits/tracker/FilePanelPriv.cpp:278, 295, 1731, 1748] and sends
-  Tracker a `B_REFS_RECEIVED` for one navigation case
-  [V FilePanelPriv.cpp:1358-1370]. That the panel works when Tracker is
-  absent or answers nothing is **to verify**.
+  [V src/kits/tracker/FilePanel.cpp:61-77].
+- **They message Tracker by signature in several places:** starting and
+  stopping to watch Tracker settings
+  [V src/kits/tracker/FilePanelPriv.cpp:278, 295, 1731, 1748], one
+  navigation case [V FilePanelPriv.cpp:1358-1370], Get Info and
+  date-format watching [V src/kits/tracker/PoseView.cpp:9788-9811,
+  11627-11637], and the clipboard of files
+  [V src/kits/tracker/FSClipboard.cpp:158-371].
+- **All of these are fire-and-forget:** watching is a plain message send
+  [V src/kits/app/Handler.cpp:528-535]. A send to a full port blocks
+  with no timeout, so whatever answers Tracker's signature must keep
+  reading its port, or file panels in guest apps hang.
 - **Folder opens** go through `BRoster::Launch` of the folder reference
-  (§2.3), whose preferred application is Tracker's signature
-  [V headers/private/tracker/tracker_private.h:40]; the type's preferred
-  application is **to verify** in the packaged MIME database.
+  (§2.3), whose preferred application is Tracker's signature (§2.3).
 - **Messengers by signature** ask launch_daemon, then the registrar
   [V src/kits/app/Messenger.cpp:319-341, as cited in architecture-display.md §1.1].
 
 ### 2.6 How the Vitruvian host's Deskbar takes entries
 
-- **Menu directories.** Its `menu_entries` names three directories
-  [V Vitruvian src/data/deskbar/menu_entries:1-3]. The user's Deskbar
-  directory is `$h/config/settings/deskbar/menu`, `$h` being the user's
-  home [V Vitruvian src/system/libroot2/fs/find_directory.cpp:150-161].
-  The menu directory is chosen as on the guest, settings first
-  [V Vitruvian src/apps/deskbar/BarWindow.cpp:92-108].
-- **Desktop entries.** Deskbar's menu has an "Installed applications"
-  submenu built from a desktop-entry scan; each application entry
-  becomes a menu item, named by the entry's `Name`, that sends a launch
-  message with the entry's path [V Vitruvian
-  src/apps/deskbar/DeskbarMenu.cpp:285-313]. The scan reads
-  `$XDG_DATA_HOME/applications` (else `~/.local/share/applications`),
-  then each `$XDG_DATA_DIRS` entry's `applications`
-  [V Vitruvian src/kits/app/DesktopEntryScanner.cpp:53-90].
-- **Launch.** Deskbar launches the entry [V Vitruvian
-  src/apps/deskbar/BarApp.cpp:823-829]. The launcher refuses terminal
-  entries, splits `Exec` into words, expands field codes (`%c` becomes
-  the entry's `Name`, `%k` its path, `%f`/`%u` files), and starts the
-  program with `posix_spawnp`, with no shell [V Vitruvian
-  src/kits/app/DesktopEntryLauncher.cpp:85-180].
-- **Menu items have no icons** in that submenu (plain items with a label
-  [V DeskbarMenu.cpp:299-305]).
-- **Prior art in the same tree:** NetPlus adds web applications to
-  Deskbar as small executable files in the user's
-  `deskbar/menu/Applications`, with the icon set on the file node
-  through `BNodeInfo::SetIcon`, names checked for separators and
-  controls, and a legacy directory left alone if it holds anything not
-  its own [V Vitruvian src/apps/netplus/DeskbarEntry.cpp:138-151,
-  204-274, 299-360]. It is cited for its behaviour only.
-- **Tray add-ons:** `BDeskbar::AddItem(entry_ref*)` exists
-  [V Vitruvian src/kits/interface/Deskbar.cpp:376], and the tray keeps
-  add-on paths in `replicants` [V Vitruvian
-  src/apps/deskbar/StatusView.cpp:99-100]. `BNodeInfo::SetIcon` takes a
-  bitmap or vector data [V Vitruvian src/kits/storage/NodeInfo.cpp:169, 283].
+**`vos-desktop-sync`**, a shell script, makes the
+Applications menu's launchers from desktop entries.
+
+- **When it runs, always as root:** from the package's `postinst`, both
+  on install and when a dpkg trigger fires
+  [V Vitruvian data/debian/postinst:4-12, 181]; the triggers are
+  `interest-noawait` on `/usr/share/applications`,
+  `/usr/local/share/applications` and
+  `/var/lib/flatpak/exports/share/applications`
+  [V Vitruvian data/debian/triggers:3-5], so they fire only on package
+  operations, never for a file a user process writes there; and at boot
+  through `vos-desktop-sync.service`, a oneshot whose `ExecCondition`
+  runs `--check` to see whether icons were left pending
+  [V Vitruvian data/systemd/vos-desktop-sync.service:5-8;
+  data/libexec/vos-desktop-sync:29-40], enabled by `postinst`
+  [V postinst:179].
+- **What it reads:** only `DIRS`, those three system directories
+  [V vos-desktop-sync:26], not `$XDG_DATA_HOME/applications`. It keeps an
+  entry only if `Type=Application` with a `Name` and an `Exec`, not
+  `NoDisplay`, `Hidden` or `Terminal`, and allowed by `OnlyShowIn` and
+  `NotShowIn` for "Vitruvian" [V vos-desktop-sync:160-184].
+- **What it makes:** one launcher per entry in
+  `/system/data/deskbar/menu/Applications` [V vos-desktop-sync:23],
+  named after `Name` with `/` turned into `-` [V vos-desktop-sync:191,
+  203].
+  - Field codes are removed [V vos-desktop-sync:198]. Only the program
+    is kept: the first word of `Exec`, after `env`, or the script for
+    `sh`, `dash`, `bash`, `python`, `python3`, `perl` and `ruby`,
+    resolved through `PATH` and `readlink -f` [V vos-desktop-sync:107-125].
+    **The rest of `Exec` is dropped.**
+  - The launcher is a symlink to the resolved program
+    [V vos-desktop-sync:229-231], or, with `Path=`, a generated wrapper
+    script that changes to that directory and execs the program
+    [V vos-desktop-sync:219-228].
+  - Programs under `/system/` are skipped [V vos-desktop-sync:199-201,
+    211].
+  - A launcher name already taken by something not in its manifest is
+    left alone, and the first entry with a name wins
+    [V vos-desktop-sync:203-208].
+- **Signature and icon go on the resolved program, not the launcher.**
+  - The signature is what `xclientsig "$bin"` prints
+    [V vos-desktop-sync:234]: `application/x-vnd.vos-x-` followed by the
+    desktop file ID (lower-cased, other characters than letters, digits,
+    `-`, `_`, `+` turned into `_`) of the entry in `/usr/share/applications`
+    or `/usr/local/share/applications` whose `Exec` resolves to that
+    program, the plainest one winning [V Vitruvian
+    src/libs/xclient/XClientAttach.cpp:188-197, 340-350, 411-463].
+  - The program gets that signature and the flags `0x8`, argv-only and
+    single-launch [V vos-desktop-sync:128-133, 250-260; Roster.h values
+    as in §2.2].
+  - The icon comes from `Icon=`, an absolute path being accepted if it
+    names a file [V vos-desktop-sync:59-90]. `iconraw` renders it, as
+    root, at 128 pixels as PNG and at 32 and 16 pixels, each under a
+    10 s timeout, with the script's memory limited to 1 GiB
+    [V vos-desktop-sync:51-52, 92-105]; `iconraw` decodes with the
+    installed translators, or SVG through librsvg
+    [V Vitruvian src/bin/iconraw.cpp:8, 79-96]. The icon is set on the
+    program [V vos-desktop-sync:267], and the signature is installed in
+    the system MIME database with the entry's name, types and icons
+    [V vos-desktop-sync:135-157, 268].
+  - So every entry whose `Exec` resolves to the same program shares one
+    signature and one icon.
+- **Removal:** launchers of earlier runs that are gone are removed, with
+  their signatures [V vos-desktop-sync:277-290]. The manifest is
+  rewritten on every run [V vos-desktop-sync:240-241, 292].
+- **No lock** is taken by the script; two runs at once share its state
+  directory [V vos-desktop-sync:42-46, 292].
+- **Also in that tree:**
+  - Deskbar's "Installed applications" submenu lists desktop entries
+    from `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, as plain items with no
+    icon, unsorted, skipping symlinked entries
+    [V Vitruvian src/apps/deskbar/DeskbarMenu.cpp:285-311;
+    src/kits/app/DesktopEntryScanner.cpp:53-90, 110-118]. Whether the
+    entries in `/usr/local/share/applications` therefore show twice, as
+    every packaged application's would, is **to verify**.
+  - A second instance of a single-launch application sends its
+    arguments to the running one as `B_ARGV_RECEIVED`
+    [V Vitruvian src/kits/app/Application.cpp:482-505].
+  - `BDeskbar::AddItem(entry_ref*)` exists
+    [V Vitruvian src/kits/interface/Deskbar.cpp:376], and the tray keeps
+    add-on paths in `replicants` [V Vitruvian
+    src/apps/deskbar/StatusView.cpp:99-100].
+  - K2's plan already has a root helper started by `pkexec` under a
+    polkit action, with fixed verbs and strictly matched names
+    [R docs/goals/specs/K2-haikudepot.md:13-21].
 
 ### 2.7 How the Koan host's Deskbar takes entries
 
@@ -339,64 +437,83 @@ What is wrong or missing today:
     its content changed; a file without the marker is the user's and is
     kept; it leaves files over 64 KiB alone [V DeskbarUtils.cpp:158-159,
     211-245].
-- **Filtering.** In a mounted applications directory, Tracker shows only
-  regular files or links that are desktop entries meant to be shown
-  [V Koan src/kits/tracker/VirtualDirectoryEntryList.cpp:184-210]:
+- **A flat list.** In a mounted applications directory, Tracker shows
+  only regular files or links that are desktop entries meant to be
+  shown; subdirectories are hidden
+  [V Koan src/kits/tracker/VirtualDirectoryEntryList.cpp:184-210, 204-205].
   `Hidden`, `NoDisplay`, `OnlyShowIn`/`NotShowIn` and `TryExec` are
   honoured [V Koan src/kits/storage/DesktopEntry.cpp:674-683, 758-796].
   The directories are `$XDG_DATA_HOME` (else `~/.local/share`) and
   `$XDG_DATA_DIRS`, each with `applications`
   [V DesktopEntry.cpp:1148-1175].
+- **Names and icons.** Tracker shows a desktop entry by its `Name` in the
+  current locale [V Koan src/kits/tracker/Model.cpp:708-716]. An
+  absolute `Icon` path is used if it names a regular file
+  [V Koan DesktopEntry.cpp:1031-1035].
 - **Launch and identity.** The roster launches desktop entries
   [V Koan src/kits/app/Roster.cpp:2158-2300]. Each application entry is
   an application of its own, with signature
   `application/x-vnd.xdg-<desktop file ID>` [V Koan PORTING.md:1182-1188].
+  The roster registers the launched process as argv-only and
+  multiple-launch, unless the entry says `SingleMainWindow=true`, which
+  makes it single-launch [V Koan Roster.cpp:174-178]. The application
+  then keeps the flags the launcher registered
+  [V Koan src/kits/app/Application.cpp:457-474].
+- **`vos-desktop-sync` is gone from Koan:** native desktop-entry support
+  replaced it [V Koan PORTING.md:1184-1188, 1547].
 - **Tray add-ons and icons** as on Vitruvian [V Koan
   src/kits/interface/Deskbar.cpp:376; src/apps/deskbar/StatusView.cpp:98-99;
   src/kits/storage/NodeInfo.cpp:169, 283].
-- **The user's Deskbar directory** is `$h/config/settings/deskbar/menu`
-  [V Koan src/system/libroot2/fs/find_directory.cpp:149-160].
+- **Both hosts have a PNG translator** [V Koan
+  src/add-ons/translators/png; Vitruvian src/add-ons/translators/png].
 
 ### 2.8 What the repository has
 
 - **The runtime directory** is `HYCLONE_RUNTIME_DIR` if absolute, else
   `/run/user/<uid>/hyclone` [R runtime.rs:25-33]. The server creates it
   `0700`, and refuses it if it is a symlink, another user's, or open to
-  others; everything inside is reached relative to its descriptor
-  [R runtime.rs:35-73]. `shm/` and `ramfs/` are checked the same way and
-  emptied at start [R runtime.rs:81-123].
-- **The guest socket** is `server.sock`, bound with umask `077`; a stale
-  socket is replaced and any other file there is an error
-  [R runtime.rs:18-19, 151-175; sys.rs:366-373]. With systemd socket
+  others [R runtime.rs:35-73]. `shm/` and `ramfs/` are created and
+  checked relative to its descriptor, and emptied at start
+  [R runtime.rs:81-123].
+- **The guest socket** is `server.sock`. It is checked and unlinked
+  relative to the directory's descriptor, but bound by its absolute path,
+  with umask `077`; a stale socket is replaced and any other file there
+  is an error [R runtime.rs:158-175; sys.rs:366-373]. With systemd socket
   activation, only the first passed descriptor is used and every passed
   descriptor is closed on exec [R sys.rs:424-452].
 - **Peers.** Every accepted connection is authenticated by
   `Peer::of`: `SO_PEERCRED`, a check that the uid is the server's, and a
-  pidfd from `SO_PEERPIDFD` (or `pidfd_open` before Linux 6.5)
-  [R crates/hyclone-auth/src/peer.rs:43-122]. Ids are read from `/proc`
-  and then the pidfd is checked alive [R peer.rs:148-162]. Refusals are
-  rate-limited [R server.rs:316-322]. **A guest passes this check:**
-  guests run as the same host user (HARDENING.md, "Who the attacker
-  is").
-- **The registry** holds every process the server may touch, by pidfd
-  [R crates/hyclone-auth/src/registry.rs:20-76].
+  pidfd from `SO_PEERPIDFD`, or from `pidfd_open(pid)` on kernels before
+  6.5, which races with pid reuse [R crates/hyclone-auth/src/peer.rs:43-122].
+  Ids are read from `/proc` and then the pidfd is checked alive
+  [R peer.rs:148-162]. Refusals are rate-limited [R server.rs:316-322].
+  **A guest passes this check:** guests run as the same host user
+  (HARDENING.md, "Who the attacker is").
+- **The registry** holds every process the server may touch, by pidfd.
+  A pid is not reused while its process lives, so a live entry for a pid
+  is that process [R crates/hyclone-auth/src/registry.rs:20-76, 56-58].
 - **Shutdown.** A guest may end the server: `shutdown` exits the process
   when the binary allowed it, and `hyclone_server` allows it
   [R server.rs:228-251; crates/hyclone-server/src/main.rs:151-154].
 - **One prefix per server.** The prefix is `$HPREFIX` or `~/.hprefix`,
   and the server starts the system launch_daemon through `haiku_loader`
   [R main.rs:44-53, 84-108]. The server rewrites the prefix's `passwd`
-  and `group` at start, only when they change [R main.rs:156-165;
-  docs/rust/rules/disk-wear.md].
+  and `group` at start [R main.rs:156-165], and a file that already holds
+  the bytes is left alone [R crates/hyclone-vfs/src/setup.rs:96-108].
+- **Package activation passes through the server:** it answers the
+  packagefs `CHANGE_ACTIVATION` request [R docs/rust/ARCHITECTURE.md:1589].
+  **Guest node monitoring reports only** entries created and removed as
+  host inotify sees them, and mounts and unmounts
+  [R crates/hyclone-server-core/src/node_monitor.rs:1-5]; activation
+  gives no node-monitor events.
 - **Packaging (planned):** `/usr/bin/hyclone` with `run` and `shell`,
   and `hyclone.socket` and `hyclone.service` user units
   [R K1-koan-packaging.md:17-20].
-- **Rules that bind this design:** bounded logging and disk wear
-  (`docs/rust/rules/bounded-logging.md`, `disk-wear.md`), and
-  `bound-untrusted-sizes.md`, `no-panic-on-untrusted-input.md`,
-  `parse-apart-from-io.md`, `one-source-of-truth.md`,
-  `teardown-and-stale-answers.md`, `newtype-ids.md`,
-  `unsafe-fenced-and-documented.md`.
+- **Rules the code follows:** `docs/rust/rules/bounded-logging.md`,
+  `disk-wear.md`, `bound-untrusted-sizes.md`,
+  `no-panic-on-untrusted-input.md`, `parse-apart-from-io.md`,
+  `one-source-of-truth.md`, `teardown-and-stale-answers.md`,
+  `newtype-ids.md`, `unsafe-fenced-and-documented.md`.
 
 ## 3. The design
 
@@ -414,28 +531,32 @@ What is wrong or missing today:
  │ hyclone command (Rust):      │  (Rust)       │   every replicant, renders     │
  │  the only policy writer      │               │   icons and thumbnails)        │
  │ display bridge (display doc) │◄═ ring ══════ │  guest app_server              │
+ │ Vitruvian only: pd-menu-     │               │                               │
+ │  helper (root, via polkit)   │               │                               │
+ │  → vos-desktop-sync          │               │                               │
  └──────────────────────────────┘               └───────────────────────────────┘
 ```
 
 - **Host, trusted:** the PlanetDepot application, its applet, the
-  `hyclone` command, the display bridge, and `hyclone_server` itself.
+  `hyclone` command, the display bridge, `hyclone_server`, and on
+  Vitruvian the root helper.
 - **Guest, hostile:** everything in the prefix, including the three
-  HyClone guest programs. They are HyClone's code, but a guest can
-  replace or imitate them, so their output is treated exactly like any
-  guest output.
-- **Data flow rule:** guest → server: hostile records, validated and
+  HyClone guest programs: a guest can replace or imitate them, so their
+  output is treated exactly like any guest output.
+- **Data flow:** guest → server: hostile records, validated and
   sanitized by the server. Server → front end: records the front end
   validates again, because a fake server is possible before M4
-  (§3.4.8). The front end never runs, loads, parses or follows anything
-  a guest named: no guest path, no guest archive, no guest image format.
+  (§3.4.8). Front end → root helper: fixed records the helper validates
+  again, because any process of the user can start it. The front end
+  never runs, loads, parses or follows anything a guest named: no guest
+  path, no guest archive, no guest image format.
 
 ### 3.2 One policy store; what is the panel and what is the command
 
 **The store** is the one of display §6.3: one file per prefix,
 `$XDG_CONFIG_HOME/hyclone/sandbox/<prefix id>.conf`, of `key = value`
 lines, written only when a value changes, through a temporary file and a
-rename. This design adds keys and a prefix list. It adds no second
-store.
+rename. This design adds keys and a prefix list, and no second store.
 
 - **One implementation:** a workspace crate `hyclone-policy` (Rust, in
   tree, no new dependencies). It owns the parser, the renderer, the
@@ -448,13 +569,18 @@ store.
   `key=value` output. It learns of changes made elsewhere from the host
   node monitor on the store's directory [A: the host node monitor
   reports changes in `$XDG_CONFIG_HOME` on both hosts], and re-reads.
-  So the C++ side never parses the store's format, and a second parser
-  cannot drift.
-- **The prefix id** is defined once, in `hyclone-policy`, as display
-  §6.3 already requires ("a hash of the prefix's canonical path"). The
-  hash is an in-tree function chosen in F0; it needs no cryptographic
-  strength, because a collision only merges two prefixes' settings of
-  the same user.
+  The C++ side never parses the store's format.
+- **The prefix id** is defined once, in `hyclone-policy` (display §6.3:
+  "a hash of the prefix's canonical path"): 16 bytes, written as 32
+  lower-case hexadecimal digits wherever it appears as text (file names,
+  launcher files, the porcelain output) and as the 16 bytes in records.
+  The hash is an in-tree function chosen in F0; a collision only merges
+  two prefixes' settings of the same user.
+- **Before M4 a guest can edit the store.** It runs as the host user, so
+  it can set `folder.to-host`, `shell`, `label` or any other key, as
+  display §6.3 says of the clipboard keys. Every reader validates every
+  value as untrusted (§3.6.3 for `label`). After M4 the store is out of
+  the guest's reach.
 - **New keys** (all per prefix):
 
 | Key | Values | Default | Read by |
@@ -462,10 +588,10 @@ store.
 | `clipboard.to-guest`, `clipboard.to-host`, `drop.to-guest`, `drop.to-host` | `on`, `off`, `ask` | display §6.3 | bridge |
 | `folder.to-host` | `on`, `off`, `ask` | `ask` on Koan and Vitruvian, `off` elsewhere | front end (§3.5.4) |
 | `deskbar.entries` | `on`, `off` | `on` | front end |
-| `deskbar.categories` | list of guest category names | all (§7 Q4) | the guest scanner, through the server |
+| `deskbar.categories` | list of guest category names, from the fixed list of §2.1 | all but "Desktop applets" and "Preferences" (§7 Q4) | the guest scanner, through the server |
 | `shell` | `host`, `guest` | `host` (§3.5.1) | server, at session start |
 | `replicants` | `on`, `off` | `on` | server, at session start |
-| `label` | text, ≤ 64 characters | the prefix's last path element | front end |
+| `label` | text, ≤ 32 characters, one line | the prefix's last path element | front end |
 | `shared-folder` | a host path | none | reserved for the shared-folder plan |
 
   The prefix list is `$XDG_CONFIG_HOME/hyclone/prefixes.conf`, a
@@ -492,9 +618,8 @@ should not do by accident.
 
 - **Start** is `hyclone start`: it uses the `hyclone.service` user unit
   where it is installed, else starts `hyclone_server` directly
-  [A: K1 delivers the units and the command]. The front end does not
-  know how the server is started; the command is the one place that
-  knows.
+  [A: K1 delivers the units and the command]. Only the command knows how
+  the server is started.
 - **Stop** is a `Stop` record on the control socket (§3.4), sent by the
   front end or by `hyclone stop`. The server then asks the guest system
   to shut down as the system does, and exits when it has, or after
@@ -511,25 +636,27 @@ should not do by accident.
 A host preferences-style window of the PlanetDepot application, built
 with the host's layout API (`BLayoutBuilder`, group and grid layouts),
 the host's standard controls, and the host's system colours
-(`ui_color`), so it follows light and dark themes. No GTK, Qt or other
-toolkit; no control without a real action (Vitruvian AGENTS.md,
-"Mandatory Rules" and "Window Chrome and Themes").
+(`ui_color`), so it follows light and dark themes. No other toolkit, and
+every control performs a real action.
 
 - **Layout:** a prefix chooser at the top (a menu field of labels, with
   "Add…" and "Remove…"), then four tabs:
   - **General:** runtime status text, Start/Stop button, shell mode,
-    replicants on/off, Deskbar entries on/off and categories;
+    replicants on/off, and the shelf host's state with a "Restart
+    replicants" button when it has stopped after repeated crashes
+    (§3.7.4);
   - **Sharing:** the shared folder (a path and "Choose…" with a host
     file panel), and the folder-open policy;
   - **Clipboard and drag and drop:** the four directions, each
     on/off/ask;
-  - **Applications:** the detected guest applications and packages
-    (read-only list), with "Show in Deskbar" per entry.
-- **Every control acts:** each change runs the command at once (as host
-  preferences apps apply settings immediately), shows the result, and
-  shows the command's error text if it fails. The Start/Stop button is
-  disabled while a start or stop is in progress, and its label follows
-  the status records.
+  - **Applications:** Deskbar entries on/off, the categories to export
+    (check boxes), and the detected guest applications as a read-only
+    list.
+- **Every control acts:** each change runs the command at once, shows
+  the result, and shows the command's error text if it fails. The
+  Start/Stop button is disabled while a start or stop is in progress,
+  and its label follows the status records. "Restart replicants" sends
+  `ShelfRestart`.
 - **Keyboard and accessibility:** every control has a label and a
   keyboard path; tab order follows the layout; controls carry
   accessible names where the host supports them [A: the host's
@@ -546,68 +673,102 @@ toolkit; no control without a real action (Vitruvian AGENTS.md,
   front end must be able to start after it, restart, or not run at all.
 - **Path:** `<runtime dir>/control/control.sock`.
   - `control/` is created `0700` and checked as `shm/` is (owner, mode,
-    no symlink, reached relative to the runtime directory's descriptor)
+    no symlink, opened relative to the runtime directory's descriptor)
     [R runtime.rs:81-100]. It is separate from `server.sock` so that
-    confinement (M4) can give guests the runtime directory's guest
-    socket without this one (§3.4.8).
-  - The socket is bound with umask `077`, and a stale one is replaced,
-    as for `server.sock` [R runtime.rs:158-175; sys.rs:366-373].
+    confinement (M4) can give guests the guest socket without this one
+    (§3.4.8).
+  - **Bind, listen, then rename.** The server binds a temporary name in
+    `control/` (`.control.<pid>.sock`, umask `077`, as `listen_private`
+    does [R sys.rs:366-373]), calls `listen`, and only then renames it
+    to `control.sock` with `renameat` relative to `control/`'s
+    descriptor. The name appears only when a `connect` can succeed: a
+    client woken by the name's creation never gets `ECONNREFUSED` from a
+    socket that is bound but not yet listening. A stale `control.sock`
+    left by a crashed server is replaced by the rename; leftover
+    temporary names are removed at start.
   - It is never socket-activated: systemd's descriptors are left as they
-    are [R sys.rs:424-452]. A control client therefore cannot start the
-    server by connecting; starting is the command's job (§3.2).
-- **Socket type:** `AF_UNIX`, `SOCK_SEQPACKET`. The kernel keeps record
-  boundaries, so there is no reassembly and no partial record. The hop
-  was measured at 4.5 µs p50 and 15.1 µs p99 for 64 bytes on this
-  machine (display §5.1). Std has no seqpacket listener, so the socket,
-  bind, listen and accept calls go into the server's fenced `sys` module
-  (`rules/unsafe-fenced-and-documented.md`). `Peer::of` takes a
-  `UnixStream` [R peer.rs:51]; an additive `Peer::of_fd` with the same
-  checks is added to `hyclone-auth`.
+    are [R sys.rs:424-452]. A control client cannot start the server by
+    connecting; starting is the command's job (§3.2).
+- **Socket type:** `AF_UNIX`, `SOCK_SEQPACKET`, `SOCK_CLOEXEC` on every
+  descriptor on both sides. The kernel keeps record boundaries, so there
+  is no reassembly and no partial record. The hop was measured at
+  4.5 µs p50 and 15.1 µs p99 for 64 bytes on this machine (display
+  §5.1). Std has no seqpacket listener, so the socket, bind, listen,
+  accept, rename and `recvmsg` calls go into the server's fenced `sys`
+  module. `Peer::of` takes a `UnixStream` [R peer.rs:51]; an additive
+  `Peer::of_fd` is added to `hyclone-auth` (§3.4.2).
+- **No ancillary data, either way.** Both sides receive with `recvmsg`
+  and a control buffer large enough for one header. A record that
+  arrives with any control message, or with `MSG_CTRUNC` set, ends the
+  connection, and any descriptor it carried is closed unread. Neither
+  side ever sends one. No descriptor or credential is ever passed over
+  this socket.
 - **The front end finds the directory** with the same rule as the
-  server [R runtime.rs:25-33]. It checks the directory as the server
-  does (owner, `0700`, not a symlink) before it connects.
+  server [R runtime.rs:25-33]. It opens it with `O_DIRECTORY |
+  O_NOFOLLOW`, checks it as the server does (owner, `0700`), and
+  connects to the socket relative to that descriptor [A: how, on both
+  hosts' C library; chosen in F4].
 
-#### 3.4.2 Authenticating the peer
+#### 3.4.2 Authenticating the peer, and what it proves
+
+**What peer credentials prove.** `SO_PEERCRED` and `SO_PEERPIDFD`
+describe the process that called `connect`, captured when it connected.
+They follow the connection, not the descriptor: a process that connects
+and then passes its descriptor to another process (by `SCM_RIGHTS` on
+some other socket, or by inheritance) gives that process a connection
+that still carries the first process's credentials. No check on this
+socket can tell who holds the descriptor now; §3.4.8 says what that
+means.
 
 On every accepted connection, in this order:
 
-1. `Peer::of_fd`: `SO_PEERCRED` uid equal to the server's, and a pidfd
-   [R peer.rs:43-122]. Another user is refused.
-2. **Not a guest the server holds:** a peer whose pid is a live entry of
-   the registry [R registry.rs:20-76] is refused. Before M4 this only
+1. **`Peer::of_fd` with `SO_PEERPIDFD` required.** The uid must be the
+   server's, and the pidfd must come from `SO_PEERPIDFD`. The fallback
+   to `pidfd_open(pid)` of `Peer::of` [R peer.rs:107-121] races with pid
+   reuse, so on a kernel without `SO_PEERPIDFD` (before 6.5) the control
+   socket is not created at all, with one log line; the guest socket is
+   unchanged.
+2. **Not a guest the server holds, compared by process.** The server
+   looks the peer's pid up in the registry [R registry.rs:20-76]. If an
+   entry exists, it checks that entry's pidfd alive, then the peer's
+   pidfd alive. The peer held its pid from before it connected until that
+   last check, and the entry was alive in between, so both pidfds name
+   the same process: a pid is not reused while its process lives
+   [R registry.rs:56-58]. Such a peer is refused. Before M4 this only
    stops a careless guest: guest code can start processes the server
    never sees (ARCHITECTURE.md §6.4).
 3. **After M4: the server's own user namespace.** The peer's
    `/proc/<pid>/ns/user` must name the same namespace as the server's.
-   It is read, then the pidfd is checked alive, as `Peer::ids` does
-   [R peer.rs:148-162]. Confined guests are in their own namespace (display
-   §6.1, M4), so they fail this check even if they reach the socket.
+   It is read, then the peer's pidfd is checked alive, as `Peer::ids`
+   does [R peer.rs:148-162], so the read was of the peer. Confined
+   guests are in their own namespace (display §6.1, M4), so a confined
+   guest that connects is refused.
 4. **Role and count.** The first record must be `Hello` within 2 s,
    naming the role: `frontend` or `cli`. At most one `frontend` and
-   four `cli` connections at a time; one more is refused with
-   `Goodbye(busy)`. A `cli` connection may only send `Status` and `Stop`.
+   four `cli` connections at a time; the oldest keeps its slot, and one
+   more is refused with `Goodbye(busy)`. A `cli` connection may only
+   send `Status`, `Stop` and `Ping`.
 
 Refusals are logged through a `RateLimit`, as guest-socket refusals are
 [R server.rs:316-322].
 
-**The front end checks the server** as well: the socket's `SO_PEERCRED`
-uid must be its own. It does not try to prove that the peer is the real
-`hyclone_server` (a check by executable path would be a heuristic), and
-it does not need to: nothing it receives is trusted (§3.4.8).
+**The front end checks the server's uid** (`SO_PEERCRED`) and nothing
+more about its identity; it limits what a fake server can do instead
+(§3.4.8).
 
 #### 3.4.3 Framing and versioning
 
 - **One record per datagram.** The header is the display ring's (display
   §4.2): `u16 type`, `u16 flags` (must be 0), `u32 length` (of the
   whole record), `u64 sequence`. Little-endian; no pointers, descriptors,
-  paths of the host, port ids or area ids.
+  host paths, port ids or area ids.
 - **Fixed sizes.** Every type has one fixed record length, except the
   pixel records, whose length is fixed by their size field, which is one
   of four values (16, 32, 64 or 128 pixels square, B_RGBA32). Strings
   are a `u16` byte length and a fixed-size array; bytes past the length
   must be zero.
-- **Limits:** the largest record is `Thumbnail` at 128 × 128 × 4 +
-  32 = 65 568 bytes. A receive uses a buffer one byte larger and
+- **Limits:** the largest record is `Icon` or `Thumbnail` at 128 × 128 ×
+  4 + 32 = 65 568 bytes. A receive uses a buffer one byte larger and
   `MSG_TRUNC`; a record that is longer than its type allows, or than the
   buffer, ends the connection.
 - **Sequence:** each side numbers its records from 1, without gaps. A gap
@@ -616,13 +777,10 @@ it does not need to: nothing it receives is trusted (§3.4.8).
   version, the role, and the limits the sender expects. The majors must
   be equal; each side then uses the smaller minor and sends no type that
   minor lacks. A type that is unknown, or too new for the agreed minor,
-  ends the connection (fail closed, as the display ring does, display
-  §6.2).
+  ends the connection, as on the display ring (display §6.2).
 - **Decoding** is a pure function from bytes to a typed record, apart
-  from the socket I/O (`rules/parse-apart-from-io.md`), with no
-  allocation, no panic on any input, and typed ids
-  (`rules/newtype-ids.md`). Both ends' decoders get the same fuzz corpus
-  (§4, F1).
+  from the socket I/O, with no allocation, no panic on any input, and
+  typed ids. Both ends' decoders get the same fuzz corpus (§4, F1).
 
 #### 3.4.4 The messages
 
@@ -634,24 +792,26 @@ it does not need to: nothing it receives is trusted (§3.4.8).
 | `Status` (cli too) | none | 4/s | answers `StatusReply` |
 | `Stop` (cli too) | none | 1 per 5 s | the guest system's shutdown (§3.2) |
 | `Snapshot` | none | 1 per 5 s | sends the whole app and replicant lists |
-| `Launch` | prefix id (32 B), app token (u64) | 4/s | forwards to the guest Deskbar stand-in |
+| `Launch` | prefix id (16 B), app token (u64) | 4/s | forwards to the guest Deskbar stand-in |
 | `ReplicantShow` | replicant id (u32) | 4/s | asks the shelf host to show it live |
 | `ReplicantRemove` | replicant id (u32) | 4/s | asks the shelf host to remove it |
+| `ReplicantEnable` | replicant id (u32) | 4/s | asks the shelf host to clear its quarantine and load it |
+| `ShelfRestart` | none | 1 per 10 s | asks `pd_deskbar` to start the shelf host again and resets its crash count (§3.7.4) |
 | `Gallery` | open or closed (u8) | 2/s | sets the thumbnail rate (§3.7.5) |
-| `Ping` | nonce (u64) | 1/s | `Pong` |
+| `Ping` (cli too) | nonce (u64) | 1/s | `Pong` |
 
 **Server → front end:**
 
 | Type | Body | Limit |
 |---|---|---|
-| `Hello` | magic, major, minor, boot id (16 random bytes, new at each server start), prefix id | once, first |
-| `StatusReply` | state (starting, running, stopping), session up (u8), counts | on change, and on request |
+| `Hello` | magic, major, minor, boot id (16 random bytes, new at each server start), prefix id (16 B) | once, first |
+| `StatusReply` | state (starting, running, stopping), session up (u8), shelf host state (running, restarting, stopped), counts | on change, and on request |
 | `AppsBegin` / `AppsEnd` | generation (u64), count (≤ 512) | per snapshot |
-| `App` | token (u64), category index (u8), flags (u8), name (≤ 256 B), signature (≤ 239 B) | ≤ 512 per snapshot |
+| `App` | token (u64), category index (u8), flags (u8), name (≤ 200 B), signature (≤ 239 B) | ≤ 512 per snapshot |
 | `AppRemoved` | token | on change |
-| `Icon` | token, size (16, 32 or 64), pixels | on change |
+| `Icon` | token, size (16, 32, 64 or 128), pixels | on change |
 | `ReplicantsBegin` / `ReplicantsEnd` | generation, count (≤ 96) | per snapshot |
-| `Replicant` | id (u32), shelf (desktop or tray), state (live, zombie, quarantined), app name (≤ 256 B), replicant name (≤ 256 B), width and height (u16, ≤ 4096) | ≤ 96 per snapshot |
+| `Replicant` | id (u32), shelf (desktop or tray), state (live, zombie, quarantined), app name (≤ 200 B), replicant name (≤ 200 B), width and height (u16, ≤ 4096) | ≤ 96 per snapshot |
 | `ReplicantRemoved` | id | on change |
 | `Thumbnail` | id, size (128 for the gallery, 16 for the applet), pixels | §3.7.5 |
 | `FolderOpen` | request id (u32), path relative to the shared folder (≤ 1024 B) | 1/s, §3.5.4 |
@@ -659,10 +819,19 @@ it does not need to: nothing it receives is trusted (§3.4.8).
 | `Pong` | nonce | |
 | `Goodbye` (both ways) | reason code (u16) | last record |
 
-Twenty-two types in all, counting `Hello` once and each Begin/End pair once. The front end shows
-notices in its own words from a fixed table: the guest never supplies
-the text of anything the front end shows, other than the sanitized
-names.
+Twenty-four types in all, counting `Hello` and `Goodbye` once and each
+Begin/End pair once. The front end shows notices in its own words from a
+fixed table: apart from the sanitized names, no text the front end shows
+comes from the guest.
+
+**Tokens and ids are stable, and valid while they are current.** An app
+token (§3.6.2) and a replicant id (§3.7.2) stay the same across server,
+session and front-end restarts. A `Launch`, `ReplicantShow`,
+`ReplicantRemove` or `ReplicantEnable` is accepted if its token or id is
+in the server's current table, whatever generation or restart it was
+learnt in, and refused with a `Notice` if not: the check is against the
+current state, never a remembered one. A `Launch` whose prefix id is not
+the server's prefix is refused.
 
 **Rates and queues.**
 
@@ -675,34 +844,36 @@ names.
   end: if the queue is full, the connection is ended and the front end
   resynchronizes with `Snapshot` when it reconnects.
 - **Deltas, not replays:** after a snapshot, only changes are sent. An
-  icon or thumbnail is sent only when its bytes changed.
+  icon or thumbnail is sent only when its bytes changed. One token's
+  changes are forwarded at most once every 10 s, the latest state
+  winning (§3.6.3, write caps).
 
 #### 3.4.5 When either side ends or restarts
 
 - **The front end crashes or quits.** The server sees end-of-file,
-  drops the connection's state and goes on. Host Deskbar entries stay on
-  disk, which is right: they are the user's menu. Starting an entry
-  starts the front end again (§3.6.4).
+  drops the connection's state and goes on. Host Deskbar entries stay
+  where they are: they are the user's menu. Starting an entry starts the
+  front end again (§3.6.4).
 - **The server crashes, stops or restarts.** The front end sees
   end-of-file. It marks the prefix "stopped", keeps its entries, and
-  watches the runtime directory with the host node monitor for
-  `control/control.sock` to appear; it never polls. On reconnection,
-  the new `Hello` has a new boot id: the front end discards its
+  watches `control/` with the host node monitor for `control.sock` to
+  appear; it never polls. The name appears only after `listen` (§3.4.1),
+  so the first `connect` after the event succeeds. On reconnection, the
+  new `Hello` has a new boot id: the front end discards its
   per-connection state, asks for `Snapshot`, and compares the result with
-  what is on disk, writing only what changed (§3.6.3). Tokens are
-  stable across restarts (§3.6.2), so an unchanged guest gives no disk
-  writes.
+  the entries it has written, changing only what differs (§3.6.3). Tokens
+  are stable across restarts, so an unchanged guest gives no writes.
 - **A stuck peer.** `Ping` gets `Pong` within 2 s, or the front end
   shows "not responding"; after 10 s it closes the connection and
   reconnects (the deadlines of display §6.2).
 - **A launch while the runtime is down.** The front end runs
-  `hyclone start` for that prefix and sends `Launch` once the session is
-  up (`StatusReply` with session up), or gives up after 60 s with a
-  notice. If another prefix is running, it asks the user first.
-- **Stale answers.** A `Launch`, `ReplicantShow` or `ReplicantRemove`
-  carries a token or id from the current snapshot generation; one from
-  an older generation, or from before a restart, is refused by the
-  server (`rules/teardown-and-stale-answers.md`).
+  `hyclone start` for that prefix, waits for `StatusReply` with the
+  session up and then for the first `AppsEnd`, and sends `Launch`. If
+  the token is then absent (the app was removed), the user gets a notice
+  "no longer installed" and the entry is removed. It gives up after 60 s
+  with a notice. If another prefix is running, it asks the user first.
+- **A launch before the first snapshot** of a running server is held by
+  the front end until `AppsEnd`; the server never queues launches.
 
 #### 3.4.6 Why no record changes host security
 
@@ -710,61 +881,89 @@ names.
   `hyclone-policy`, by the command and the bridge's dialog (§3.2).
 - `Stop` is what a guest can already do with `shutdown`
   [R server.rs:228-251].
-- `Launch`, `ReplicantShow` and `ReplicantRemove` act only inside the
-  guest.
+- `Launch`, `ReplicantShow`, `ReplicantRemove`, `ReplicantEnable` and
+  `ShelfRestart` act only inside the guest.
 - `Snapshot`, `Status`, `Gallery` and `Ping` return or rate-limit guest
   data.
-- So a guest that reaches the socket as a front end, as it can before
-  M4, gains nothing it does not have. A guest posing as the *server* to
-  the front end (by binding a fake `control.sock` before M4, as the same
-  user) can only send records the front end treats as hostile anyway:
-  names that are re-validated and always shown with ` (Sandbox)`,
-  pixels of a fixed size, and folder requests that are checked against
-  the shared folder and the policy, with the user's consent on `ask`
-  (§3.5.4).
 
 #### 3.4.7 Every guest-derived field, and why it cannot hurt the host
 
-| Field | Origin | Server | Front end |
+| Field | Origin | Server | Front end (and on Vitruvian, the root helper) |
 |---|---|---|---|
-| App or replicant name | guest file, guest program | the display title sanitizer, one implementation (display §6.5): UTF-8, controls and invisible characters removed, lookalikes of "Sandbox" removed, 64 characters | checks UTF-8, no C0/C1, ≤ 64 characters; appends ` (Sandbox)` itself; escapes for the desktop-entry format (§3.6.3); never puts it in a file name, `Exec`, a path or a command |
-| Signature | guest attribute | ASCII letters, digits and `.+-_/` only, ≤ 239 bytes [V StorageDefs.h:16-19], else dropped | shown in the Applications tab only; never registered or used as a host signature (K3's rule) |
-| Category | guest folder name | an index into a fixed list (§2.1); unknown folders map to "Other" | used for grouping only |
-| Icon, thumbnail pixels | rendered in the guest | size field one of the allowed values; length must match exactly | wrapped in a host `BBitmap` of that size; every byte is a valid pixel, so nothing is parsed (display §5.3) |
+| App or replicant name | guest file, guest program | the display title sanitizer, one implementation (display §6.5): UTF-8, controls and invisible characters removed, lookalikes of "Sandbox" removed, 64 characters and 200 bytes | checks UTF-8, no C0/C1, no `/`, not starting with `.`, ≤ 64 characters and 200 bytes; appends ` (Sandbox)` itself; escapes for the desktop-entry format (§3.6.3); never puts it in `Exec`, a path or a command. The helper checks the same again |
+| Signature | guest attribute | ASCII letters, digits and `.+-_/` only, ≤ 239 bytes [V StorageDefs.h:16-19], else dropped | shown in the Applications tab only; never registered or used as a host signature |
+| Category | guest folder name | an index into a fixed list (§2.1); unknown folders map to "Other" | used to filter by `deskbar.categories` only |
+| Icon, thumbnail pixels | rendered in the guest | size field one of the allowed values; length must match exactly | wrapped in a host `BBitmap` of that size; every byte is a valid pixel, so nothing is parsed (display §5.3). The helper gets raw pixels too, never an image file |
 | Width, height of a replicant | guest view | clamped to 1..=4096 | used only to lay out a tile, clamped again |
-| Folder path | guest reference | mapped to a path relative to the shared folder by the server's own VFS, or refused (§3.5.4) | opened with `openat2` beneath the shared folder, no symlinks (display §6.3) |
-| Token, replicant id | server-made | server-made (§3.6.2) | opaque; formatted as hexadecimal into the `Exec` line |
-| Counts | guest program | capped (512 apps, 96 replicants) | capped again |
+| Folder path | guest reference | mapped to a path relative to the shared folder by the server's own VFS, or refused (§3.5.4) | rate-limited by the front end itself; opened with `openat2` beneath the shared folder, no symlinks (display §6.3) |
+| Token, replicant id | server-made | server-made (§3.6.2, §3.7.2) | opaque; written as hexadecimal |
+| Prefix id | server-made | the server's own | must match a prefix in the prefix list, else the connection is ended |
+| Counts | guest program | capped (512 apps, 96 replicants) | capped again; the helper caps entries per uid |
+| `label` (host store, guest-editable before M4) | the store | not sent | validated as in §3.6.3 |
 
-No field can make the front end allocate more than its fixed tables, run
-a program other than its own, write outside its own files, or parse an
-image format.
+No field can make the front end or the helper allocate more than their
+fixed tables, run a program other than their own, write outside their
+own files, or decode an image a guest made.
 
-#### 3.4.8 A guest can never reach the socket or forge front-end messages: the plain truth
+#### 3.4.8 Before M4 a guest can reach the socket: what that allows
 
-- **Before M4** a guest can reach `control.sock` (and any file of the
-  host user, through `/SystemRoot` or raw system calls; ARCHITECTURE.md
-  §6.4), and can pose as either side. §3.4.6 shows what that gains: no
-  more than it has. The guest-held-pid check (§3.4.2, step 2) stops only
-  careless guests.
-- **From M4,** two independent mechanisms make it impossible:
-  1. confined guests see the runtime directory without `control/` (the
-     guest's mount view has only `server.sock`) [A: M4's mount design
-     allows this];
-  2. even through a leaked descriptor or path, a confined guest fails
-     the user-namespace check (§3.4.2, step 3).
-- **Guest data never reaches the front end except through the server's
-  re-encoding:** the server never forwards guest bytes as they came,
-  except fixed-size pixel arrays, and builds every record itself.
+**Before M4**, a guest can reach `control.sock` (and any file of the
+host user, through `/SystemRoot` or raw system calls; ARCHITECTURE.md
+§6.4), and can pose as either side. The guest-held-pid check (§3.4.2,
+step 2) stops only careless guests. A guest can then:
+
+1. **Act as a front end:** the commands of §3.4.6, all of which it can
+   already do inside the guest.
+2. **Take the slots first.** By holding the one `frontend` slot and the
+   four `cli` slots, it denies the real PlanetDepot and `hyclone stop`
+   the socket. The same guest can already stop the server with
+   `shutdown`, or kill the front end, as the same user. The front end
+   shows "the control socket is busy" on `Goodbye(busy)`, so the denial
+   is visible. The oldest connection keeps its slot, so a guest cannot
+   disconnect a front end that is already connected.
+3. **Pose as the server** by binding a fake `control.sock` as the same
+   user. It can then send records the front end treats as hostile
+   anyway: names re-validated and always shown with ` (Sandbox)`, pixels
+   of a fixed size, folder requests checked against the shared folder
+   and the policy, with the user's consent on `ask`, at the front end's
+   own rate (§3.5.4). It can name any prefix in `Hello` and, with an
+   empty snapshot, **empty that prefix's host entries**. The same guest
+   can delete the user's desktop entries on Koan directly, and run the
+   Vitruvian helper itself. The front end bounds it: it removes entries
+   only at the capped rate of §3.6.3, and logs one line when a snapshot
+   removes more than half of a prefix's entries.
+4. **Swap the icon files** the front end wrote on Koan, which Koan's
+   registrar then decodes (§3.6.3, "Icons").
+5. **Start the Vitruvian helper** with entries of its choosing, within
+   the helper's validation and its caps per uid (§3.6.3).
+
+**From M4**, the socket is out of reach in two independent ways:
+
+1. confined guests see the runtime directory without `control/` (the
+   guest's mount view has only `server.sock`) [A: M4's mount design
+   allows this], and they cannot bind there, so there is no fake server;
+2. a confined guest that reaches the socket some other way and connects
+   fails the user-namespace check (§3.4.2, step 3).
+
+**A leaked descriptor is not stopped by these checks** (§3.4.2). A
+confined guest gets a connected descriptor only if a host process passes
+it one. The front end and the command hold theirs with `SOCK_CLOEXEC`,
+never pass it, and refuse ancillary data; a host process of the same
+user that deliberately passes its descriptor to a guest is a stated
+limit.
+
+**Guest data never reaches the front end except through the server's
+re-encoding:** the server never forwards guest bytes as they came,
+except fixed-size pixel arrays, and builds every record itself.
 
 ### 3.5 No second shell in the guest
 
 #### 3.5.1 Two session modes
 
 - **`shell = host`** (the default whenever the display back-end is the
-  host's app_server, and for headless sessions): the guest runs no
-  Tracker and no Deskbar. Their jobs start HyClone's stand-ins
-  (§3.5.2). This is the mode the rest of this section describes.
+  host's app_server, and for headless sessions, §7 Q11): the guest runs
+  no Tracker and no Deskbar. Their jobs start HyClone's stand-ins
+  (§3.5.2). The rest of this section describes this mode.
 - **`shell = guest`:** the guest's own Tracker and Deskbar run, as in
   G2 and G3 [R docs/goals/specs/G3-glteapot-tracker.md:6-8]. It is meant
   for the whole-desktop mode that replaces G2's remote path (display
@@ -780,8 +979,7 @@ The server keeps one launch file in the prefix,
 reads `settings/user_launch` of the system after the system's
 `data/user_launch` [V LaunchDaemon.cpp:512-536], and a later file amends
 a job with the same name [V LaunchDaemon.cpp:1586-1629]. The file amends
-four jobs (written here in the launch file format, as this design's own
-text):
+four jobs:
 
 ```
 service x-vnd.Be-TRAK { launch /boot/system/bin/pd_tracker }
@@ -795,35 +993,52 @@ job create-installer-link { disabled }
   `requires x-vnd.Be-TSKB` is still satisfied
   [V data/launch/user:71-75].
 - **System Updater's check** waits for Tracker and Deskbar
-  [V data/launch/user:52-59], and updating the guest system is the
-  runtime's or the user's job; it is disabled (§7 Q5). The
-  installer link writes into `~/Desktop` [V data/launch/user:77-84],
-  which is not shown; it is disabled.
+  [V data/launch/user:52-59]; it is disabled (§7 Q5). The installer link
+  writes into `~/Desktop` [V data/launch/user:77-84], which is not shown;
+  it is disabled.
 - **The file is written by the server** at session setup, only when its
-  bytes differ, as the prefix's `passwd` is [R main.rs:156-165]. It is
-  removed when `shell = guest`. The guest can edit it; that only changes
-  the guest's own session (§3.5.3 holds regardless).
-- **The real binaries are hidden from the guest.** `BRoster::Launch`
-  does not need launch_daemon [V Roster.cpp:1922, 1964], so a guest app
-  could still start `/system/Tracker` by signature or by folder. The
-  server's package file system therefore hides `Tracker` and `Deskbar`
-  of the system package while `shell = host`.
-  - The kernel's packagefs has a mechanism with this meaning: per-package
-    blocked entries, read from the volume's `settings/packages`
-    [V src/add-ons/kernel/file_systems/packagefs/volume/PackageSettings.cpp:19-20, 174-215].
-    `hpkgvfs` does not implement it [R: no match for "Blocked" in
-    `crates/hpkgvfs/src` or `crates/hyclone-vfs/src`].
+  bytes differ, with the same helper as the prefix's `passwd`
+  [R crates/hyclone-vfs/src/setup.rs:96-108]. It is removed when
+  `shell = guest`. The guest can edit it; that only changes the guest's
+  own session (§3.5.3 holds regardless).
+- **The stand-ins are exclusive-launch applications with the Tracker
+  and Deskbar signatures,** as the real ones are [V
+  src/apps/tracker/Tracker.rdef:17; src/apps/deskbar/Deskbar.rdef:17].
+  While a stand-in runs, the registrar refuses to register a second
+  application with its signature [V TRoster.cpp:223-231]: a launch of
+  Tracker's signature, or of a folder (whose preferred application is
+  Tracker's signature [V src/data/mime_db/application/x-vnd.be-directory:10]),
+  reaches the stand-in, and the real binary cannot register while the
+  stand-in runs [A: the refused real binary exits; check in F2].
+- **The real binaries are also hidden from the guest,** for the time in
+  which a stand-in is not running (before the session starts it, or
+  while launch_daemon restarts it). `BRoster::Launch` resolves a
+  signature through the type's application hint, or a query for the
+  signature attribute (§2.3). The server's package file system
+  therefore hides `Tracker` and `Deskbar` of the system package while
+  `shell = host`.
+  - The kernel's packagefs has this mechanism: per-package blocked
+    entries, read from the volume's `settings/packages` as
+    `Package <name> { BlockedEntries { … } }`, with paths relative to the
+    package [V src/add-ons/kernel/file_systems/packagefs/volume/PackageSettings.cpp:19-20,
+    136-146, 174-235]. `hpkgvfs` does not implement it [R: no match for
+    "Blocked" in `crates/hpkgvfs/src` or `crates/hyclone-vfs/src`].
   - F2 adds blocked entries to `hpkgvfs` with the kernel's semantics,
-    fed from two sources: the guest's own `settings/packages` (parity),
-    and a server-side list (Tracker and Deskbar of the system package)
-    that the guest cannot see or edit. The exact entry-path format is
-    **to verify** in `PackageSettings.cpp`.
+    fed from two sources: the guest's own `settings/packages`, and a
+    server-side list (`Tracker` and `Deskbar` of the system package) that
+    the guest cannot see or edit.
+- **A guest can still copy the Tracker binary elsewhere,** give it
+  another signature and run it. It gets no desktop on the host: the
+  bridge refuses the desktop look and feel and floating-all feels, and
+  shows every other guest window with its ` (Sandbox)` title (display
+  §6.2, §6.5). A copied Deskbar's bordered window would show as
+  `Deskbar (Sandbox)` [V src/apps/deskbar/BarWindow.cpp:90, 100-101].
 - **The stand-ins** are three guest programs, C++ against the guest's
   libbe, in a HyClone guest package (the K1 add-on package of display
   M1b):
   - `pd_tracker`, signature `application/x-vnd.Be-TRAK`: the desktop
-    shelf's front door, folder opens and the observer messages file
-    panels send;
+    shelf's front door, folder opens, and every message file panels send
+    Tracker (§2.5);
   - `pd_deskbar`, signature `application/x-vnd.Be-TSKB`: the tray
     shelf's front door, the application scan, launches, and the
     supervisor of the shelf host;
@@ -832,9 +1047,10 @@ job create-installer-link { disabled }
 
   The two front doors load no add-on and parse no image, so the services
   launch_daemon restarts without a throttle [V LaunchDaemon.cpp:575-592]
-  are the parts least likely to crash. That a stand-in with the Tracker or
-  Deskbar signature is the one the registrar resolves, once the real
-  binaries are hidden, is **to verify**.
+  are the parts least likely to crash. Each front door reads its port on
+  a thread that does nothing else, so a sender never blocks on a full
+  port (§2.5); past a queue of 256 messages, it answers `B_BUSY` to
+  requests that want a reply and drops, and counts, the rest.
 
 #### 3.5.3 What a guest app gets when it asks for the shell
 
@@ -846,15 +1062,14 @@ job create-installer-link { disabled }
 | Any other Deskbar message (location changes, auto-raise, and the rest) | `B_NOT_SUPPORTED`, with no effect |
 | Scripting of the desktop shelf (`Replicant`) [V Shelf.cpp:96-115] | forwarded to the shelf host, which answers as a shelf; reply deadline 2 s, else `B_TIMED_OUT` |
 | `B_REFS_RECEIVED` with folders, or `be_roster->Launch` of a folder | `pd_tracker` sends `FolderOpen` (§3.5.4) |
-| File panels' start/stop watching [V FilePanelPriv.cpp:278, 295, 1731, 1748] | accepted, never notified |
-| Any other Tracker message | `B_NOT_SUPPORTED` |
+| File panels' watching, Get Info, date-format and file-clipboard messages [V FilePanelPriv.cpp:278, 295, 1731, 1748; PoseView.cpp:9788-9811, 11627-11637; FSClipboard.cpp:158-371] | read at once; watching is accepted and never notified; a request that wants a reply gets `B_NOT_SUPPORTED`; the rest are dropped |
+| Any other Tracker message | `B_NOT_SUPPORTED`, or dropped if it wants no reply |
 | Tracker add-ons | unavailable: they run inside Tracker, which does not run |
 
 On the host side, **the bridge refuses the shell's windows** whatever
 the guest does: the desktop look and feel [V WindowPrivate.h:14, 19] are
 not in the bridge's allow-lists, nor are floating-all feels (display
-§6.2). A guest that copies Tracker under another name and runs it gets
-no desktop on the host.
+§6.2).
 
 #### 3.5.4 Folder opens, routed through the front end
 
@@ -865,13 +1080,17 @@ no desktop on the host.
    shared folder; otherwise it is refused, and a `Notice` (code
    "folder outside the shared folder") is counted, sent at most once a
    minute. With no shared folder configured, every request is refused.
-3. The front end applies `folder.to-host`. On `ask`, it shows a host
+3. **The front end enforces its own limits,** since the server may be
+   fake before M4: at most one `FolderOpen` acted on per second, at most
+   one dialog at a time, and a path over 1024 bytes, with a `..`
+   component, a leading `/` or a NUL is dropped.
+4. The front end applies `folder.to-host`. On `ask`, it shows a host
    alert in the form of the display's consent dialog, with the same
-   rules against click-jacking: modal and frontmost, buttons enabled
+   protection against click-jacking: modal and frontmost, buttons enabled
    after about 1 s, no default button during the delay, at most one at a
    time, and a "Deny" asks again at most once a minute (display §6.3).
    "Allow always" and "Never" run `hyclone sandbox folder on|off`.
-4. On allow, it opens the path with `openat2` beneath the shared folder's
+5. On allow, it opens the path with `openat2` beneath the shared folder's
    descriptor, refusing symlinks and magic links (display §6.3), and
    asks the host's Tracker to show the opened directory, by its
    `entry_ref` rather than by a path [A: the host API to open a folder
@@ -884,132 +1103,296 @@ no desktop on the host.
 - **Who scans:** `pd_deskbar`, in the guest, with the guest's own
   libraries. It lists what the guest's Deskbar would: the effective
   `menu_entries`, settings first, then data [V BarWindow.cpp:114-137],
-  merged through the guest's own Tracker code (§2.1), one level of
-  category folders, links resolved in the guest. Paths are never
-  resolved on the host: a guest link resolved by the host would be a
-  path-traversal deputy.
-- **What it keeps:** entries whose target is an executable with an
-  application signature [V AppFileInfo.cpp:42, 55]. Background
-  applications (per `BEOS:APP_FLAGS`) are left out [A: the flag to
-  test]. At most 512 entries; the rest are counted and dropped.
+  merged through the guest's own Tracker code, first directory winning
+  (§2.1), one level of category folders, links resolved in the guest,
+  names as the guest's Tracker shows them (§2.1). Paths are never
+  resolved on the host, where a guest link would lead the host to files
+  of the guest's choosing.
+- **What it keeps:** entries in the categories `deskbar.categories`
+  names, whose target is an executable with an application signature
+  [V AppFileInfo.cpp:42, 55] and without `B_BACKGROUND_APP`
+  [V Roster.h:35], as the guest's Deskbar tests it [V BarApp.cpp:903].
+  At most 512 entries; the rest are counted and dropped.
 - **Icons are rendered in the guest.** `pd_deskbar` asks the shelf host
   to render each icon with the guest's icon code into B_RGBA32 bitmaps
-  of 16, 32 and 64 pixels. The shelf host is the guest process that may
-  crash (§3.7.4). The host never sees vector data, bitmaps in a guest
-  format, or any file a guest made.
-- **Sync.** `pd_deskbar` watches the merged directories and the
-  `menu_entries` files with guest node monitoring, waits 2 s after the
-  last event, rescans, and sends only the differences. That package
-  activation changes give node-monitor events in the merged directories
-  under `hpkgvfs` is **to verify**.
+  of 16, 32, 64 and 128 pixels. The shelf host is the guest process that
+  may crash (§3.7.4). The host never sees vector data, bitmaps in a guest
+  format, or any file a guest made. (The Vitruvian tree's HyClone plan
+  passes guest HVIF to the host unchanged [V Vitruvian
+  docs/hyclone/PLAN.md:749-750]; this design does not.)
+- **When to rescan.** Package activation gives no node-monitor events
+  (§2.8), so the server tells `pd_deskbar`: when it handles a
+  `CHANGE_ACTIVATION` request [R ARCHITECTURE.md:1589] it posts `Rescan`
+  on the stand-in's port. `pd_deskbar` also watches the non-packaged
+  menu directories and the `menu_entries` files with guest node
+  monitoring, which reports what host inotify sees there (§2.8). It
+  waits 2 s after the last event, rescans, and sends only the
+  differences. The server and the front end cap the effects on the host
+  side (§3.6.3), since a guest need not debounce.
 - **The guest–server channel.** Two new servercalls, with the server's
   usual checks (HARDENING.md, the S checklist):
   - `frontend_attach(role)` with role `deskbar`, `tracker` or `shelf`:
     the first live team to attach a role holds it until its pidfd says it
     ended; others get `B_NOT_ALLOWED`. The server returns a port it owns,
-    on which it posts server-to-guest records (`Launch`, `ReplicantShow`,
-    …), so the guest waits with an ordinary `read_port`, an event and not
-    a poll [A: the server can create a port on a team's behalf and post
-    to it; check ipc.rs in F3].
+    on which it posts server-to-guest records (`Launch`, `Rescan`,
+    `ReplicantShow`, …), so the guest waits with an ordinary `read_port`
+    [A: the server can create a port on a team's behalf and post to it;
+    check ipc.rs in F3].
   - `frontend_post(record, length)`: one guest record of the fixed
     formats of §3.4.3, read once from guest memory into a server buffer
     of the type's size, then validated.
 
-  A squatter on a role can block the real stand-in. That denies only the
-  guest's own entries, which a hostile guest can do anyway. How a
-  HyClone guest program reaches a new servercall (the glue the guest test
-  programs link with) is **to verify** in F3.
+  A squatter on a role can block the real stand-in, which denies only the
+  guest's own entries. How a HyClone guest program reaches a new
+  servercall (the glue the guest test programs link with) is **to
+  verify** in F3.
 - **The server's part:** it sanitizes names (display §6.5), checks
   signatures, assigns tokens, keeps the latest snapshot in memory only,
-  and forwards changes to the front end. It writes nothing to disk for
-  this.
+  forwards each token's changes at most once every 10 s, and writes
+  nothing to disk for this.
 
 #### 3.6.2 Tokens
 
 - A token is a stable 64-bit value: an in-tree, non-cryptographic hash
-  (FNV-1a, a few lines of own code) of the prefix id and the guest path
-  of the menu entry. Stable tokens make stable file names, so an
-  unchanged guest means no disk writes across restarts.
+  (FNV-1a) of the prefix id and the guest path of the menu entry. Stable
+  tokens make stable file names, so an unchanged guest means no writes
+  across restarts.
 - A guest controls the path, so it can make two of its own entries
   collide. The server keeps the first and counts the second. A collision
   never reaches another prefix: the prefix id is part of the input and of
-  the file name.
+  every file name.
 
 #### 3.6.3 The host entries
 
-**Mechanism: freedesktop desktop entries**, one per guest application,
-in `$XDG_DATA_HOME/applications` (else `~/.local/share/applications`).
-Both hosts list that directory in Deskbar (§2.6, §2.7), and so does any
-freedesktop menu, which serves display M7's hosts as well. Executable
-files in the Deskbar menu directory (the NetPlus way, §2.6) were
-considered: they show icons on Vitruvian, but they are a second
-mechanism, and they would show on Koan beside the mounted applications
-(§7 Q6).
+**What each host's menu does with an entry** (§2.6, §2.7):
 
-- **File name:** `planetdepot-<prefix id, 16 hex>-<token, 16 hex>.desktop`.
-  Nothing in it comes from the guest.
-- **Content,** built by the front end from validated fields; a sketch of
-  the fields, not of code:
+| | Vitruvian (`vos-desktop-sync`) | Koan |
+|---|---|---|
+| Reads entries from | the system applications directories only, as root | `$XDG_DATA_HOME/applications` and `$XDG_DATA_DIRS`, as the user |
+| Shows | a launcher in Applications, named after `Name` | the entry inside Applications |
+| Grouping | none | none (flat; subdirectories hidden) |
+| Icon | from `Icon=`, set by root on the resolved program | from `Icon=`, an absolute path used directly |
+| Signature | `application/x-vnd.vos-x-<desktop file ID>`, on the resolved program | `application/x-vnd.xdg-<desktop file ID>` |
+| `Exec` arguments | dropped: only the program is kept | used |
+| `TryExec` | not read | honoured |
+| Reaching the running front end | the launcher is single-launch, argv-only; the front end forwards | only with `SingleMainWindow=true`; the front end forwards |
+| Privilege to add an entry | root | none |
+
+Neither host groups entries, so categories only choose what is exported
+(`deskbar.categories`), and every entry's name ends in ` (Sandbox)`.
+
+**Validation and escaping, both hosts.** No value may contain a C0 or C1
+control (newline and carriage return included), a NUL, or invalid UTF-8.
+The desktop-entry escapes are then applied (`\` written as `\\`, `;` as
+`\;`). A value that fails is not written; the entry is skipped, logged
+once.
+
+- **`Name`:** the sanitized guest name (§3.4.7) plus ` (Sandbox)`. It has
+  no `/` and does not start with `.`, and it is at most 210 bytes, so
+  that it is also a valid file name for Vitruvian's launcher (`NAME_MAX`
+  is 255 bytes).
+- **`Comment`:** the prefix `label`, which a guest can edit before M4
+  (§3.2). It goes through the same title sanitizer as guest names, is cut
+  to 32 characters, and if empty becomes the prefix's last path element,
+  itself validated the same way.
+- **`Exec`** holds no guest data and no field codes (both hosts expand
+  `%c` and the like, or drop them), only paths and hexadecimal numbers
+  in the character set `A–Z a–z 0–9 / _ . : -`.
+
+##### Koan: user desktop entries
+
+- **Where:** `$XDG_DATA_HOME/applications` (else
+  `~/.local/share/applications`), as regular files.
+- **File name:** `planetdepot-<prefix id, 32 hex>-<token, 16 hex>.desktop`.
+- **Content:**
 
 ```
 [Desktop Entry]
 Type=Application
 Name=<sanitized guest name> (Sandbox)
-Comment=<prefix label>, in the PlanetDepot sandbox
-Exec=/usr/bin/planetdepot --launch <prefix id>:<token>
-TryExec=/usr/bin/planetdepot
-Icon=<$XDG_DATA_HOME>/planetdepot/icons/<prefix id>-<token>.png
+Comment=<label>, PlanetDepot sandbox
+Exec=<own path> --launch <prefix id>:<token>
+TryExec=<own path>
+SingleMainWindow=true
+Icon=<icons dir>/<prefix id>-<token>.png
 X-PlanetDepot-Prefix=<prefix id>
 X-PlanetDepot-Token=<token>
 ```
 
-- **`Exec` holds no guest data:** the front end's own path and two
-  hexadecimal numbers, with no field codes (Vitruvian expands `%c` to
-  the name [V DesktopEntryLauncher.cpp:122-124]) and no characters that
-  need quoting. The front end refuses to write entries if its own path
-  has characters outside `A–Z a–z 0–9 / _ . -`, and says so once.
-- **`Name`** is the sanitized name plus ` (Sandbox)`, with the
-  desktop-entry escapes applied (`\` written as `\\`; no control
-  characters remain to escape). The prefix label, which the user chose,
-  goes in `Comment`. Two prefixes with the same app show the same name;
-  the comment tells them apart (§7 Q7).
-- **The icon** is a PNG the front end encodes from the 64-pixel pixels
-  with the host's Translation Kit: the host encodes trusted pixels and
-  parses nothing [A: a PNG translator on both hosts; that both hosts
-  accept an absolute `Icon` path is **to verify**].
-- **`TryExec`** hides the entries if PlanetDepot is uninstalled
-  [V Koan DesktopEntry.cpp:758-768, 796]; whether Vitruvian's scanner
-  honours it is **to verify**.
-- **On Koan** each entry is an application with signature
-  `application/x-vnd.xdg-<desktop file ID>` [V Koan PORTING.md:1186-1188],
-  so the guest app's signature never becomes a host signature.
+- **`<own path>`** is the front end's installed path, read from
+  `/proc/self/exe` at start. It must be absolute and within the `Exec`
+  character set, or the front end writes no entries and says so once.
+- **`SingleMainWindow=true`** makes Koan's roster register the launched
+  front end as single-launch [V Koan Roster.cpp:174-178].
+- **Icons:** `<icons dir>` is `$XDG_DATA_HOME/planetdepot/icons` (else
+  `$HOME/.local/share/planetdepot/icons`), validated like `<own path>`;
+  if it fails, entries are written without an icon. The icon is a PNG
+  the front end encodes from the 64-pixel pixels with the host's PNG
+  translator (§2.7). Koan's registrar then decodes that file. Before M4 a
+  guest can replace it with a crafted PNG, which the host then decodes,
+  as it can with any file the user's desktop reads; the front end checks
+  its own icons (regular file, at most 64 KiB) whenever it compares them,
+  and after M4 the guest cannot reach them.
+- **Files are handled through directory descriptors:**
+  - The front end opens `$XDG_DATA_HOME` (validated: absolute, owned by
+    the user), then `applications` and `planetdepot/icons` under it, each
+    with `openat(…, O_DIRECTORY | O_NOFOLLOW)`, creating them `0755` if
+    missing, and checks each is a directory owned by the user. A
+    symlinked `applications` or `icons` directory is refused: no
+    entries, one log line.
+  - **Reading for comparison:** `openat(dirfd, name, O_RDONLY |
+    O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)`; `fstat` must show a regular
+    file owned by the user and at most 16 KiB (64 KiB for an icon), then
+    a bounded read. A FIFO, device, link or larger file is never read; it
+    counts as "different" and is replaced.
+  - **Writing:** a temporary file `.planetdepot-<random>.tmp` made with
+    `openat(dirfd, …, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+    O_CLOEXEC, 0644)`, written, then `renameat` onto the entry's name in
+    the same directory.
+  - **Removing:** `fstatat(…, AT_SYMLINK_NOFOLLOW)` must show a regular
+    file or a link; a regular file is read as above and must carry this
+    prefix's `X-PlanetDepot-Prefix` key; then `unlinkat`. A link with one
+    of these names is removed without being followed. Nothing else is
+    ever removed.
+  - **Only on change:** the bytes are rendered, compared, and written only
+    if they differ. The directory, filtered by the
+    `planetdepot-<prefix id>-` prefix and the `X-PlanetDepot-Prefix`
+    key, is the record of what was written; there is no other state file.
 
-**Writes, only on change** (`rules/disk-wear.md`):
+##### Vitruvian: a root helper feeding `vos-desktop-sync`
 
-- For each entry, the front end renders the bytes, compares them with
-  the file on disk, and writes only if they differ, through a temporary
-  file in the same directory and a rename. Icons the same.
-- The front end keeps no other state file: the directory itself, filtered
-  by the `planetdepot-<prefix id>-` prefix and the
-  `X-PlanetDepot-Prefix` key, is the record of what it wrote. It
-  removes only files that match both.
-- **Install:** a new `App` record → a new file. **Uninstall:**
-  `AppRemoved` → the file and its icon removed. **After a reconnect:**
-  the snapshot is compared with the directory; only differences are
-  written or removed.
-- **Prefix removal or `deskbar.entries = off`:** every file of that
-  prefix id is removed, and its icons.
-- **Limits:** at most 512 entries per prefix; at most 20 file writes a
-  second, the rest queued (bounded by the entry limit).
+`vos-desktop-sync` reads only system directories, runs only as root, and
+keeps only the program of each `Exec` line (§2.6). So each guest
+application needs **its own program file**, at a unique path, that starts
+the front end with that application's token without arguments; that file
+gets its own signature, icon and launcher. And a root step is needed to
+write it and to run the script.
+
+**The options weighed:**
+
+| Option | Root code | Root input | Vitruvian tree change |
+|---|---|---|---|
+| **A. A PlanetDepot root helper, `pd-menu-helper`, started with `pkexec` under its own polkit action** | one small helper | fixed records on standard input: validated names and raw pixels | none: the helper and its polkit action ship in PlanetDepot's Vitruvian package; the script is run as it is |
+| B. `vos-desktop-sync` extended to scan a PlanetDepot directory | the script, longer | desktop files written by a user process, parsed by root's `awk`, with `Icon=` paths that root's `iconraw` decodes | yes, the script |
+| C. A systemd path unit and a root service reading a per-user spool | a new service | files written by a user process | yes, units in the packaging |
+
+**Option A is chosen:** it has the least root code, and it is the only
+one where root never parses a file or decodes an image a user process
+made. It follows the pattern K2 already plans for its package helper
+[R docs/goals/specs/K2-haikudepot.md:13-21]. It needs the owner's
+agreement because it adds a root helper and a polkit action to
+PlanetDepot's Vitruvian package, and because the menu it feeds is shared
+by all users (§7 Q6).
+
+**The helper's contract:**
+
+- **Started** by the front end as `pkexec /usr/libexec/pd-menu-helper
+  apply` with the polkit action `org.planetdepot.menu.apply` [A: the
+  action's default, `allow_active`, is §7 Q6]. The caller's uid is taken
+  from polkit (`PKEXEC_UID`), never from the input.
+- **Input:** fixed binary records on standard input, the same framing as
+  §3.4.3, at most 600 records and 40 MiB in one run: `Begin(prefix id)`,
+  then per entry `Upsert(token, name, pixels 16, 32 and 128)` or
+  `Remove(token)`, or one `RemovePrefix(prefix id)`, then `End`. The
+  helper re-validates every field as §3.4.7 does, and refuses the whole
+  run on any malformed record.
+- **What it writes, all root-owned, all only when the bytes differ,**
+  each through a directory descriptor with `O_NOFOLLOW` and an exclusive
+  temporary file renamed into place, as on Koan:
+  - **the program file** `/var/lib/planetdepot/launchers/<uid>/<prefix
+    id>-<token>`, mode `0755`: a two-line shell script that execs the
+    installed front end with `--launch <prefix id>:<token>`. It holds only
+    the front end's fixed installed path and hexadecimal numbers. Its
+    path is outside `/system/`, it is a regular file reached by an
+    absolute path, and it is not one of the interpreters the script
+    treats specially, so `vos-desktop-sync` keeps it as the program
+    [V vos-desktop-sync:107-125, 199-201, 211];
+  - **the icon** `/var/lib/planetdepot/icons/<uid>/<prefix id>-<token>.png`:
+    a PNG the helper itself encodes from the 128-pixel raw pixels, with a
+    fixed layout (one image chunk of stored, uncompressed deflate blocks).
+    Every input byte is a valid pixel, so the file's structure never
+    depends on guest data;
+  - **the desktop entry**
+    `/usr/local/share/applications/planetdepot-<uid>-<prefix id>-<token>.desktop`,
+    with `Type=Application`, the validated `Name`, `Exec=` the program
+    file's path alone, and `Icon=` the icon's absolute path.
+- **Then it runs `/usr/libexec/vos-desktop-sync`** once, under a lock
+  the helper holds for the run, and only if something changed. The
+  script takes no lock of its own (§2.6), so a dpkg trigger run at the
+  same moment can race with it [A: whether to add a lock to the script,
+  a Vitruvian change, is §7 Q6].
+- **What root then decodes:** `iconraw` reads only the helper's own PNG
+  [V vos-desktop-sync:97-105, 267], and the script's `awk` parses only
+  the helper's own desktop file. No image or text a user process wrote
+  reaches a root decoder or parser.
+- **What the script makes of it:** a launcher named `<name> (Sandbox)`
+  in `/system/data/deskbar/menu/Applications`, a symlink to the program
+  file [V vos-desktop-sync:191, 229-231]; the signature
+  `application/x-vnd.vos-x-planetdepot-<uid>-<prefix id>-<token>`
+  (lower-cased, under 100 bytes) and flags argv-only and single-launch
+  on the program file [V vos-desktop-sync:128-133, 234;
+  XClientAttach.cpp:411-463]; and its icon, from the helper's PNG.
+  Each application has its own program file, so its own signature and
+  icon.
+- **Name collisions:** the first entry with a name wins, and names taken
+  by anything outside the script's manifest are left alone
+  [V vos-desktop-sync:203-208]. A guest application named like another
+  prefix's shows once; ` (Sandbox)` keeps guest names from taking a
+  native application's name unless that name already ends in it.
+- **Limits:** at most 512 entries per uid; at most one run per uid every
+  10 s, the rate kept in `/run/planetdepot/` (tmpfs); the front end
+  batches all pending changes into one run.
+- **Removal:** `Remove` and `RemovePrefix` delete the helper's files for
+  that uid; the next script run removes the launchers whose entries are
+  gone [V vos-desktop-sync:277-290]. The package's removal script deletes
+  every file of the helper and runs the script once.
+- **Visible to every user:** `/system/data/deskbar/menu/Applications` is
+  the system menu. Another user who starts the entry runs the program
+  file as themselves; their front end has no such prefix and shows a
+  notice. The names are therefore visible to all local users (§7 Q6).
+
+**Write caps, both hosts,** since the guest's debounce cannot be relied
+on (§3.6.1):
+
+- the server forwards one token's changes at most once every 10 s
+  (§3.4.4);
+- the front end applies one token's change at most once a minute,
+  keeping only the latest wanted state in memory;
+- per prefix, at most 100 file operations a minute and 600 an hour (on
+  Vitruvian, at most one helper run every 10 s and 60 an hour); past
+  these, further changes wait in memory, at most one pending state per
+  token, and a `Notice` is shown once per run;
+- at most 512 entries per prefix.
+
+A guest churning forever therefore costs at most 600 small writes an hour
+on Koan and 60 helper runs an hour on Vitruvian; a steady guest costs
+none.
+
+**When entries change:**
+
+- **Install:** a new `App` record → a new entry. **Uninstall:**
+  `AppRemoved` → the entry removed. **After a reconnect:** the snapshot
+  is compared with what was written; only differences are applied.
+- **Prefix removal or `deskbar.entries = off`:** every entry of that
+  prefix is removed.
 
 #### 3.6.4 Launching
 
-1. The host Deskbar runs `planetdepot --launch <prefix>:<token>`.
-2. PlanetDepot is single-launch: a second start hands its arguments to
-   the running instance [A: `B_SINGLE_LAUNCH` and `B_ARGV_RECEIVED`
-   behave so when the host starts a desktop entry, on both hosts].
-3. The front end sends `Launch` (starting the prefix first if needed,
-   §3.4.5).
+1. **Koan:** the roster runs `<own path> --launch <prefix>:<token>`
+   from the entry. **Vitruvian:** Deskbar starts the program file, a
+   single-launch, argv-only application, which execs the front end with
+   the same arguments [A: the roster starts a shell-script program file
+   through its launcher symlink; check in F5b].
+2. **One instance:** when started with `--launch` while another
+   PlanetDepot of the same user runs, the front end sends its arguments
+   to that instance by `BMessenger` and quits. This works on both hosts
+   whatever flags the launcher registered, including the program file's
+   signature on Vitruvian [A: the front end registers under its own
+   signature when the roster pre-registered it under the program file's;
+   check in F5b]. On Vitruvian a single-launch application's second
+   instance also forwards by itself [V Vitruvian Application.cpp:482-505].
+3. The front end sends `Launch`, starting the prefix first if needed
+   (§3.4.5).
 4. The server posts it to `pd_deskbar`'s port; `pd_deskbar` looks the
    token up in its own table and launches the entry with the guest
    roster. The token never maps to a host path; the worst a forged
@@ -1017,15 +1400,15 @@ X-PlanetDepot-Token=<token>
 
 ### 3.7 Replicants: a guest shelf host, a gallery and an applet
 
-#### 3.7.1 The rule
+#### 3.7.1 Where replicant code runs
 
 Guest replicant code never loads into a host process: not the host's
 Deskbar, Tracker, PlanetDepot or its applet. Instantiating an archive
 loads the add-on its `add_on` signature names into the instantiating
-process [V Archivable.cpp:663-716]. On the host that would run guest
-code with the user's full rights. So guest archives never leave the
-guest: the bridge's drop types are `text/plain` and `image/png` only
-(display §6.3), and no control record carries an archive.
+process [V Archivable.cpp:663-716], which on the host would run guest
+code with the user's full rights. Guest archives never leave the guest:
+the bridge's drop types are `text/plain` and `image/png` only (display
+§6.3), and no control record carries an archive.
 
 #### 3.7.2 The shelf host
 
@@ -1041,22 +1424,27 @@ and Deskbar do on the real system (§2.4).
   guest windows: a drag between two guest windows stays inside the guest
   app_server [A: guest-to-guest drags stay guest-internal under the
   bridge; settle in M5].
+- **Ids.** Each replicant gets a 32-bit id when it is first added, kept
+  in the store, so ids are stable across restarts of the shelf host,
+  the session and the server.
 - **One window per replicant.** Each replicant lives in its own guest
   window holding a one-replicant `BShelf` that saves to memory
-  (`SetSaveLocation` with a `BDataIO` [V Shelf.cpp:906]). The window is
-  not forwarded to the host until the user asks for it (§3.7.3). So a
-  live replicant can be shown alone, with a trusted host title.
-  [A: a window flag the seamless decorator of display M5 honours, "do
-  not forward"; a guest that sets it on its own windows only hides them,
-  which is not spoofing.]
+  (`SetSaveLocation` with a `BDataIO` [V Shelf.cpp:906]), with zombies
+  allowed and shown, so a replicant whose add-on is missing stays a
+  visible zombie (§2.4). The window is not forwarded to the host until
+  the user asks for it (§3.7.3), so a live replicant can be shown alone,
+  with a trusted host title. [A: a window flag the seamless decorator of
+  display M5 honours, "do not forward"; a guest that sets it on its own
+  windows only hides them.]
 - **Persistence.** The shelf host keeps one store in the guest,
   `B_USER_SETTINGS_DIRECTORY/PlanetDepot/shelves`, a flattened message
-  with each replicant's archive, shelf and state. It writes the store
-  only when its bytes change, unlike `BShelf::Save`, which erases and
-  rewrites on every destruction [V Shelf.cpp:551-553, 703-724]. At its
+  with each replicant's id, archive, shelf and state (quarantined or
+  not). It keeps tray items added by archive as well as by add-on. It
+  writes the store only when its bytes change (`BShelf::Save` erases and
+  rewrites on every destruction [V Shelf.cpp:551-553, 703-724]). At its
   first start it imports, once, Tracker's `tracker_shelf`
   [V DeskWindow.cpp:74, 263-273] and Deskbar's `replicants`
-  [V StatusView.cpp:97-98, 479-507], and never writes those files: a
+  [V StatusView.cpp:97-98, 479-507], and never writes those files, so a
   later `shell = guest` session finds them as it left them. Whether a
   flattened message is byte-stable for an unchanged shelf is **to
   verify** (if not, the store is compared field by field).
@@ -1075,17 +1463,21 @@ and Deskbar do on the real system (§2.4).
 - **The model** is in the PlanetDepot application: the `Replicant`
   records (sanitized app and replicant names, shelf, state, size) and
   their thumbnails.
-- **The gallery** is the primary view, the "program the user runs". It
-  is a host window of the PlanetDepot application, opened from its own
-  host Deskbar entry ("Sandbox replicants", written by the front end
-  with no guest data) or from the applet. A grid of tiles: each shows the
-  replicant's thumbnail, and under it a label drawn by the host,
-  `<app name> — <replicant name> (Sandbox)`. A tile's actions are real:
+- **The gallery** is the primary view, the program the user runs. It is
+  a host window of the PlanetDepot application, opened from its own host
+  Deskbar entry ("Sandbox replicants", written with no guest data) or
+  from the applet. A grid of tiles: each shows the replicant's thumbnail,
+  and under it a label drawn by the host,
+  `<app name> — <replicant name> (Sandbox)`. Each tile action sends a
+  record:
   - "Show" (or a double click): `ReplicantShow`, and the replicant's
     own guest window is forwarded through the bridge, live, titled
-    `<replicant name> (Sandbox)` by the bridge's rule (display §6.5);
+    `<replicant name> (Sandbox)` by the bridge (display §6.5);
   - "Remove": `ReplicantRemove`, after a confirmation;
-  - quarantined replicants show "Enable", which clears the quarantine.
+  - "Enable", on a quarantined replicant: `ReplicantEnable`;
+  - when the shelf host has stopped after repeated crashes, the gallery
+    shows that state and a "Restart replicants" button: `ShelfRestart`.
+
   Keyboard: arrow keys move between tiles, Enter shows, Delete removes.
 - **The applet** is the compact view: a host Deskbar tray replicant
   shipped by PlanetDepot (host code only), added with
@@ -1097,33 +1489,33 @@ and Deskbar do on the real system (§2.4).
   `BMessenger` on the host, never from the socket, and validates what it
   gets. If PlanetDepot is not running, the menu says so and offers to
   start it.
-- **Why both, and why one model:** the applet is always visible and costs
-  almost nothing, but a tray menu cannot hold live replicants. The
-  gallery holds every replicant at a usable size. Two views of one model
-  keep one source of truth (`rules/one-source-of-truth.md`), and either
-  view can be left out without changing the other.
-- **Why the gallery is not itself live.** A live grid would need the
-  front end to map guest surfaces, making it a second bridge client, or
-  would need guest-drawn labels, which cannot be trusted. Live use is
-  one click away, through the bridge, with a trusted title. A live grid
-  as a bridged guest window is the alternative (§7 Q8).
+- **Both views, one model:** the applet is always visible and costs
+  almost nothing, but a tray menu cannot hold live replicants; the
+  gallery holds every replicant at a usable size. Either view can be left
+  out without changing the other.
+- **The gallery shows thumbnails, not live views.** A live grid would
+  need the front end to map guest surfaces, as a second bridge client, or
+  guest-drawn labels, which cannot be trusted. Live use is one click
+  away, through the bridge, with a trusted title. A live grid as a
+  bridged guest window is the alternative (§7 Q8).
 
 #### 3.7.4 Crashes
 
 - **A crashing replicant takes down only `pd_shelf`.** The front doors
   and the guest session go on.
-- **`pd_deskbar` supervises it,** not launch_daemon, because services
-  restart with no throttle [V LaunchDaemon.cpp:575-592]. Restarts back
-  off 1 s, 4 s and 16 s; after 3 crashes in 10 minutes it stays down and
-  the front end shows a `Notice` with a "Restart" button. A user action
-  resets the count.
+- **`pd_deskbar` supervises it,** not launch_daemon, which restarts
+  services with no throttle [V LaunchDaemon.cpp:575-592]. Restarts back
+  off 1 s, 4 s and 16 s; after 3 crashes in 10 minutes it stays down,
+  `StatusReply` reports "stopped", and the gallery and panel offer
+  "Restart replicants" (`ShelfRestart`), which starts it again and resets
+  the count. The server limits `ShelfRestart` to one per 10 s.
 - **Blame:** before instantiating each replicant, the shelf host tells
-  its supervisor its id over a pipe. A crash during instantiation
-  quarantines that replicant: it comes back as a zombie and is not loaded
-  until the user enables it (zombies exist in the shelf already
-  [V Shelf.cpp:1322-1328]). A crash at any other time is not blamed on
-  one replicant; after the third, the shelf host starts with every
-  replicant quarantined.
+  its supervisor the replicant's id over a pipe. A crash during
+  instantiation quarantines that replicant: the supervisor records it in
+  the store's quarantine list, and the replicant is not loaded until the
+  user sends `ReplicantEnable`. A crash at any other time is not blamed
+  on one replicant; after the third, the shelf host starts with every
+  replicant quarantined, and each comes back with `ReplicantEnable`.
 - **Icon rendering** for §3.6.1 runs in the same process with the same
   supervision; a crash while rendering an icon drops that icon, not the
   entry.
@@ -1150,8 +1542,7 @@ and Deskbar do on the real system (§2.4).
     (display §5.1).
 
   So about 40 µs p99 each, and at 8 a second about 0.03% of one core.
-  With 96 replicants, a full refresh takes 12 s at the cap. That is the
-  price of the bound.
+  With 96 replicants, a full refresh takes 12 s at the cap.
 - **Live replicant windows** are ordinary bridged windows. At most four
   are forwarded at once, each drawn at most 30 times a second, so they
   stay within what the display harness of M3 measures.
@@ -1170,37 +1561,42 @@ and Deskbar do on the real system (§2.4).
 
 ### 3.8 Logging and disk writes
 
-Every log call this design adds, with what triggers it
-(`rules/bounded-logging.md`):
+Every log call this design adds, with what triggers it:
 
 | Where | Trigger | Bound |
 |---|---|---|
 | server | control connection refused | `RateLimit` |
-| server | a control connection ended for a protocol error | `RateLimit`, the reason code only |
+| server | a control connection ended for a protocol error or ancillary data | `RateLimit`, the reason code only |
+| server | no `SO_PEERPIDFD`: control socket not created | once per run |
 | server | a role squatted (`frontend_attach` refused) | `Condition`: when it appears and when it clears |
 | server | guest records dropped (rate, size, count limits) | counted; one line per minute with the count |
 | server | stand-in or shelf host crash and restart | `Condition` with the count |
-| front end | a write or removal failed | `Repeats`: once per run per file |
-| front end | cannot write entries (unsafe own path, no directory) | once per run |
+| front end | a write or removal failed, or a file refused (link, FIFO, too large) | `Repeats`: once per run per file |
+| front end | cannot write entries (unsafe own path, refused directory) | once per run |
+| front end | write cap reached | `Condition` |
+| front end | a snapshot removes more than half of a prefix's entries | once per connection |
+| root helper | a run refused (malformed input, cap, rate) | one line per run, to the journal through `pkexec`'s standard error, with the reason code |
 | shelf host | replicant quarantined | once per replicant per run |
 
 Guest text is never logged except through `shown`, truncated and
 escaped. Nothing carries over between runs.
 
-Disk writes (`rules/disk-wear.md`): the policy store, the launch file in
-the prefix, the desktop entries, the icons and the shelf store are all
-written only when their bytes change. Snapshots, tokens and thumbnails
-live in memory only. A restart of the server, the front end or the
-session writes nothing when nothing changed; F5 and F7 test this with
-inode, mtime and ctime checks, as `tests/guest/restart.sh` does
-(HARDENING.md, the S checklist).
+**Disk writes:** the policy store, the launch file in the prefix, the
+entries, icons and program files, and the shelf store are all written
+only when their bytes change, and the entries at a capped rate (§3.6.3).
+`vos-desktop-sync` rewrites its manifest on every run
+[V vos-desktop-sync:292], so on Vitruvian it is run only when the helper
+changed something, at most 60 times an hour per user. Snapshots, tokens
+and thumbnails live in memory only. A restart of the server, the front
+end or the session writes nothing when nothing changed; F5a, F5b and F7
+check this with inode, mtime and ctime, as `tests/guest/restart.sh` does.
 
 ## 4. Milestones
 
 Each milestone has a writer (a subagent in its own worktree) and a
 different, read-only reviewer (§5). Tests come first and are shown red.
-Host-side milestones (F4, F5, F7's applet and gallery) are written in
-the host trees through their own worktrees, never in the Vitruvian
+Host-side milestones (F4, F5a, F5b, F7's applet and gallery) are written
+in the host trees through their own worktrees, never in the Vitruvian
 checkout that holds user changes.
 
 Dependencies on the display design: F2 needs M1a (a user session) and
@@ -1214,20 +1610,28 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
     inode, mtime and ctime unchanged; a malformed line is refused with one
     bounded message; concurrent writers never leave half a file; the
     porcelain output is stable (golden text); unknown keys survive a
-    rewrite.
+    rewrite; hostile `label` values are stored and reported invalid by the
+    porcelain output.
   - Done when the tests pass, display M5's bridge can use the crate, and
     `hyclone sandbox show` works on a fresh prefix.
 - **F1: the control socket in the server.**
-  - Listener, the checks of §3.4.2, framing, `Hello`, `Status`, `Stop`,
-    `Ping`, `Goodbye`, the queues and rates; `hyclone status` and
-    `hyclone stop` as clients.
+  - Listener (bind, listen, rename), the checks of §3.4.2, framing,
+    `Hello`, `Status`, `Stop`, `Ping`, `Goodbye`, the queues and rates;
+    `hyclone status` and `hyclone stop` as clients.
   - Tests first, as hostile-client tests: an oversized datagram, a
     truncated one, a wrong length for the type, an unknown type, a type
     beyond the agreed minor, a sequence gap, no `Hello` in 2 s, a `cli`
     sending `Launch`, a second front end, a flood past the buckets, a
     reader that never reads (the server must not block: another client's
-    `Status` still answers). Another user's connection is refused (the
-    security suite). A registered guest pid is refused.
+    `Status` still answers); a record carrying `SCM_RIGHTS` or
+    `SCM_CREDENTIALS` ends the connection and the passed descriptor is
+    closed (checked on the server's descriptor table). Another user's
+    connection is refused (the security suite). A registered guest's
+    connection is refused, and a new process that gets a dead guest's
+    pid is not mistaken for it.
+  - **Ordering:** a client that waits for `control.sock` with inotify and
+    connects at once never gets `ECONNREFUSED`, over 1 000 server
+    restarts.
   - A fuzz target on the record decoder (10 minutes in the matrix), and
     the same corpus for the front end's decoder in F4.
   - Restart: the server restarted with a client waiting gives a new boot
@@ -1236,75 +1640,121 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
 - **F2: no second shell** (after M1a and M1b).
   - The launch file, written on change; blocked entries in `hpkgvfs`
     with the kernel's semantics and the server-side list; minimal
-    stand-ins that hold the signatures and answer §3.5.3's table with
-    refusals.
+    stand-ins, exclusive-launch, that hold the signatures, keep reading
+    their ports, and answer §3.5.3's table.
   - Tests first:
     - a G1 step: 30 s after the session starts, no team ran the images
       `/boot/system/Tracker` or `/boot/system/Deskbar` (counted from the
       server's team registrations, not by sampling); no guest window has
       the desktop look or feel (a guest probe program);
     - a guest program calls `be_roster->Launch` with Tracker's
-      signature and with a folder: Tracker does not start;
+      signature and with a folder: the stand-in receives it, and Tracker
+      does not start;
     - a guest program uses `BDeskbar` (`IsRunning`, `Frame`,
       `AddItem` of a view, `RemoveItem`) and gets the answers of
       §3.5.3, not a hang;
-    - a guest program opens a `BFilePanel`, navigates, and closes it;
+    - a guest program opens a `BFilePanel`, navigates, uses Get Info and
+      copies a file, and closes it, with no hang; a flood of 10 000
+      watching messages to the Tracker signature does not block the
+      sender;
     - `hpkgvfs` blocked entries: parity tests against the
       `PackageSettings.cpp` semantics;
     - `shell = guest` brings Tracker and Deskbar back.
   - Done when these pass on a fresh prefix, twice.
 - **F3: the scan and the guest channel.**
-  - `frontend_attach`, `frontend_post`, the server's port; the scan in
-    `pd_deskbar`; icon rendering in `pd_shelf`; the server's
-    validation, tokens and snapshot.
+  - `frontend_attach`, `frontend_post`, the server's port and `Rescan`
+    on activation changes; the scan in `pd_deskbar`; icon rendering in
+    `pd_shelf`; the server's validation, tokens, per-token rate and
+    snapshot.
   - Tests first: guest fixture apps (plain-text recipes built in the
     test, no compressed fixtures) with hostile names (bidirectional
-    overrides, Hangul fillers, lookalikes of "Sandbox", 10 000 bytes, no
-    UTF-8), hostile signatures, 600 entries, a colliding path; a crashing
-    icon (the shelf host dies, the entry stays without its icon); a
-    second team attaching a held role; installing and removing a package
-    gives one `App` and one `AppRemoved`; an unchanged rescan sends
-    nothing.
+    overrides, Hangul fillers, lookalikes of "Sandbox", `/`, a leading
+    `.`, 10 000 bytes, no UTF-8), hostile signatures, 600 entries, a
+    colliding path; a background app is left out; a crashing icon (the
+    shelf host dies, the entry stays without its icon); a second team
+    attaching a held role; installing and removing a package gives one
+    `App` and one `AppRemoved`; a guest that flips one entry 100 times a
+    second produces at most one change per 10 s; an unchanged rescan
+    sends nothing.
   - Done when a Rust test client sees the expected records from a real
     guest session.
 - **F4: the PlanetDepot application, its panel and its socket client.**
   - Host C++ for Koan and Vitruvian: the model, the client, the decoder,
     the panel of §3.3 on top of F0's commands.
   - Tests first: the decoder against F1's corpus; a fake server in Rust
-    driving the client through end-of-file, restart, stuck peer and a
-    flood; every panel control changes the store through the command
-    (checked by reading it back); keyboard navigation and labels; light
-    and dark.
+    driving the client through end-of-file, restart, stuck peer, a
+    flood, ancillary data, a wrong prefix id and a `FolderOpen` flood
+    (one dialog, one action a second); every panel control changes the
+    store through the command (checked by reading it back); keyboard
+    navigation and labels; light and dark.
   - Done when both hosts build it and the tests pass in each host's
     test runner.
-- **F5: host Deskbar entries and launch.**
-  - The entry writer, icons, removal, prefix removal, single launch,
-    start on launch.
-  - Tests first: golden desktop files for hostile names (the `Exec`
-    line never changes with the name); a restart of each side writes
-    nothing (inode and times); removal leaves foreign files in the
-    directory alone; a `Launch` with an old generation is refused.
-  - In QEMU on a Koan image and on a Vitruvian image: a guest app
-    installed with `pkgman` appears in Deskbar as `<name> (Sandbox)`,
-    starts from there, and disappears when removed.
-  - Done when both QEMU checks pass.
+- **F5a: Koan entries and launch.**
+  - The entry writer through directory descriptors, icons, removal,
+    prefix removal, the write caps, single launch, start on launch.
+  - Tests first:
+    - golden desktop files for hostile names and hostile labels
+      (newlines, `Exec=` text, `;`, `\`, bidirectional overrides,
+      10 000 bytes): every file has exactly one `Exec` line, the front
+      end's;
+    - a FIFO, a symlink and a 1 GiB sparse file planted under an
+      entry's name are never read or written through, and are replaced;
+      a symlinked `applications` or `icons` directory gets no writes;
+    - a restart of each side writes nothing (inode and times); a
+      restart of the server between two launches still launches;
+    - a fake server sending 10 000 changes a minute causes at most the
+      capped number of file operations;
+    - removal leaves foreign files in the directory alone.
+  - In QEMU on a Koan image: a guest app installed with `pkgman` appears
+    in Applications as `<name> (Sandbox)` with its icon, starts from
+    there with PlanetDepot already running and with it not running (one
+    instance in both cases), and disappears when removed.
+  - Done when the tests and the QEMU check pass.
+- **F5b: Vitruvian entries through the root helper** (after the owner's
+  answer to §7 Q6).
+  - `pd-menu-helper`, its polkit action and packaging; the front end's
+    batching; the launch path through the program file.
+  - Tests first, on the helper alone (run as root in a container):
+    malformed records, 601 records, an oversized pixel array, a name with
+    a newline, a tab, `/` or a leading `.`, a 300-byte name, and a uid
+    over its 512 entries are each refused as a whole run; planted links,
+    FIFOs and directories at every path it writes are never followed or
+    written through; its PNG for random pixels has the fixed layout
+    (golden structure); a repeated run with the same input changes no
+    inode or time; two runs at once serialize.
+  - In QEMU on a Vitruvian image: a guest app appears in Applications as
+    `<name> (Sandbox)` with its own icon and signature, two guest apps get
+    two different signatures, both start the right guest app with
+    PlanetDepot running and not running, and removal removes the
+    launcher; `iconraw` is never started on a file outside
+    `/var/lib/planetdepot/icons` (checked by a process audit during the
+    test).
+  - Done when the tests and the QEMU check pass.
 - **F6: folder opens through the front end** (after the shared-folder
   plan).
   - Tests first: a guest open outside the shared folder is refused with
     one notice; inside it, `ask` shows the dialog once, with the
-    click-jacking rules; a symlink inside the shared folder leading out
-    is refused.
+    click-jacking protections; a symlink inside the shared folder leading
+    out is refused; a fake server's `FolderOpen` flood gives one dialog
+    and at most one action a second.
+  - Done when the tests pass and, in QEMU on both hosts, a guest app's
+    "open folder" on a folder inside the shared folder opens the host's
+    Tracker on the same folder after the user allows it.
 - **F7: replicants, the gallery and the applet.**
-  - The shelf host, its store and import, the supervisor, the
-    `Replicant` and `Thumbnail` records, the gallery and the applet.
+  - The shelf host, its ids, store and import, the supervisor, the
+    `Replicant` and `Thumbnail` records, `ReplicantEnable` and
+    `ShelfRestart`, the gallery and the applet.
   - Tests first: a guest program adds a replicant by `BDeskbar::AddItem`
-    and by shelf scripting, and one record appears; 100 adds stop at the
-    limits; a replicant that crashes on load is quarantined after one
-    crash; a replicant that crashes later stops the shelf host after
-    three crashes in 10 minutes and nothing else; the thumbnail rate never
+    and by shelf scripting, and one record appears; a tray item added by
+    archive survives a session restart with the same id; 100 adds stop
+    at the limits; a replicant that crashes on load is quarantined after
+    one crash, and `ReplicantEnable` loads it again (and it is
+    quarantined again when it crashes); a replicant that crashes later
+    stops the shelf host after three crashes in 10 minutes and nothing
+    else, and `ShelfRestart` starts it again; the thumbnail rate never
     exceeds the caps under a guest that redraws continuously; the shelf
-    store is not rewritten by a restart; no host process ever maps a guest
-    add-on (checked by the host processes' maps in the QEMU test).
+    store is not rewritten by a restart; no host process ever maps a
+    guest add-on (checked by the host processes' maps in the QEMU test).
   - Done when the gallery and the applet show a guest replicant's
     thumbnail on both hosts.
 - **F8: live replicants through the bridge** (after M5).
@@ -1314,9 +1764,13 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
   - Done when M3's harness still passes with four live replicants
     drawing at their cap.
 - **F9: the hard boundary** (after M4).
-  - Tests: a confined guest cannot see `control/`; a confined process
-    given a connected descriptor fails the namespace check; a fake
-    `control.sock` cannot be bound by a confined guest.
+  - Tests: a confined guest cannot see `control/`; a confined guest
+    cannot bind a socket in `control/`; a confined process that is given
+    the socket's path by other means and connects is refused by the
+    namespace check. A descriptor passed by a host process is a stated
+    limit (§3.4.8), and no test claims otherwise.
+  - Done when these pass in the M4 test environment, and the security
+    suite still passes.
 
 ## 5. How the work is done
 
@@ -1331,69 +1785,91 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
   fence, lock order and no lock across a wait, and every citation against
   the sources. It looks for weakened tests and removed assertions in the
   diff. Findings go back to the writer until nothing blocks.
-- **Host-side writers** follow the host tree's own rules (Vitruvian
+- **Host-side writers** follow the host tree's conventions (Vitruvian
   AGENTS.md: BeAPI compatibility, no other toolkit, no control without
   behaviour, accessible names where supported, light and dark), work in
   their own worktrees of the host trees, and never touch the Vitruvian
-  checkout that has user changes.
+  checkout that has user changes. F5b's writer also has the root
+  helper's input reviewed by a second reviewer.
 - **Verifier** (the main session): audits the test diffs itself,
   rebuilds, runs the matrix of `docs/bug-fixing.md` (gates, Miri for
   `unsafe`, fuzz targets for the decoders, the security suite for the
-  socket, G1 and restart for F2 and F5), and the QEMU checks for F5 and
-  F7. It merges, and pushes only when the owner says so. It notifies
-  running writers on each merge, as `docs/bug-fixing.md` requires: F0's
-  crate and F1's framing are shared with display M5.
+  socket, G1 and restart for F2 and F5), and the QEMU checks for F5a,
+  F5b and F7. It merges, and pushes only when the owner says so. It
+  notifies running writers on each merge: F0's crate and F1's framing
+  are shared with display M5.
 
 ## 6. Assumptions and claims to verify
 
+Still open:
+
 | # | Claim | Settled in |
 |---|---|---|
-| 1 | Which of two same-named merged menu entries wins in the guest tree | F3 |
-| 2 | Whether the guest Deskbar shows the link name or `SYS:NAME` | F3 |
 | 3 | The packaged user launch file has the same job names and targets as the source tree | F2 |
-| 4 | Whether archived-view tray items persist across a Deskbar restart | F7 |
-| 5 | A file panel works when Tracker's signature answers nothing | F2 |
-| 6 | The preferred application of the folder type in the packaged MIME database | F2 |
-| 7 | The registrar resolves the stand-ins for the Tracker and Deskbar signatures once the real binaries are hidden | F2 |
-| 8 | The entry-path format of packagefs blocked entries | F2 |
-| 9 | Package activation gives node-monitor events in the merged menu directories under `hpkgvfs` | F3 |
+| 7 | Queries for `BEOS:APP_SIG` work under `hpkgvfs` (the roster's fallback, §2.3); a real binary refused registration by the registrar exits | F2 |
 | 10 | How a HyClone guest program reaches a new servercall; the server can create and post to a port for a team | F3 |
-| 11 | The background-application flag to test when scanning | F3 |
 | 12 | A flattened shelf message is byte-stable for an unchanged shelf | F7 |
 | 13 | A guest program can capture its own window's content | F7 |
 | 14 | Guest-to-guest drags stay inside the guest under the bridge; a "do not forward" window flag for the seamless decorator | M5, F8 |
-| 15 | Both hosts accept an absolute `Icon` path; both have a PNG translator; Vitruvian's scanner honours `TryExec` | F5 |
-| 16 | Single launch hands `--launch` to the running instance when the host starts a desktop entry | F5 |
 | 17 | The host node monitor reports changes in `$XDG_CONFIG_HOME` and the runtime directory | F4 |
 | 18 | The host API to open a folder from an `entry_ref` | F6 |
 | 19 | The host accessibility API for accessible names | F4 |
 | 20 | How the server starts the guest system's own shutdown | F1 |
-| 21 | K1 delivers `/usr/bin/hyclone`, the user units and `/usr/bin/planetdepot` at these paths | F0, F5 |
+| 21 | K1 delivers `/usr/bin/hyclone` and the user units | F0 |
 | 22 | M4's mount view can give guests `server.sock` without `control/` | M4, F9 |
+| 23 | Connecting to the control socket relative to a directory descriptor on both hosts' C library | F4 |
+| 24 | Vitruvian: the roster starts a shell-script program file through its launcher symlink; the front end registers under its own signature when pre-registered under the program file's | F5b |
+| 25 | Vitruvian: whether entries in `/usr/local/share/applications` also show in "Installed applications" | F5b |
+
+Settled since revision 1 (numbers as in revision 1):
+
+| # | Claim | Evidence |
+|---|---|---|
+| 1 | Which of two same-named merged entries wins | the first directory: the merge policy is "always first" [V src/kits/tracker/VirtualDirectoryEntryList.cpp:28, 52] |
+| 2 | Link name or localized name | the localized name only when the locale prefers translated file names [V src/kits/tracker/Model.cpp:400-403, 606-613] |
+| 4 | Archived-view tray items persist | they do not: only add-on paths are saved, and the tray shelf has no save location [V src/apps/deskbar/StatusView.cpp:696-698; StatusViewShelf.cpp:49] |
+| 5 | File panels with no Tracker answering | their Tracker messages are fire-and-forget [V src/kits/app/Handler.cpp:528-535]; the stand-in must keep reading its port (§3.5.2) |
+| 6 | The folder type's preferred application | Tracker's signature [V src/data/mime_db/application/x-vnd.be-directory:10] |
+| 7 (part) | The stand-ins get launches of their signatures | while they run, yes: exclusive launch [V src/apps/tracker/Tracker.rdef:17; src/apps/deskbar/Deskbar.rdef:17; src/servers/registrar/TRoster.cpp:223-231] |
+| 8 | The blocked-entries format | `Package <name> { BlockedEntries { … } }`, paths relative to the package [V PackageSettings.cpp:136-146, 224-235] |
+| 9 | Activation gives node-monitor events | it does not [R node_monitor.rs:1-5]; the server posts `Rescan` (§3.6.1) |
+| 11 | The background flag | `B_BACKGROUND_APP` = `0x4` [V headers/os/app/Roster.h:35], tested at [V src/apps/deskbar/BarApp.cpp:903] |
+| 15 | Icons, PNG and `TryExec` on the hosts | Koan uses an absolute `Icon` [V Koan DesktopEntry.cpp:1031-1035] and honours `TryExec`; on Vitruvian the menu goes through `vos-desktop-sync`, which takes the icon from `Icon=` and does not read `TryExec` (§2.6); both have a PNG translator (§2.7) |
+| 16 | A desktop-entry launch reaches the running instance | on Koan only with `SingleMainWindow=true` [V Koan Roster.cpp:174-178]; on Vitruvian a single-launch second instance forwards [V Vitruvian Application.cpp:482-505]; the front end also forwards by itself (§3.6.4) |
 
 ## 7. Questions for the owner
 
-1. **Dependencies:** none are needed. FNV-1a, the record codec and the
-   policy parser are in-tree code; the host side uses only host APIs.
-   Confirm that the host's Translation Kit for PNG output counts as a host
-   API, not a dependency.
+1. **Dependencies:** none are needed. FNV-1a, the record codec, the
+   policy parser and the helper's PNG writer are in-tree code; the host
+   side uses only host APIs. Confirm that the host's PNG translator
+   counts as a host API, not a dependency.
 2. **One running prefix at a time** per user, switching by stop and
    start (§3.2). Or should two prefixes run at once, each with its own
    runtime directory?
 3. **`shell = guest` in seamless mode:** allow it (the guest Deskbar
    shown as a sandbox window, the desktop always refused), or allow
    `shell = guest` only in the whole-desktop mode?
-4. **Which guest categories** go to the host Deskbar by default: all, or
-   all but "Desktop applets" and "Preferences"?
+4. **Which guest categories to export.** Neither host's menu can group
+   these entries: Koan's mounted list is flat, and on Vitruvian every
+   launcher lands in Applications. The default leaves out "Desktop
+   applets" and "Preferences" to keep the list short. Keep that, export
+   all, or only "Applications"?
 5. **System Updater in the sandbox:** disabled in `shell = host` (§3.5.2).
    Should guest system updates be offered by the front end instead?
-6. **Vitruvian icons:** its "Installed applications" submenu shows no
-   icons. Accept that, or also write NetPlus-style entries on Vitruvian
-   (a second mechanism)?
-7. **Duplicate names across prefixes** show the same `Name` with the
-   prefix label in the comment, keeping the decided `Title (Sandbox)`
-   format. Or should the label be part of the suffix, for example
-   `Title (Sandbox: work)`?
+6. **The Vitruvian root step** (§3.6.3, option A):
+   - agree to a PlanetDepot root helper and polkit action in PlanetDepot's
+     Vitruvian package, with no change to the Vitruvian tree;
+   - the polkit default: `allow_active` without a password (entries
+     update silently), or `auth_self` (a password prompt on each batch);
+   - accept that sandbox entries are visible to every local user, since
+     `/system/data/deskbar/menu/Applications` is shared;
+   - add a lock to `vos-desktop-sync` (a Vitruvian change), so that a
+     helper run and a dpkg trigger run cannot race on its manifest?
+7. **Duplicate names across prefixes:** both hosts show the same name
+   once or twice with nothing to tell them apart (the label goes in
+   `Comment`, which neither menu shows), and on Vitruvian only the first
+   gets a launcher. Keep `Title (Sandbox)`, or put the label in the
+   suffix, for example `Title (Sandbox: work)`?
 8. **The gallery:** thumbnails with live view on demand (§3.7.3), or a
    live grid as one bridged guest window, whose labels inside would then
    be guest-drawn and untrusted?
@@ -1405,3 +1881,8 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
     (host-drawn from its thumbnail), or stay in the applet's menu?
 11. **Headless sessions** (no back-end): `shell = host` as well, so that
     no Tracker runs unseen?
+12. **Per-application "hide from Deskbar":** revision 1 showed such a
+    control with nothing behind it; it is gone. Should it come back, as a
+    per-prefix list of tokens in the store?
+13. **Kernels before 6.5** get no control socket (§3.4.2). Acceptable,
+    given the hosts' kernels?
