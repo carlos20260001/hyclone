@@ -1,6 +1,17 @@
 # The PlanetDepot front end: settings, a control socket, host Deskbar entries, and no second shell
 
-- **Status:** design, revision 2 (2026-12-27). No production code yet.
+- **Status:** design, revision 3 (2026-12-27). No production code yet.
+- **Revision 3** answers two re-reviews of revision 2, all in the
+  Vitruvian entry path (§2.6, §3.6.3, §3.6.4, F5b):
+  - a second click on an entry now starts a short-lived launcher that is
+    never the front end, so it is never "already running";
+  - the root helper applies the title sanitizer and the suffix itself,
+    and refuses `\`, `;` and a leading `-` in names;
+  - concurrent runs of `vos-desktop-sync` need a lock in the script, a
+    change to the Vitruvian tree;
+  - `pkexec` and `polkitd` become dependencies of PlanetDepot's Vitruvian
+    package;
+  - the entries also show in "Installed applications".
 - **Revision 2** answers two reviews of revision 1:
   - the control socket: what peer credentials prove when a descriptor is
     passed, no ancillary data, `SO_PEERPIDFD` required, bind then
@@ -348,7 +359,8 @@ Applications menu's launchers from desktop entries.
   [V Vitruvian data/debian/triggers:3-5], so they fire only on package
   operations, never for a file a user process writes there; and at boot
   through `vos-desktop-sync.service`, a oneshot whose `ExecCondition`
-  runs `--check` to see whether icons were left pending
+  runs `--check`, which succeeds when icons were left pending or when a
+  signature in the manifest is missing from the MIME database
   [V Vitruvian data/systemd/vos-desktop-sync.service:5-8;
   data/libexec/vos-desktop-sync:29-40], enabled by `postinst`
   [V postinst:179].
@@ -401,16 +413,39 @@ Applications menu's launchers from desktop entries.
 - **Removal:** launchers of earlier runs that are gone are removed, with
   their signatures [V vos-desktop-sync:277-290]. The manifest is
   rewritten on every run [V vos-desktop-sync:240-241, 292].
-- **No lock** is taken by the script; two runs at once share its state
-  directory [V vos-desktop-sync:42-46, 292].
+- **No lock** is taken by the script, and it always exits 0
+  [V vos-desktop-sync:299]. Two runs at once (a dpkg trigger, the boot
+  service, another caller) share its state files: the temporary icon
+  files it deletes at start, the flags file, the `.raw` icon files and
+  `manifest.out` [V vos-desktop-sync:44, 130, 140, 240-241]. One run's
+  stale-entry loop can then remove the launchers and signatures the other
+  just made [V vos-desktop-sync:277-290], or leave an entry that is never
+  updated because its launcher looks foreign [V vos-desktop-sync:206-207].
+- **Its parser takes values literally:** it splits each line at the
+  first `=` and never undoes desktop-entry escapes
+  [V vos-desktop-sync:160-184], and it passes names to `awk -v`, which
+  interprets backslashes [V vos-desktop-sync:55-57, 244].
 - **Also in that tree:**
   - Deskbar's "Installed applications" submenu lists desktop entries
     from `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`, as plain items with no
     icon, unsorted, skipping symlinked entries
     [V Vitruvian src/apps/deskbar/DeskbarMenu.cpp:285-311;
-    src/kits/app/DesktopEntryScanner.cpp:53-90, 110-118]. Whether the
-    entries in `/usr/local/share/applications` therefore show twice, as
-    every packaged application's would, is **to verify**.
+    src/kits/app/DesktopEntryScanner.cpp:53-90, 110-118]. The session
+    sets `XDG_DATA_DIRS` to `/system/data:/usr/local/share:/usr/share`
+    [V Vitruvian src/servers/janus_session/janus_session.cpp:662], so
+    every entry in `/usr/local/share/applications` also shows there,
+    and is started from there with `posix_spawnp`, not through the roster
+    [V Vitruvian src/kits/app/DesktopEntryLauncher.cpp:85-180].
+  - **The roster and argv-only applications.** When a single-launch
+    application is already running, the roster sends it no message at
+    all if it is argv-only [V Vitruvian src/kits/app/Roster.cpp:2198-2212].
+    A pre-registered application keeps the flags the launcher registered
+    unless its constructor passes flags of its own; its signature is
+    corrected to its own [V Vitruvian src/kits/app/Application.cpp:420-422,
+    453-470].
+  - **polkit on the image:** only the live-session package depends on
+    `polkitd` (and `sudo`), and it is purged from installed systems; no
+    package depends on `pkexec` [V Vitruvian build/packages.cmake:272-277].
   - A second instance of a single-launch application sends its
     arguments to the running one as `B_ARGV_RECEIVED`
     [V Vitruvian src/kits/app/Application.cpp:482-505].
@@ -1175,17 +1210,19 @@ not in the bridge's allow-lists, nor are floating-all feels (display
 | Signature | `application/x-vnd.vos-x-<desktop file ID>`, on the resolved program | `application/x-vnd.xdg-<desktop file ID>` |
 | `Exec` arguments | dropped: only the program is kept | used |
 | `TryExec` | not read | honoured |
-| Reaching the running front end | the launcher is single-launch, argv-only; the front end forwards | only with `SingleMainWindow=true`; the front end forwards |
+| Reaching the running front end | through `pd-launch` and the launch socket (§3.6.4) | `SingleMainWindow=true`, and the front end forwards |
 | Privilege to add an entry | root | none |
 
 Neither host groups entries, so categories only choose what is exported
 (`deskbar.categories`), and every entry's name ends in ` (Sandbox)`.
 
-**Validation and escaping, both hosts.** No value may contain a C0 or C1
-control (newline and carriage return included), a NUL, or invalid UTF-8.
-The desktop-entry escapes are then applied (`\` written as `\\`, `;` as
-`\;`). A value that fails is not written; the entry is skipped, logged
-once.
+**Validation, both hosts.** No value may contain a C0 or C1 control
+(newline and carriage return included), a NUL, or invalid UTF-8. On Koan
+the desktop-entry escapes are then applied (`\` written as `\\`, `;` as
+`\;`). On Vitruvian nothing is escaped, because `vos-desktop-sync` reads
+values literally (§2.6): a name with `\`, `;` or a leading `-` is
+refused instead. A value that fails is not written; the entry is
+skipped, logged once.
 
 - **`Name`:** the sanitized guest name (§3.4.7) plus ` (Sandbox)`. It has
   no `/` and does not start with `.`, and it is at most 210 bytes, so
@@ -1263,48 +1300,67 @@ X-PlanetDepot-Token=<token>
 
 `vos-desktop-sync` reads only system directories, runs only as root, and
 keeps only the program of each `Exec` line (§2.6). So each guest
-application needs **its own program file**, at a unique path, that starts
-the front end with that application's token without arguments; that file
-gets its own signature, icon and launcher. And a root step is needed to
-write it and to run the script.
+application needs **its own program file**, at a unique path, that hands
+that application's token on without arguments; that file gets its own
+signature, icon and launcher. A root step is needed to write it and to
+run the script.
 
 **The options weighed:**
 
-| Option | Root code | Root input | Vitruvian tree change |
+| Option | Root code | Root input | Changes outside PlanetDepot |
 |---|---|---|---|
-| **A. A PlanetDepot root helper, `pd-menu-helper`, started with `pkexec` under its own polkit action** | one small helper | fixed records on standard input: validated names and raw pixels | none: the helper and its polkit action ship in PlanetDepot's Vitruvian package; the script is run as it is |
-| B. `vos-desktop-sync` extended to scan a PlanetDepot directory | the script, longer | desktop files written by a user process, parsed by root's `awk`, with `Icon=` paths that root's `iconraw` decodes | yes, the script |
-| C. A systemd path unit and a root service reading a per-user spool | a new service | files written by a user process | yes, units in the packaging |
+| **A. A PlanetDepot root helper, `pd-menu-helper`, started with `pkexec` under its own polkit action** | one small helper | fixed records on standard input: guest name parts and raw pixels, sanitized and validated by the helper | a lock in `vos-desktop-sync`; `pkexec` and `polkitd` on installed systems |
+| B. `vos-desktop-sync` extended to scan a PlanetDepot directory | the script, longer | desktop files written by a user process, parsed by root's `awk`, with `Icon=` paths that root's `iconraw` decodes | the script, and its lock |
+| C. A systemd path unit and a root service reading a per-user spool | a new service | files written by a user process | units in the packaging, the lock |
+| D. A root service on a socket unit, checking `SO_PEERCRED` | a small helper and a listener | the same records as A | the lock; no polkit |
 
-**Option A is chosen:** it has the least root code, and it is the only
-one where root never parses a file or decodes an image a user process
-made. It follows the pattern K2 already plans for its package helper
-[R docs/goals/specs/K2-haikudepot.md:13-21]. It adds a root
-helper and a polkit action to PlanetDepot's Vitruvian package, and the
-menu it feeds is shared by all users; it waits for Q6.
+**Option A is chosen:** root never parses a file or decodes an image a
+user process made, and the helper runs only when asked. It follows the
+pattern K2 plans for its package helper
+[R docs/goals/specs/K2-haikudepot.md:13-21]. D avoids `pkexec` but adds
+a root listener that runs all the time. A adds a root helper, a polkit
+action and two package dependencies, and its menu is shared by all
+users; it waits for Q6.
+
+**The script needs a lock first.** The helper, a dpkg trigger and the
+boot service can run the script at the same time, and concurrent runs
+corrupt each other's state (§2.6). F5b therefore starts with a change to
+the Vitruvian tree: `vos-desktop-sync` holds an exclusive lock on a file
+in its state directory for its whole run, so runs queue instead of
+overlapping. That change waits for Q6. The fallback, the helper holding
+dpkg's frontend lock while it runs the script, would exclude trigger runs
+but not the boot service, and is untested.
 
 **The helper's contract:**
 
 - **Started** by the front end as `pkexec /usr/libexec/pd-menu-helper
   apply` with the polkit action `org.planetdepot.menu.apply` [A: the
-  action's default, `allow_active`, is §7 Q6]. The caller's uid is taken
-  from polkit (`PKEXEC_UID`), never from the input.
+  action's default is Q6]. The caller's uid is taken from polkit
+  (`PKEXEC_UID`), never from the input. Any process the user runs can
+  start the helper, so it trusts nothing the front end did.
 - **Input:** fixed binary records on standard input, the same framing as
   §3.4.3, at most 600 records and 40 MiB in one run: `Begin(prefix id)`,
-  then per entry `Upsert(token, name, pixels 16, 32 and 128)` or
-  `Remove(token)`, or one `RemovePrefix(prefix id)`, then `End`. The
-  helper re-validates every field as §3.4.7 does, and refuses the whole
-  run on any malformed record.
+  then per entry `Upsert(token, name part, pixels 16, 32 and 128)` or
+  `Remove(token)`, or one `RemovePrefix(prefix id)`, then `End`. A
+  malformed record refuses the whole run.
+- **The helper sanitizes names itself.** It is Rust and links the one
+  title sanitizer of display §6.5 (`hyclone-display-proto`): it strips
+  invisible characters and "Sandbox" lookalikes from the name part, cuts
+  it to 64 characters and 200 bytes, refuses `/`, `\`, `;`, a leading `.`
+  or `-`, and appends ` (Sandbox)` itself. So an entry in every user's
+  menu, and its type in the system MIME database, always carries the
+  suffix, however the helper was started; a guest or a user cannot make
+  it name an entry plain "Terminal".
 - **What it writes, all root-owned, all only when the bytes differ,**
   each through a directory descriptor with `O_NOFOLLOW` and an exclusive
   temporary file renamed into place, as on Koan:
   - **the program file** `/var/lib/planetdepot/launchers/<uid>/<prefix
-    id>-<token>`, mode `0755`: a two-line shell script that execs the
-    installed front end with `--launch <prefix id>:<token>`. It holds only
-    the front end's fixed installed path and hexadecimal numbers. Its
-    path is outside `/system/`, it is a regular file reached by an
-    absolute path, and it is not one of the interpreters the script
-    treats specially, so `vos-desktop-sync` keeps it as the program
+    id>-<token>`, mode `0755`: a two-line shell script that execs
+    `/usr/libexec/pd-launch <prefix id>:<token>` (§3.6.4). It holds only
+    that fixed path and hexadecimal numbers. Its path is outside
+    `/system/`, it is a regular file reached by an absolute path, and it
+    is not one of the interpreters the script treats specially, so
+    `vos-desktop-sync` keeps it as the program
     [V vos-desktop-sync:107-125, 199-201, 211];
   - **the icon** `/var/lib/planetdepot/icons/<uid>/<prefix id>-<token>.png`:
     a PNG the helper itself encodes from the 128-pixel raw pixels, with a
@@ -1313,13 +1369,10 @@ menu it feeds is shared by all users; it waits for Q6.
     depends on guest data;
   - **the desktop entry**
     `/usr/local/share/applications/planetdepot-<uid>-<prefix id>-<token>.desktop`,
-    with `Type=Application`, the validated `Name`, `Exec=` the program
+    with `Type=Application`, the sanitized `Name`, `Exec=` the program
     file's path alone, and `Icon=` the icon's absolute path.
-- **Then it runs `/usr/libexec/vos-desktop-sync`** once, under a lock
-  the helper holds for the run, and only if something changed. The
-  script takes no lock of its own (§2.6), so a dpkg trigger run at the
-  same moment can race with it [A: whether to add a lock to the script,
-  a Vitruvian change, is §7 Q6].
+- **Then it runs `/usr/libexec/vos-desktop-sync`** once, only if
+  something changed; the script's own lock serializes it with other runs.
 - **What root then decodes:** `iconraw` reads only the helper's own PNG
   [V vos-desktop-sync:97-105, 267], and the script's `awk` parses only
   the helper's own desktop file. No image or text a user process wrote
@@ -1328,11 +1381,11 @@ menu it feeds is shared by all users; it waits for Q6.
   in `/system/data/deskbar/menu/Applications`, a symlink to the program
   file [V vos-desktop-sync:191, 229-231]; the signature
   `application/x-vnd.vos-x-planetdepot-<uid>-<prefix id>-<token>`
-  (lower-cased, under 100 bytes) and flags argv-only and single-launch
-  on the program file [V vos-desktop-sync:128-133, 234;
-  XClientAttach.cpp:411-463]; and its icon, from the helper's PNG.
-  Each application has its own program file, so its own signature and
-  icon.
+  (the desktop file ID lower-cased, under 100 bytes) and the flags
+  argv-only and single-launch on the program file
+  [V vos-desktop-sync:128-133, 234; XClientAttach.cpp:411-463]; and its
+  icon, from the helper's PNG. Each application has its own program
+  file, so its own signature and icon.
 - **Name collisions:** the first entry with a name wins, and names taken
   by anything outside the script's manifest are left alone
   [V vos-desktop-sync:203-208]. A guest application named like another
@@ -1346,9 +1399,15 @@ menu it feeds is shared by all users; it waits for Q6.
   gone [V vos-desktop-sync:277-290]. The package's removal script deletes
   every file of the helper and runs the script once.
 - **Visible to every user:** `/system/data/deskbar/menu/Applications` is
-  the system menu. Another user who starts the entry runs the program
-  file as themselves; their front end has no such prefix and shows a
-  notice. The names are therefore visible to all local users (§7 Q6).
+  the system menu. Another user who starts the entry reaches their own
+  front end, which has no such prefix and shows a notice. The names are
+  visible to all local users (Q6).
+- **Shown twice:** the same desktop entries also appear in Deskbar's
+  "Installed applications" submenu (§2.6). Started from there, the entry
+  runs the program file with `posix_spawnp`, which reaches `pd-launch`
+  the same way, so both work. Hiding them there with `NoDisplay` would
+  hide them from `vos-desktop-sync` too [V vos-desktop-sync:173], so they
+  stay (Q6).
 
 **Write caps, both hosts,** since the guest's debounce cannot be relied
 on (§3.6.1):
@@ -1377,25 +1436,44 @@ none.
 
 #### 3.6.4 Launching
 
-1. **Koan:** the roster runs `<own path> --launch <prefix>:<token>`
-   from the entry. **Vitruvian:** Deskbar starts the program file, a
-   single-launch, argv-only application, which execs the front end with
-   the same arguments [A: the roster starts a shell-script program file
-   through its launcher symlink; check in F5b].
-2. **One instance:** when started with `--launch` while another
-   PlanetDepot of the same user runs, the front end sends its arguments
-   to that instance by `BMessenger` and quits. This works on both hosts
-   whatever flags the launcher registered, including the program file's
-   signature on Vitruvian [A: the front end registers under its own
-   signature when the roster pre-registered it under the program file's;
-   check in F5b]. On Vitruvian a single-launch application's second
-   instance also forwards by itself [V Vitruvian Application.cpp:482-505].
-3. The front end sends `Launch`, starting the prefix first if needed
-   (§3.4.5).
-4. The server posts it to `pd_deskbar`'s port; `pd_deskbar` looks the
-   token up in its own table and launches the entry with the guest
-   roster. The token never maps to a host path; the worst a forged
-   `Launch` does is start a guest application inside the guest.
+- **Koan:** the roster runs `<own path> --launch <prefix>:<token>` from
+  the entry, as a single-launch application (`SingleMainWindow=true`).
+  When started with `--launch` while another PlanetDepot of the same user
+  runs, the front end sends its arguments to that instance by
+  `BMessenger` and quits.
+- **Vitruvian: a launcher that is never the front end.** The roster
+  starts the program file under its own signature with the flags
+  argv-only and single-launch (§2.6), pre-registering that process. Had
+  the program file exec'd the front end, the front end would keep those
+  flags, and a second click on the same entry would find it "already
+  running" and, being argv-only, send it nothing
+  [V Vitruvian Roster.cpp:2198-2212; Application.cpp:453-470]. So:
+  1. the program file execs `/usr/libexec/pd-launch <prefix>:<token>`, a
+     small C program that never creates a `BApplication`, so its
+     registration is never completed;
+  2. `pd-launch` connects to the front end's launch socket,
+     `$XDG_RUNTIME_DIR/planetdepot/launch.sock` (a `0700` directory,
+     created and checked as `control/` is, §3.4.1), sends one fixed
+     record (prefix id, token), and exits, within 100 ms;
+  3. if nothing listens there, it starts the front end with
+     `posix_spawn` (`<front end> --launch <prefix>:<token>`), detached,
+     and exits; started that way, the front end registers itself, under
+     its own signature and flags;
+  4. when `pd-launch` exits, the registrar drops its pre-registration
+     [A: through its pid watcher, Vitruvian
+     src/servers/registrar/TRoster.cpp:1295-1305, 1346 ff.; check in
+     F5b], so the next click on the same entry starts a new `pd-launch`.
+
+  A click during the few milliseconds that `pd-launch` runs is lost. The
+  launch socket carries only prefix ids and tokens, which the front end
+  checks against its tables; a forged record can only start a guest
+  application that is already in the menu.
+- **Then, on both hosts:** the front end sends `Launch`, starting the
+  prefix first if needed (§3.4.5). The server posts it to `pd_deskbar`'s
+  port; `pd_deskbar` looks the token up in its own table and launches the
+  entry with the guest roster. The token never maps to a host path; the
+  worst a forged `Launch` does is start a guest application inside the
+  guest.
 
 ### 3.7 Replicants: a guest shelf host, a gallery and an applet
 
@@ -1711,12 +1789,19 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
   - Done when the tests and the QEMU check pass.
 - **F5b: Vitruvian entries through the root helper** (waits for
   Q6).
-  - `pd-menu-helper`, its polkit action and packaging; the front end's
-    batching; the launch path through the program file.
+  - First, in the Vitruvian tree: the lock in `vos-desktop-sync`, with a
+    test that starts two runs at once on a populated state directory and
+    checks that every launcher and signature survives.
+  - Then `pd-menu-helper`, `pd-launch`, the polkit action and packaging
+    (with `pkexec` and `polkitd`); the front end's batching and launch
+    socket.
   - Tests first, on the helper alone (run as root in a container):
-    malformed records, 601 records, an oversized pixel array, a name with
-    a newline, a tab, `/` or a leading `.`, a 300-byte name, and a uid
-    over its 512 entries are each refused as a whole run; planted links,
+    malformed records, 601 records, an oversized pixel array, a name
+    with a newline, a tab, `/`, `\`, `;`, a leading `.` or `-`, a 300-byte
+    name, and a uid over its 512 entries are each refused as a whole
+    run; a name part with "Sandbox" lookalikes or a bidirectional
+    override comes out sanitized and with the suffix, whoever starts the
+    helper; planted links,
     FIFOs and directories at every path it writes are never followed or
     written through; its PNG for random pixels has the fixed layout
     (golden structure); a repeated run with the same input changes no
@@ -1725,7 +1810,10 @@ M1b (a screen for the stand-ins' app_server); F8 needs M5; F9 needs M4.
     `<name> (Sandbox)` with its own icon and signature, two guest apps get
     two different signatures, both start the right guest app with
     PlanetDepot running and not running, and removal removes the
-    launcher; `iconraw` is never started on a file outside
+    launcher; **clicking the same entry twice, ten times in a row, with
+    PlanetDepot running and not running, launches the guest app each
+    time** (no click after `pd-launch` has exited is lost); the entry
+    also starts from "Installed applications"; `iconraw` is never started on a file outside
     `/var/lib/planetdepot/icons` (checked by a process audit during the
     test).
   - Done when the tests and the QEMU check pass.
@@ -1817,8 +1905,10 @@ Still open:
 | 21 | K1 delivers `/usr/bin/hyclone` and the user units | F0 |
 | 22 | M4's mount view can give guests `server.sock` without `control/` | M4, F9 |
 | 23 | Connecting to the control socket relative to a directory descriptor on both hosts' C library | F4 |
-| 24 | Vitruvian: the roster starts a shell-script program file through its launcher symlink; the front end registers under its own signature when pre-registered under the program file's | F5b |
-| 25 | Vitruvian: whether entries in `/usr/local/share/applications` also show in "Installed applications" | F5b |
+| 24 | Vitruvian: the roster starts a shell-script program file through its launcher symlink | F5b |
+| 26 | Vitruvian: the registrar drops a pre-registration whose process exits without registering | F5b |
+| 27 | Vitruvian: who may write `/usr/local/share/applications` on the target image (a group-writable directory would let its members plant entries that root's script processes) | F5b |
+| 28 | Holding dpkg's frontend lock excludes trigger runs of `vos-desktop-sync` (the fallback to the script's own lock) | F5b |
 
 Settled since revision 1 (numbers as in revision 1):
 
@@ -1834,14 +1924,17 @@ Settled since revision 1 (numbers as in revision 1):
 | 9 | Activation gives node-monitor events | it does not [R node_monitor.rs:1-5]; the server posts `Rescan` (§3.6.1) |
 | 11 | The background flag | `B_BACKGROUND_APP` = `0x4` [V headers/os/app/Roster.h:35], tested at [V src/apps/deskbar/BarApp.cpp:903] |
 | 15 | Icons, PNG and `TryExec` on the hosts | Koan uses an absolute `Icon` [V Koan DesktopEntry.cpp:1031-1035] and honours `TryExec`; on Vitruvian the menu goes through `vos-desktop-sync`, which takes the icon from `Icon=` and does not read `TryExec` (§2.6); both have a PNG translator (§2.7) |
-| 16 | A desktop-entry launch reaches the running instance | on Koan only with `SingleMainWindow=true` [V Koan Roster.cpp:174-178]; on Vitruvian a single-launch second instance forwards [V Vitruvian Application.cpp:482-505]; the front end also forwards by itself (§3.6.4) |
+| 25 | Vitruvian: entries in `/usr/local/share/applications` also show in "Installed applications" | yes: the session's `XDG_DATA_DIRS` includes `/usr/local/share` [V Vitruvian janus_session.cpp:662] (§3.6.3) |
+| 16 | A desktop-entry launch reaches the running instance | on Koan only with `SingleMainWindow=true` [V Koan Roster.cpp:174-178]; on Vitruvian not through the front end, because a pre-registered argv-only application gets no second message [V Vitruvian Roster.cpp:2198-2212]; hence `pd-launch` (§3.6.4) |
 
 ## 7. Questions for the owner
 
-1. **Dependencies:** none are needed. FNV-1a, the record codec, the
-   policy parser and the helper's PNG writer are in-tree code; the host
-   side uses only host APIs. Confirm that the host's PNG translator
-   counts as a host API, not a dependency.
+1. **Dependencies:** no new crates: FNV-1a, the record codec, the policy
+   parser and the helper's PNG writer are in-tree code. On Vitruvian,
+   PlanetDepot's package would depend on `pkexec` and `polkitd`, which
+   installed systems do not have today (§2.6). Accept those, or prefer
+   option D (a root socket service, no polkit)? And does the host's PNG
+   translator count as a host API?
 2. **One running prefix at a time** per user, switching by stop and
    start (§3.2). Or should two prefixes run at once, each with its own
    runtime directory?
@@ -1857,13 +1950,15 @@ Settled since revision 1 (numbers as in revision 1):
    Should guest system updates be offered by the front end instead?
 6. **The Vitruvian root step** (§3.6.3, option A):
    - agree to a PlanetDepot root helper and polkit action in PlanetDepot's
-     Vitruvian package, with no change to the Vitruvian tree;
+     Vitruvian package;
+   - agree to the one change in the Vitruvian tree: a lock in
+     `vos-desktop-sync`, so that concurrent runs cannot remove each
+     other's launchers;
    - the polkit default: `allow_active` without a password (entries
      update silently), or `auth_self` (a password prompt on each batch);
    - accept that sandbox entries are visible to every local user, since
      `/system/data/deskbar/menu/Applications` is shared;
-   - add a lock to `vos-desktop-sync` (a Vitruvian change), so that a
-     helper run and a dpkg trigger run cannot race on its manifest?
+   - accept that the entries also show in "Installed applications"?
 7. **Duplicate names across prefixes:** both hosts show the same name
    once or twice with nothing to tell them apart (the label goes in
    `Comment`, which neither menu shows), and on Vitruvian only the first
