@@ -35,6 +35,11 @@ send_data: unknown thread => 0xffffffff80001100
 # B_BAD_ADDRESS.
 send_data: 64 KiB + 1 at a bad address => 0xffffffff80001301
 send_data: bad address => 0xffffffff80001301
+#
+# thread.cpp:_user_send_data checks the address (buffer != NULL &&
+# !IS_USER_ADDRESS(buffer)) before send_data_etc looks at the size:
+# B_BAD_ADDRESS, even for an empty message.
+send_data: address 0x1, size 0 => 0xffffffff80001301
 send_data: to itself, empty => 0x0
 receive_data: from itself => 0x3 from main
 receive_data: bad buffer => 0xffffffff80001301

@@ -43,7 +43,10 @@
 //! - `suspend_thread` on the caller really suspends it: the following
 //!   `wait_for_resume` waits for `resume_thread`, as the loader's debugger
 //!   support expects. The C++ server only sets the reported state, so the
-//!   wait returned at once.
+//!   wait returned at once. Another thread is stopped through its handle
+//!   ([`hyclone_proto::stop`]); the C++ server refused with `ENOSYS`.
+//! - The team and thread walks, `set_thread_priority` and `send_data`'s
+//!   address check follow the kernel (each function cites it).
 //! - The waits end with `B_BAD_THREAD_ID` / `B_BAD_TEAM_ID` when the thread
 //!   or team is removed; `block_thread` in the C++ server waited on.
 //! - `get_team_info` reports the server's own thread and image counts
@@ -56,25 +59,36 @@
 //!   notifications (`TEAM_ADDED`, `THREAD_NAME_CHANGED`, ...) in `notify`
 //!   (R2f).
 
-use std::{mem::offset_of, sync::Arc, time::Duration};
+use std::{
+    mem::offset_of,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use haiku_abi::{
-    B_ABSOLUTE_TIMEOUT, B_CURRENT_TEAM, B_IDLE_PRIORITY, B_REAL_TIME_PRIORITY, B_RELATIVE_TIMEOUT,
-    B_SYSTEM_TEAM, B_TIMEOUT_REAL_TIME_BASE, B_URGENT_DISPLAY_PRIORITY,
+    B_ABSOLUTE_TIMEOUT, B_CURRENT_TEAM, B_LOWEST_ACTIVE_PRIORITY, B_REAL_TIME_PRIORITY,
+    B_RELATIVE_TIMEOUT, B_SYSTEM_TEAM, B_TIMEOUT_REAL_TIME_BASE, B_URGENT_DISPLAY_PRIORITY,
     haiku_thread_state_B_THREAD_SUSPENDED,
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
     Calls, IdTable, Interruptible, MAX_NAME, Mail, RateLimit, Status, Team, TeamId, TeamInfo,
-    Teams, ThreadEvents, ThreadId, Timeout, Wait,
+    Teams, Thread, ThreadEvents, ThreadId, Timeout, Wait,
 };
-use hyclone_proto::ServercallId;
+use hyclone_proto::{
+    ServercallId,
+    stop::{self, Order},
+};
 use hyclone_vfs::UserMap;
 
 use crate::{
     guest::{self, Process},
     image,
     ipc::{Orphans, caller, int, size, uint, write},
+    requests::request_signal,
     server::{Connection, Server},
     sys::{self, Policy},
     thread_info::ThreadInfo,
@@ -141,9 +155,9 @@ pub(crate) fn dispatch(
         C::RegisterThreadInfo => done(register_thread_info(server, (pid, tid), a1)),
         C::GetNextThreadInfo => done(get_next_thread_info(server, pid, int(a1), a2, a3)),
         C::RenameThread => done(rename_thread(server, pid, int(a1), a2, a3)),
-        C::SetThreadPriority => done(set_thread_priority(server, int(a1), int(a2))),
-        C::SuspendThread => done(suspend_thread(server, tid, int(a1))),
-        C::ResumeThread => done(thread_events(server, int(a1)).map(|events| events.resume())),
+        C::SetThreadPriority => set_thread_priority(server, pid, int(a1), int(a2)),
+        C::SuspendThread => done(suspend_thread(server, (pid, tid), int(a1))),
+        C::ResumeThread => done(resume_thread(server, pid, int(a1))),
         C::WaitForResume => {
             done(thread_events(server, tid).and_then(|events| events.wait_for_resume(by_kill)))
         }
@@ -200,8 +214,12 @@ const _: () = {
 unsafe impl Plain for TeamInfoAbi {}
 
 impl TeamInfoAbi {
-    /// What a team reports: what it registered, with the server's own id
-    /// and counts of its threads that have not ended and of its images.
+    /// What a team reports: what it registered, with the server's own id,
+    /// counts of its threads that have not ended and of its images, and
+    /// the team's effective ids from the server's table
+    /// (`team.cpp:fill_team_info`: `info->uid = team->effective_uid`,
+    /// `info->gid = team->effective_gid`), not the ids its loader
+    /// registered.
     fn of(teams: &Teams, team: &Team) -> Self {
         let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
         let info = &team.info;
@@ -214,8 +232,8 @@ impl TeamInfoAbi {
             debugger_nub_port: info.debugger_nub_port,
             argc: info.argc,
             args: info.args,
-            uid: info.uid,
-            gid: info.gid,
+            uid: team.ids.euid,
+            gid: team.ids.egid,
         }
     }
 
@@ -409,30 +427,45 @@ fn get_team_info(server: &Server, pid: i32, team: i32, address: i64) -> Result<(
     write(&caller(server, pid)?, address, &info)
 }
 
-/// `get_next_team_info`: walks the teams by cookie. Cookie 0 gives the
-/// system team and becomes -2; otherwise the cookie is the last team given.
-/// After the last, -1 is written and `B_BAD_VALUE` returned, and a cookie of
-/// -1 is `B_BAD_VALUE` at once.
+/// [`guest::is_user_address`] for an argument word.
+fn is_user_address(address: i64) -> bool {
+    usize::try_from(address).is_ok_and(guest::is_user_address)
+}
+
+/// `get_next_team_info` (`team.cpp:_user_get_next_team_info` and
+/// `_get_next_team_info`): the team with the lowest id at or above the
+/// cookie (below 1, 1), counting the system team, which is the server's
+/// own process here; the cookie becomes that id + 1. With none left,
+/// `B_BAD_TEAM_ID`, and the cookie is left as it was (the kernel copies it
+/// back only on success).
 fn get_next_team_info(server: &Server, pid: i32, cookie: i64, address: i64) -> Result<(), Status> {
+    if !is_user_address(cookie) || !is_user_address(address) {
+        return Err(Status::BAD_ADDRESS);
+    }
     let process = caller(server, pid)?;
-    let last: i32 = process
+    let slot: i32 = process
         .read(RemotePtr::new(size(cookie)))
         .map_err(|_| Status::BAD_ADDRESS)?;
-    if last == -1 {
-        return Err(Status::BAD_VALUE);
-    }
-    let found = if last == 0 {
-        Some((-2, TeamInfoAbi::system()))
-    } else {
+    // `if (slot < 1) slot = 1;`: a cookie of any size, negative or not,
+    // is a place to start from, never an index.
+    let slot = slot.max(1);
+    let system = i32::try_from(std::process::id()).unwrap_or(i32::MAX);
+    let registered = {
         let teams = server.teams();
+        // `slot - 1` cannot overflow: `slot` is at least 1.
         teams
-            .next_team_after(TeamId(last))
+            .next_team_after(TeamId(slot - 1))
             .map(|team| (team.id().0, TeamInfoAbi::of(&teams, team)))
     };
-    let Some((next, mut info)) = found else {
-        write(&process, cookie, &-1i32)?;
-        return Err(Status::BAD_VALUE);
+    let found = match registered {
+        Some((id, _)) if system >= slot && system < id => Some((system, TeamInfoAbi::system())),
+        None if system >= slot => Some((system, TeamInfoAbi::system())),
+        found => found,
     };
+    let (id, mut info) = found.ok_or(Status::BAD_TEAM_ID)?;
+    // `*cookie = ++slot`: below i32::MAX, as every team id is.
+    let next = id.checked_add(1).ok_or(Status::BAD_TEAM_ID)?;
+    info.team = id;
     info.fill_from_proc(&server.users);
     write(&process, cookie, &next)?;
     write(&process, address, &info)
@@ -483,9 +516,14 @@ fn register_thread_info(
     Ok(())
 }
 
-/// `get_next_thread_info`: walks a team's threads by cookie (the last
-/// thread given; -1 is `B_BAD_VALUE`). After the last, -1 is written and
-/// `B_BAD_VALUE` returned.
+/// `get_next_thread_info` (`thread.cpp:_user_get_next_thread_info` and
+/// `_get_next_thread_info`): the team's thread with the lowest id above the
+/// cookie, which becomes that thread's id. Cookie 0 is the kernel's main
+/// thread, here the team's lowest id, its first thread; a cookie no thread
+/// has (-1 among them) falls back on the next greater id, as the kernel's
+/// does. With none left, `B_BAD_VALUE`, and the cookie is left as it was
+/// (the kernel returns before writing it); an unknown or negative team is
+/// `B_BAD_VALUE` too (`Team::GetAndLock` fails).
 fn get_next_thread_info(
     server: &Server,
     pid: i32,
@@ -493,25 +531,29 @@ fn get_next_thread_info(
     cookie: i64,
     address: i64,
 ) -> Result<(), Status> {
-    let team = team_id(pid, team);
-    if server.teams().team(team).is_none() {
-        return Err(Status::BAD_TEAM_ID);
+    if !is_user_address(cookie) || !is_user_address(address) {
+        return Err(Status::BAD_ADDRESS);
     }
     let process = caller(server, pid)?;
     let last: i32 = process
         .read(RemotePtr::new(size(cookie)))
         .map_err(|_| Status::BAD_ADDRESS)?;
-    if last == -1 {
+    if team < 0 {
         return Err(Status::BAD_VALUE);
     }
-    let found = server.teams().next_thread_of(team, ThreadId(last)).cloned();
-    let Some(thread) = found else {
-        write(&process, cookie, &-1i32)?;
-        return Err(Status::BAD_VALUE);
+    let team = team_id(pid, team);
+    let found = {
+        let teams = server.teams();
+        if teams.team(team).is_none() {
+            return Err(Status::BAD_VALUE);
+        }
+        // `next_thread_of` adds 1 with a check: i32::MAX has no next.
+        teams.next_thread_of(team, ThreadId(last)).cloned()
     };
+    let thread = found.ok_or(Status::BAD_VALUE)?;
+    write(&process, cookie, &thread.id().0)?;
     // /proc is read with no lock held.
-    write(&process, address, &ThreadInfo::of(&thread))?;
-    write(&process, cookie, &thread.id().0)
+    write(&process, address, &ThreadInfo::of(&thread))
 }
 
 /// `rename_thread`: any registered thread, as in the C++ server. The name is
@@ -545,59 +587,231 @@ fn rename_thread(
     Ok(())
 }
 
-/// `set_thread_priority`: up to `B_URGENT_DISPLAY_PRIORITY` a thread runs
-/// under `SCHED_OTHER`; above, under `SCHED_RR`. Without the right to
-/// real-time scheduling (the server has no `CAP_SYS_NICE`; it works only
-/// within `RLIMIT_RTPRIO`), the thread stays on `SCHED_OTHER` and the
-/// priority is still recorded, as the C++ server does.
+/// `thread.cpp:thread_check_permissions` for a call from team `pid` on
+/// `thread`: a thread of the same team, a caller whose team runs as root,
+/// or one with the target's real user. (The kernel team, whose threads no
+/// caller may touch, has no threads here.)
 ///
-/// Linux has no pidfd form of `sched_setscheduler`, so the thread is named
-/// by its tid after the table found it live. Between that check and the
-/// call, the thread could end and its tid could name another thread; but
-/// Linux hands tids out in a cycle (`alloc_pid`, `idr_alloc_cyclic`), so
-/// the tid names another thread only once the whole cycle (`pid_max`) has
-/// wrapped in that one system call's time. Having the thread set its own
-/// policy (`sched_setscheduler(0, …)`) on a request through its handle
-/// would close even that, and is not done: the kernel's
-/// `thread.cpp:thread_set_thread_priority` acts on the thread without its
-/// help, while a request waits for the thread to run its handler, so a
-/// thread that is stopped, suspended or has the request signal blocked
-/// would cost the caller the request timeout and a `B_TIMED_OUT` the
-/// kernel never answers here; and both loaders would need a new request.
-fn set_thread_priority(server: &Server, tid: i32, priority: i32) -> Result<(), Status> {
-    if server.teams().thread(ThreadId(tid)).is_none() {
-        return Err(Status::BAD_THREAD_ID);
-    }
-    if !(B_IDLE_PRIORITY..=B_REAL_TIME_PRIORITY).contains(&priority) {
-        return Err(Status::BAD_VALUE);
-    }
-    let policy = if priority <= B_URGENT_DISPLAY_PRIORITY {
-        Policy::Other
+/// # Errors
+///
+/// `B_NOT_ALLOWED`; `B_BAD_THREAD_ID` when the thread's team is gone;
+/// `B_BAD_VALUE` when the caller's is.
+fn check_permissions(teams: &Teams, pid: i32, thread: &Thread) -> Result<(), Status> {
+    let target = teams.team(thread.team()).ok_or(Status::BAD_THREAD_ID)?;
+    let caller = teams.team(TeamId(pid)).ok_or(Status::BAD_VALUE)?;
+    let allowed =
+        target.id() == caller.id() || caller.ids.euid == 0 || target.ids.uid == caller.ids.uid;
+    if allowed {
+        Ok(())
     } else {
-        Policy::RoundRobin(priority - B_URGENT_DISPLAY_PRIORITY)
-    };
-    if let Err(error) = guest::set_scheduler(server, tid, policy) {
-        let refused = error.raw_os_error() == Some(libc::EPERM);
-        if !(refused && matches!(policy, Policy::RoundRobin(_))) {
-            return Err(Status::NOT_ALLOWED);
-        }
-        guest::set_scheduler(server, tid, Policy::Other).map_err(|_| Status::NOT_ALLOWED)?;
+        Err(Status::NOT_ALLOWED)
     }
-    if let Some(thread) = server.teams().thread_mut(ThreadId(tid)) {
-        thread.priority = priority;
-    }
-    Ok(())
 }
 
-/// `suspend_thread`: only the calling thread itself, as in the C++ server
-/// (`ENOSYS` for another); its next `wait_for_resume` waits.
-fn suspend_thread(server: &Server, caller_tid: i32, tid: i32) -> Result<(), Status> {
-    let events = thread_events(server, tid)?;
-    if tid != caller_tid {
-        return Err(Status::NOT_IMPLEMENTED);
+/// `THREAD_MIN_SET_PRIORITY` and `THREAD_MAX_SET_PRIORITY`
+/// (`thread_types.h`): `B_LOWEST_ACTIVE_PRIORITY` and
+/// `B_REAL_TIME_PRIORITY`.
+const PRIORITIES: std::ops::RangeInclusive<i32> = B_LOWEST_ACTIVE_PRIORITY..=B_REAL_TIME_PRIORITY;
+
+/// The highest `SCHED_RR` priority Linux has (`sched_get_priority_max`).
+const LINUX_RR_MAX: i32 = 99;
+
+/// The Linux scheduling of a thread at `priority` (already within
+/// [`PRIORITIES`]) whose process may use real-time priorities up to
+/// `rt_limit` (its soft `RLIMIT_RTPRIO`):
+///
+/// | priority | Linux |
+/// |---|---|
+/// | 1..=20 (`B_URGENT_DISPLAY_PRIORITY`) | `SCHED_OTHER` |
+/// | 21..=120 | `SCHED_RR` at `priority - 20`, at most 99 and at most `rt_limit`; `SCHED_OTHER` when `rt_limit` is 0 |
+///
+/// The bound is the guest user's own limit, never the server's: even a
+/// server with `CAP_SYS_NICE` asks for no more than the user could have
+/// asked for itself, and with no real-time allowance it asks for none.
+fn linux_policy(priority: i32, rt_limit: u64) -> Policy {
+    if priority <= B_URGENT_DISPLAY_PRIORITY {
+        return Policy::Other;
     }
-    events.suspend();
-    Ok(())
+    let allowed = i32::try_from(rt_limit).map_or(LINUX_RR_MAX, |limit| limit.min(LINUX_RR_MAX));
+    if allowed == 0 {
+        return Policy::Other;
+    }
+    Policy::RoundRobin(
+        (priority - B_URGENT_DISPLAY_PRIORITY)
+            .min(LINUX_RR_MAX)
+            .min(allowed),
+    )
+}
+
+/// `set_thread_priority` (`thread.cpp:thread_set_thread_priority`): the
+/// priority is clamped to [`PRIORITIES`], the thread looked up
+/// (`B_BAD_THREAD_ID`) and the permission checked, and the thread's old
+/// priority is returned (`scheduler.cpp:scheduler_set_thread_priority`):
+/// what `get_thread_info` reported for it (`fill_thread_info`). From then
+/// on `get_thread_info` reports the priority set.
+///
+/// On Linux the thread gets the scheduling [`linux_policy`] gives. When
+/// Linux refuses it (a real-time policy beyond what the user may have),
+/// the thread stays on `SCHED_OTHER` and the priority is recorded all the
+/// same, as the kernel would have set it; only a thread Linux no longer
+/// has (`ESRCH`) is `B_BAD_THREAD_ID`.
+///
+/// Linux has no pidfd form of `sched_setscheduler` or `prlimit`, so the
+/// thread is named by its tid after the table found it live. Between that
+/// check and the calls, the thread could end and its tid could name
+/// another thread; but Linux hands tids out in a cycle (`alloc_pid`,
+/// `idr_alloc_cyclic`), so the tid names another thread only once the
+/// whole cycle (`pid_max`) has wrapped in those system calls' time. Having
+/// the thread set its own policy (`sched_setscheduler(0, …)`) on a request
+/// through its handle would close even that, and is not done: the
+/// kernel's call acts on the thread without its help, while a request
+/// waits for the thread to run its handler, so a thread that is stopped,
+/// suspended or has the request signal blocked would cost the caller the
+/// request timeout and a `B_TIMED_OUT` the kernel never answers here; and
+/// both loaders would need a new request.
+fn set_thread_priority(server: &Server, pid: i32, tid: i32, priority: i32) -> Result<i64, Status> {
+    let priority = priority.clamp(*PRIORITIES.start(), *PRIORITIES.end());
+    let thread = {
+        let teams = server.teams();
+        let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
+        check_permissions(&teams, pid, thread)?;
+        thread.clone()
+    };
+    // /proc is read with no lock held.
+    let old = ThreadInfo::of(&thread).priority;
+    let policy = linux_policy(priority, guest::rt_priority_limit(server, tid));
+    let applied = guest::set_scheduler(server, tid, policy).or_else(|error| {
+        if matches!(policy, Policy::RoundRobin(_)) && error.raw_os_error() == Some(libc::EPERM) {
+            guest::set_scheduler(server, tid, Policy::Other)
+        } else {
+            Err(error)
+        }
+    });
+    if let Err(error) = applied
+        && error.raw_os_error() == Some(libc::ESRCH)
+    {
+        return Err(Status::BAD_THREAD_ID);
+    }
+    let mut teams = server.teams();
+    let thread = teams
+        .thread_mut(ThreadId(tid))
+        .ok_or(Status::BAD_THREAD_ID)?;
+    thread.priority = priority;
+    thread.priority_set = true;
+    Ok(i64::from(old))
+}
+
+/// The generation of the next stop ([`hyclone_proto::stop`]): one counter
+/// for the server's life, so a generation is never sent twice, whichever
+/// thread it goes to.
+static STOPS: AtomicU64 = AtomicU64::new(1);
+
+/// The request signal with `order` for its handler, through the thread's
+/// handle.
+fn send_order(host: &dyn hyclone_kernel::HostThread, order: Order) -> Result<(), Status> {
+    let value = stop::encode(order).ok_or(Status::BAD_THREAD_ID)?;
+    host.signal_value(request_signal(), value)
+}
+
+/// `suspend_thread` (`thread.cpp:thread_suspend_thread`, which sends the
+/// thread `SIGSTOP` through `thread_send_signal`): an id at or below 0 is
+/// `B_BAD_VALUE`, a thread the table does not have (never one that is not
+/// a registered guest thread) `B_BAD_THREAD_ID`, and the permission is
+/// `thread_check_permissions`'.
+///
+/// The caller itself is only marked suspended: its own next
+/// `wait_for_resume` stops it (the loader's debugger support marks the
+/// thread first and writes its message before it waits; monika waits at
+/// once). Another thread is marked and sent a stop
+/// ([`hyclone_proto::stop`]) through the handle its record keeps, so the
+/// signal reaches that thread and no later one with its tid; its handler
+/// keeps it from running until `resume_thread`, or until it is killed
+/// (`signal.cpp:handle_signals` wakes a suspended thread for
+/// `SIGKILLTHR`).
+///
+/// A stop that cannot be sent leaves no record. A full signal queue is
+/// `B_NO_MEMORY`, what `signal.cpp:Signal::CreateQueuable` gives when a
+/// queued signal cannot be allocated (the kernel's own `SIGSTOP` falls back
+/// on an unqueued signal, which Linux has no form of for a value); any
+/// other failure is the thread's end, `B_BAD_THREAD_ID`
+/// (`send_signal_to_thread_id`).
+fn suspend_thread(server: &Server, (pid, caller_tid): (i32, i32), tid: i32) -> Result<(), Status> {
+    if tid <= 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    let (host, generation, was_suspended) = {
+        let mut teams = server.teams();
+        let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
+        check_permissions(&teams, pid, thread)?;
+        if tid == caller_tid {
+            thread.events.suspend();
+            return Ok(());
+        }
+        let host = thread.host().cloned().ok_or(Status::BAD_THREAD_ID)?;
+        if thread.stop != 0 {
+            // Stopped already, and not resumed since: a repeated
+            // suspension has no effect (signal.cpp:handle_signals
+            // suspends the thread once), and no new stop goes out.
+            thread.events.suspend();
+            return Ok(());
+        }
+        let generation = STOPS.fetch_add(1, Ordering::Relaxed);
+        let thread = teams
+            .thread_mut(ThreadId(tid))
+            .ok_or(Status::BAD_THREAD_ID)?;
+        thread.stop = generation;
+        let was_suspended = thread.events.is_suspended();
+        // Under the teams lock, as `resume_thread` takes the stop back: a
+        // resume cannot fall between the mark and the record.
+        thread.events.suspend();
+        (host, generation, was_suspended)
+    };
+    // Signalled with no lock held.
+    let sent = send_order(&*host, Order::Stop(generation));
+    if sent.is_err() {
+        // Not sent: the thread was not stopped, so nothing records a stop
+        // (or the call's own mark), or later suspensions would take it
+        // for stopped already. Only if no resume took the stop meanwhile.
+        let mut teams = server.teams();
+        if let Some(thread) = teams.thread_mut(ThreadId(tid))
+            && thread.stop == generation
+        {
+            thread.stop = 0;
+            if !was_suspended {
+                thread.events.resume();
+            }
+        }
+    }
+    sent
+}
+
+/// `resume_thread` (`thread.cpp:thread_resume_thread`, which sends
+/// `SIGNAL_CONTINUE_THREAD` through `thread_send_signal`): checked as
+/// `suspend_thread` is. The thread's `wait_for_resume` ends, and a stop
+/// sent to it is continued through its handle.
+fn resume_thread(server: &Server, pid: i32, tid: i32) -> Result<(), Status> {
+    if tid <= 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    let stopped = {
+        let mut teams = server.teams();
+        let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
+        check_permissions(&teams, pid, thread)?;
+        let thread = teams
+            .thread_mut(ThreadId(tid))
+            .ok_or(Status::BAD_THREAD_ID)?;
+        thread.events.resume();
+        let generation = std::mem::take(&mut thread.stop);
+        match thread.host() {
+            Some(host) if generation != 0 => Some((Arc::clone(host), generation)),
+            _ => None,
+        }
+    };
+    // Signalled with no lock held.
+    match stopped {
+        Some((host, generation)) => send_order(&*host, Order::Continue(generation)),
+        None => Ok(()),
+    }
 }
 
 /// `register_user_thread`: where the calling thread's `user_thread`
@@ -709,13 +923,7 @@ fn kill_thread(server: &Server, pid: i32, tid: i32) -> Result<(), Status> {
     let host = {
         let teams = server.teams();
         let thread = teams.thread(ThreadId(tid)).ok_or(Status::BAD_THREAD_ID)?;
-        let target = teams.team(thread.team()).ok_or(Status::BAD_THREAD_ID)?;
-        let caller = teams.team(TeamId(pid)).ok_or(Status::BAD_VALUE)?;
-        let allowed =
-            target.id() == caller.id() || caller.ids.euid == 0 || target.ids.uid == caller.ids.uid;
-        if !allowed {
-            return Err(Status::NOT_ALLOWED);
-        }
+        check_permissions(&teams, pid, thread)?;
         thread.host().cloned().ok_or(Status::BAD_THREAD_ID)?
     };
     // Signalled with no lock held.
@@ -743,7 +951,10 @@ fn unblock_thread(server: &Server, tid: i32, status: i32) -> Result<(), Status> 
 }
 
 /// `send_data`: leaves a message for thread `tid`, waiting while it holds an
-/// unread one.
+/// unread one. A buffer below the guest's addresses is `B_BAD_ADDRESS`
+/// before anything else (`thread.cpp:_user_send_data`: `buffer != NULL &&
+/// !IS_USER_ADDRESS(buffer)`); then the thread is looked up and the size
+/// checked (`send_data_etc`).
 fn send_data(
     server: &Server,
     (pid, sender, wait): (i32, i32, Wait<'_>),
@@ -751,6 +962,9 @@ fn send_data(
     code: i32,
     (buffer, length): (i64, usize),
 ) -> Result<(), Status> {
+    if buffer != 0 && !is_user_address(buffer) {
+        return Err(Status::BAD_ADDRESS);
+    }
     let events = thread_events(server, tid)?;
     if length > MAX_DATA_SIZE {
         return Err(Status::NO_MEMORY);
@@ -868,9 +1082,102 @@ mod tests {
     use hyclone_kernel::{GuestIds, Image, Status, TeamId, ThreadId, Timeout};
 
     use super::{
-        args_from_cmdline, block_timeout, count_maps, forked_locked, team_emptied_locked,
-        thread_name, unlock_forked,
+        args_from_cmdline, block_timeout, count_maps, forked_locked, is_user_address, linux_policy,
+        suspend_thread, team_emptied_locked, thread_name, unlock_forked,
     };
+    use crate::sys::Policy;
+
+    /// A host handle whose first queued signal fails as a full queue
+    /// (`EAGAIN`) does, and whose later ones go out.
+    #[derive(Debug, Default)]
+    struct FullQueueOnce {
+        sent: std::sync::Mutex<Vec<u64>>,
+        failed: std::sync::atomic::AtomicBool,
+    }
+
+    impl hyclone_kernel::HostThread for FullQueueOnce {
+        fn ended(&self) -> bool {
+            false
+        }
+
+        fn signal(&self, _signal: i32) -> Result<(), Status> {
+            Ok(())
+        }
+
+        fn signal_value(&self, _signal: i32, value: u64) -> Result<(), Status> {
+            if !self.failed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return Err(Status::NO_MEMORY);
+            }
+            self.sent.lock().unwrap().push(value);
+            Ok(())
+        }
+    }
+
+    /// A stop that could not be sent is not recorded: the call fails, and
+    /// the next suspend_thread sends a stop again instead of taking the
+    /// thread for stopped already.
+    #[test]
+    fn a_stop_that_was_not_sent_is_not_recorded() {
+        let server = Server::new(1);
+        file_team(&server, 80);
+        let host = Arc::new(FullQueueOnce::default());
+        assert!(server.teams().add_host_thread(
+            TeamId(80),
+            ThreadId(81),
+            Arc::clone(&host) as Arc<dyn hyclone_kernel::HostThread>
+        ));
+        assert_eq!(
+            suspend_thread(&server, (80, 80), 81),
+            Err(Status::NO_MEMORY)
+        );
+        assert_eq!(server.teams().thread(ThreadId(81)).unwrap().stop, 0);
+        assert!(
+            !server
+                .teams()
+                .thread(ThreadId(81))
+                .unwrap()
+                .events
+                .is_suspended()
+        );
+        assert_eq!(suspend_thread(&server, (80, 80), 81), Ok(()));
+        assert_eq!(
+            host.sent.lock().unwrap().len(),
+            1,
+            "the second stop went out"
+        );
+    }
+
+    /// The mapping `linux_policy` documents: never more real time than the
+    /// user's own `RLIMIT_RTPRIO`, and none without it.
+    #[test]
+    fn priorities_map_within_the_real_time_limit() {
+        let table = [
+            ((1, 99), Policy::Other),
+            ((20, 99), Policy::Other),
+            ((21, 0), Policy::Other),
+            ((120, 0), Policy::Other),
+            ((21, 99), Policy::RoundRobin(1)),
+            ((110, 99), Policy::RoundRobin(90)),
+            ((120, 99), Policy::RoundRobin(99)),
+            ((120, u64::MAX), Policy::RoundRobin(99)),
+            ((110, 5), Policy::RoundRobin(5)),
+            ((22, 5), Policy::RoundRobin(2)),
+        ];
+        for ((priority, limit), policy) in table {
+            assert_eq!(linux_policy(priority, limit), policy, "{priority} {limit}");
+        }
+    }
+
+    /// An argument word goes through `guest::is_user_address` (whose own
+    /// test checks its bounds); a negative word is no address.
+    #[test]
+    fn argument_words_are_checked_as_addresses() {
+        assert!(!is_user_address(0));
+        assert!(is_user_address(0x1000_0000));
+        assert!(is_user_address(0x7fff_ffe0_0000));
+        assert!(!is_user_address(-1));
+        assert!(!is_user_address(i64::MIN));
+    }
     use crate::server::Server;
 
     /// Files team `pid` with main thread `pid` and one image.

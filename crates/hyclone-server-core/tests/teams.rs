@@ -19,12 +19,14 @@ use std::{
 use haiku_abi::{
     B_BAD_ADDRESS, B_BAD_TEAM_ID, B_BAD_THREAD_ID, B_BAD_VALUE, B_ENTRY_NOT_FOUND,
     B_NAME_NOT_FOUND, B_NO_MEMORY, B_NOT_ALLOWED, B_RELATIVE_TIMEOUT, B_TIMED_OUT,
-    HAIKU_POSIX_ENOSYS, HAIKU_POSIX_ESRCH, haiku_extended_image_info, haiku_image_info,
-    haiku_image_type_B_APP_IMAGE, haiku_image_type_B_LIBRARY_IMAGE, haiku_team_info,
-    haiku_thread_info, haiku_thread_state_B_THREAD_SUSPENDED,
+    HAIKU_POSIX_ESRCH, haiku_extended_image_info, haiku_image_info, haiku_image_type_B_APP_IMAGE,
+    haiku_image_type_B_LIBRARY_IMAGE, haiku_team_info, haiku_thread_info,
+    haiku_thread_state_B_THREAD_SUSPENDED,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{MAX_DATA_SIZE, Server};
+
+mod stops;
 
 /// A server on a fresh socket, served on its own thread.
 struct Harness {
@@ -426,22 +428,112 @@ fn team_info_is_registered_by_the_team_and_walked() {
     assert!(system.thread_count > 0 && system.argc > 0);
     assert_eq!(guest.team_info(i64::from(i32::MAX)).0, err(B_BAD_TEAM_ID));
 
-    // The walk: the system team, then each team, then -1.
+    // The walk (team.cpp:_get_next_team_info): the teams by id, the
+    // system team (this process) among them, the cookie the id + 1; at
+    // the end B_BAD_TEAM_ID with the cookie unchanged. Here this process
+    // is both the system team and the only guest team.
     let mut cookie = 0i32;
     let mut walked: haiku_team_info = zeroed();
     let mut next = |guest: &mut Client, cookie: &mut i32| {
-        guest.call(
+        let status = guest.call(
             Call::GetNextTeamInfo,
             &[address_mut(cookie), address_mut(&mut walked)],
-        )
+        );
+        (status, i64::from(walked.team))
     };
-    assert_eq!(next(&mut guest, &mut cookie), 0);
-    assert_eq!(cookie, -2);
-    assert_eq!(next(&mut guest, &mut cookie), 0);
-    assert_eq!(i64::from(cookie), pid());
-    assert_eq!(next(&mut guest, &mut cookie), err(B_BAD_VALUE));
-    assert_eq!(cookie, -1);
-    assert_eq!(next(&mut guest, &mut cookie), err(B_BAD_VALUE));
+    assert_eq!(next(&mut guest, &mut cookie), (0, pid()));
+    assert_eq!(i64::from(cookie), pid() + 1);
+    let end = cookie;
+    assert_eq!(next(&mut guest, &mut cookie).0, err(B_BAD_TEAM_ID));
+    assert_eq!(cookie, end);
+    assert_eq!(next(&mut guest, &mut cookie).0, err(B_BAD_TEAM_ID));
+    assert_eq!(cookie, end);
+}
+
+/// A team reports its effective ids (team.cpp:fill_team_info: `info->uid =
+/// team->effective_uid`, `info->gid = team->effective_gid`), not the ids
+/// its loader registered: after `setreuid` and `setregid` to 1000, 1000.
+#[test]
+fn team_info_reports_the_effective_ids() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let mut info: haiku_team_info = zeroed();
+    info.team = i32::try_from(pid()).unwrap();
+    info.debugger_nub_thread = -1;
+    info.debugger_nub_port = -1;
+    info.uid = 0;
+    info.gid = 0;
+    assert_eq!(guest.call(Call::RegisterTeamInfo, &[address(&info)]), 0);
+    // Recorded only: no host addresses, so no host ids are asked for.
+    assert_eq!(guest.call(Call::Setreuid, &[-1, 1000, 0, 0, 0]), 0);
+    assert_eq!(guest.call(Call::Setregid, &[-1, 1001, 0, 0, 0]), 0);
+    let (status, seen) = guest.team_info(0);
+    assert_eq!((status, seen.uid, seen.gid), (0, 1000, 1001));
+}
+
+/// Walk cookies come from the guest: any value is a place to start from
+/// (team.cpp:_get_next_team_info takes a cookie below 1 as 1; thread.cpp:
+/// _get_next_thread_info falls back on the next greater id), the largest
+/// ends the walk with the cookie unchanged, and no value overflows.
+#[test]
+fn walks_take_any_cookie() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let me = tid();
+    let mut team: haiku_team_info = zeroed();
+    let mut thread: haiku_thread_info = zeroed();
+    for start in [i32::MIN, -1, 0, 1] {
+        let mut cookie = start;
+        let status = guest.call(
+            Call::GetNextTeamInfo,
+            &[address_mut(&mut cookie), address_mut(&mut team)],
+        );
+        assert_eq!(
+            (status, i64::from(team.team)),
+            (0, pid()),
+            "team cookie {start}"
+        );
+        assert_eq!(i64::from(cookie), pid() + 1);
+        let mut cookie = start;
+        let status = guest.call(
+            Call::GetNextThreadInfo,
+            &[0, address_mut(&mut cookie), address_mut(&mut thread)],
+        );
+        assert_eq!(
+            (status, i64::from(thread.thread)),
+            (0, me),
+            "thread cookie {start}"
+        );
+        assert_eq!(i64::from(cookie), me);
+    }
+    for start in [i32::MAX, i32::MAX - 1] {
+        let mut cookie = start;
+        assert_eq!(
+            guest.call(
+                Call::GetNextTeamInfo,
+                &[address_mut(&mut cookie), address_mut(&mut team)],
+            ),
+            err(B_BAD_TEAM_ID)
+        );
+        assert_eq!(cookie, start);
+        assert_eq!(
+            guest.call(
+                Call::GetNextThreadInfo,
+                &[0, address_mut(&mut cookie), address_mut(&mut thread)],
+            ),
+            err(B_BAD_VALUE)
+        );
+        assert_eq!(cookie, start);
+    }
+    // A negative team is B_BAD_VALUE (`teamID < 0`).
+    let mut cookie = 0;
+    assert_eq!(
+        guest.call(
+            Call::GetNextThreadInfo,
+            &[-5, address_mut(&mut cookie), address_mut(&mut thread)],
+        ),
+        err(B_BAD_VALUE)
+    );
 }
 
 #[test]
@@ -520,8 +612,11 @@ fn threads_register_rename_walk_and_change_priority() {
         seen.push(i64::from(walked.thread));
         assert_eq!(i64::from(cookie), i64::from(walked.thread));
     }
-    assert_eq!(cookie, -1);
+    // thread.cpp:_get_next_thread_info returns B_BAD_VALUE before it
+    // writes the cookie: it stays the last thread's id.
+    assert_eq!(seen.last().copied(), Some(i64::from(cookie)));
     assert!(seen.contains(&me) && seen.contains(&second));
+    // An unknown team: Team::GetAndLock fails, B_BAD_VALUE.
     assert_eq!(
         guest.call(
             Call::GetNextThreadInfo,
@@ -531,23 +626,69 @@ fn threads_register_rename_walk_and_change_priority() {
                 address_mut(&mut walked)
             ]
         ),
-        err(B_BAD_TEAM_ID)
-    );
-
-    // Priorities: out of range, an unknown thread, a normal one, and a
-    // real-time one (which falls back to normal scheduling without the
-    // right to real-time).
-    assert_eq!(
-        guest.call(Call::SetThreadPriority, &[me, 121]),
         err(B_BAD_VALUE)
     );
+
+    // Priorities (thread.cpp:thread_set_thread_priority): clamped to
+    // 1..=120, B_BAD_THREAD_ID for an unknown thread, and the old priority
+    // returned (scheduler.cpp:scheduler_set_thread_priority), the first
+    // time what get_thread_info reported.
+    let before = i64::from(guest.thread_info(me).priority);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 121]), before);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, -1]), 120);
     assert_eq!(
         guest.call(Call::SetThreadPriority, &[i64::from(i32::MAX), 10]),
         err(B_BAD_THREAD_ID)
     );
-    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 15]), 0);
-    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 110]), 0);
-    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 10]), 0);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 15]), 1);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 110]), 15);
+    assert_eq!(guest.call(Call::SetThreadPriority, &[me, 10]), 110);
+    // thread.cpp:fill_thread_info reports the priority set.
+    assert_eq!(guest.thread_info(me).priority, 10);
+}
+
+/// The scheduling of the calling thread, as Linux reports it.
+fn linux_policy() -> i32 {
+    // SAFETY: sched_getscheduler of the calling thread takes no memory.
+    unsafe { libc::sched_getscheduler(0) }
+}
+
+/// A real-time priority gives the thread no real-time scheduling beyond
+/// what the user may have: with no `RLIMIT_RTPRIO`, `SCHED_OTHER`, even
+/// for the highest priority, while the priority asked for is recorded as
+/// the kernel would record it.
+#[test]
+fn real_time_priorities_stay_within_the_users_limits() {
+    // Allow no real-time priority to this process from now on (lowering a
+    // soft limit needs no privilege).
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit with a local.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_RTPRIO, &raw mut limit), 0);
+        limit.rlim_cur = 0;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_RTPRIO, &raw const limit), 0);
+    }
+    let harness = Harness::new();
+    let (_, checked) = harness.thread(|client| {
+        let me = tid();
+        let mut seen = Vec::new();
+        for priority in [110, 120, 21] {
+            client.call(Call::SetThreadPriority, &[me, priority]);
+            seen.push((priority, linux_policy(), client.thread_info(me).priority));
+        }
+        seen
+    });
+    assert_eq!(
+        finishes(checked, "set_thread_priority"),
+        [
+            (110, libc::SCHED_OTHER, 110),
+            (120, libc::SCHED_OTHER, 120),
+            (21, libc::SCHED_OTHER, 21)
+        ]
+    );
 }
 
 #[test]
@@ -566,11 +707,6 @@ fn a_suspended_thread_waits_for_resume() {
     assert_eq!(
         guest.thread_info(sleeper).state,
         haiku_thread_state_B_THREAD_SUSPENDED
-    );
-    // Only the thread itself may suspend it.
-    assert_eq!(
-        guest.call(Call::SuspendThread, &[sleeper]),
-        err(HAIKU_POSIX_ENOSYS)
     );
     assert_eq!(guest.call(Call::ResumeThread, &[sleeper]), 0);
     assert_eq!(finishes(waited, "wait_for_resume"), 0);
@@ -592,6 +728,79 @@ fn a_suspended_thread_waits_for_resume() {
     assert!(!waited.is_finished());
     assert_eq!(guest.call(Call::ResumeThread, &[spawned]), 0);
     assert_eq!(finishes(waited, "a spawned thread's wait_for_resume"), 0);
+}
+
+/// `suspend_thread` of another thread stops it (thread.cpp:
+/// thread_suspend_thread sends it SIGSTOP): it runs no more until
+/// `resume_thread`, here while spinning in its own code, outside any call.
+#[test]
+fn another_thread_is_stopped_until_resumed() {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    static SPINS: AtomicU64 = AtomicU64::new(0);
+    static QUIT: AtomicBool = AtomicBool::new(false);
+    stops::install();
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let (worker, spun) = harness.thread(|_| {
+        while !QUIT.load(Ordering::Acquire) {
+            SPINS.fetch_add(1, Ordering::AcqRel);
+            std::hint::spin_loop();
+        }
+    });
+    stops::report_for(worker);
+    assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
+    // The event: the worker's handler has taken the stop.
+    assert_eq!(stops::next_report(), b'S');
+    let spins = SPINS.load(Ordering::Acquire);
+    assert_eq!(
+        guest.thread_info(worker).state,
+        haiku_thread_state_B_THREAD_SUSPENDED
+    );
+    // Suspending it again has no effect (signal.cpp:handle_signals
+    // suspends a thread once): no second stop.
+    assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
+    assert!(
+        !stops::report_waiting(),
+        "the worker went on before resume_thread, or was stopped twice"
+    );
+    assert_eq!(SPINS.load(Ordering::Acquire), spins);
+    assert_eq!(guest.call(Call::ResumeThread, &[worker]), 0);
+    assert_eq!(stops::next_report(), b'C');
+    QUIT.store(true, Ordering::Release);
+    finishes(spun, "the resumed worker");
+    assert!(SPINS.load(Ordering::Acquire) >= spins);
+    // thread_send_signal: an id at or below 0 is B_BAD_VALUE.
+    assert_eq!(guest.call(Call::SuspendThread, &[0]), err(B_BAD_VALUE));
+    assert_eq!(guest.call(Call::ResumeThread, &[-1]), err(B_BAD_VALUE));
+}
+
+/// A repeated `suspend_thread` has no effect on a thread that is
+/// suspended already (thread.cpp:thread_suspend_thread; signal.cpp:
+/// handle_signals suspends it once): 10 000 of them, then one
+/// `resume_thread`, and the thread goes on.
+#[test]
+fn repeated_suspensions_are_one() {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    static SPINS: AtomicU64 = AtomicU64::new(0);
+    static QUIT: AtomicBool = AtomicBool::new(false);
+    stops::install();
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let (worker, spun) = harness.thread(|_| {
+        while !QUIT.load(Ordering::Acquire) {
+            SPINS.fetch_add(1, Ordering::AcqRel);
+            std::hint::spin_loop();
+        }
+    });
+    for _ in 0..10_000 {
+        assert_eq!(guest.call(Call::SuspendThread, &[worker]), 0);
+    }
+    assert_eq!(guest.call(Call::ResumeThread, &[worker]), 0);
+    // It runs again: it sees the word to stop and ends.
+    let before = SPINS.load(Ordering::Acquire);
+    QUIT.store(true, Ordering::Release);
+    finishes(spun, "the resumed worker");
+    assert!(SPINS.load(Ordering::Acquire) >= before);
 }
 
 #[test]
@@ -622,17 +831,33 @@ fn data_goes_from_thread_to_thread_one_message_at_a_time() {
         guest.send_data(i64::from(i32::MAX), 1, b"x"),
         err(B_BAD_THREAD_ID)
     );
+    // thread.cpp:send_data_etc refuses the size before it copies; a
+    // buffer below USER_BASE is B_BAD_ADDRESS first (_user_send_data).
     let size = i64::try_from(MAX_DATA_SIZE + 1).unwrap();
+    let small = [0u8; 4];
+    assert_eq!(
+        guest.call(Call::SendData, &[me, 1, address(&small), size]),
+        err(B_NO_MEMORY)
+    );
     assert_eq!(
         guest.call(Call::SendData, &[me, 1, 8, size]),
-        err(B_NO_MEMORY)
+        err(B_BAD_ADDRESS)
     );
     assert_eq!(
         guest.call(Call::SendData, &[me, 1, 8, 4]),
         err(B_BAD_ADDRESS)
     );
+    // The address is checked before the size, even for an empty message
+    // (thread.cpp:_user_send_data).
+    assert_eq!(
+        guest.call(Call::SendData, &[me, 1, 1, 0]),
+        err(B_BAD_ADDRESS)
+    );
     // A message to oneself, then read.
-    assert_eq!(guest.send_data(me, 3, b""), 0);
+    // From a real buffer: a pointer to an empty literal is dangling (0x1),
+    // which thread.cpp:_user_send_data refuses as no user address.
+    let empty = [0u8; 1];
+    assert_eq!(guest.send_data(me, 3, &empty[..0]), 0);
     assert_eq!(guest.receive_data(4).0, 3);
 }
 
@@ -790,4 +1015,116 @@ fn a_team_that_leaves_takes_its_images_with_it() {
     // B_ENTRY_NOT_FOUND.
     assert_eq!(fresh.next_image(0, &mut cookie).0, err(B_ENTRY_NOT_FOUND));
     assert!(fresh.team_info(0).1.argc > 0);
+}
+
+/// The lowest address of this process's main-thread stack mapping
+/// (`[stack]` in `/proc/self/maps`): below the main thread's stack pointer,
+/// so nothing uses it while the main thread waits for the tests.
+fn main_stack_bottom() -> usize {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let line = maps
+        .lines()
+        .find(|line| line.ends_with("[stack]"))
+        .expect("a [stack] mapping");
+    usize::from_str_radix(line.split('-').next().unwrap(), 16).unwrap()
+}
+
+/// A private page mapped at the first free one of `candidates`.
+fn page_at(candidates: &[usize]) -> Option<usize> {
+    candidates.iter().copied().find(|&at| {
+        // SAFETY: mmap of a new anonymous page where nothing is mapped
+        // (MAP_FIXED_NOREPLACE fails rather than replace a mapping).
+        let got = unsafe {
+            libc::mmap(
+                std::ptr::without_provenance_mut(at),
+                4096,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
+        got.addr() == at
+    })
+}
+
+/// The system's `USER_TOP` on x86_64 (`arch/x86/arch_kernel.h`).
+const SYSTEMS_USER_TOP: usize = 0x7fff_ffdf_ffff;
+
+/// Run by [`buffers_anywhere_in_the_hosts_user_space_are_guest_buffers`]
+/// in a child process, so that the buffers on the main thread's stack are
+/// its own, laid out as Linux lays out a guest's.
+#[test]
+#[ignore = "a helper the test below runs in a child process"]
+fn high_buffers_helper() {
+    if std::env::var_os("HYCLONE_HIGH_BUFFERS").is_none() {
+        return;
+    }
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let me = tid();
+    let high = page_at(&[0x7fff_ffe0_0000, 0x7fff_fff0_0000, 0x7fff_ffef_0000]);
+    let mut buffers = vec![("main-thread stack", main_stack_bottom() + 256)];
+    buffers.extend(high.map(|at| ("a page above the system's USER_TOP", at)));
+    for (what, at) in buffers {
+        eprintln!("{what}: {at:#x} (USER_TOP {SYSTEMS_USER_TOP:#x})");
+        let word = i64::try_from(at).unwrap();
+        let cookie = std::ptr::with_exposed_provenance_mut::<i32>(at);
+        let mut team: haiku_team_info = zeroed();
+        let mut thread: haiku_thread_info = zeroed();
+        // SAFETY: `at` is mapped, writable, and used by nothing else.
+        unsafe { cookie.write_volatile(0) };
+        let walked = guest.call(Call::GetNextTeamInfo, &[word, address_mut(&mut team)]);
+        // SAFETY: as above.
+        unsafe { cookie.write_volatile(0) };
+        let threads = guest.call(
+            Call::GetNextThreadInfo,
+            &[0, word, address_mut(&mut thread)],
+        );
+        let sent = guest.call(Call::SendData, &[me, 9, word, 4]);
+        // Only a message that was sent is waited for.
+        let received = if sent == 0 {
+            guest.receive_data(4).0
+        } else {
+            sent
+        };
+        assert_eq!(
+            (walked, threads, sent, received),
+            (0, 0, 0, 9),
+            "buffers on {what} at {at:#x}"
+        );
+    }
+}
+
+/// Guest memory is host memory, laid out by Linux: a buffer anywhere in
+/// the host's user space is a guest buffer, though above the system's own
+/// `USER_TOP` (the main thread's stack, always with address-space
+/// randomization off and now and then with it on). Run in a child,
+/// without randomization where `setarch -R` works.
+#[test]
+fn buffers_anywhere_in_the_hosts_user_space_are_guest_buffers() {
+    let exe = std::env::current_exe().unwrap();
+    let args = ["--exact", "high_buffers_helper", "--ignored", "--nocapture"];
+    let fixed = std::process::Command::new("setarch")
+        .args(["-R", "true"])
+        .status()
+        .is_ok_and(|status| status.success());
+    let mut command = if fixed {
+        let mut command = std::process::Command::new("setarch");
+        command.arg("-R").arg(&exe);
+        command
+    } else {
+        std::process::Command::new(&exe)
+    };
+    let output = command
+        .args(args)
+        .env("HYCLONE_HIGH_BUFFERS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "setarch -R: {fixed}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
