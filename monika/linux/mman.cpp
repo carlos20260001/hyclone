@@ -27,6 +27,14 @@ const addr_t kMaxRandomize = 0x800000ul;
 // address that is not given (USER_BASE_ANY, arch/x86/arch_kernel.h).
 const addr_t kUserBaseAny = 0x100000;
 
+// What set_area_protection takes (vm/vm.cpp:_user_set_area_protection:
+// B_USER_PROTECTION and B_CLONEABLE_AREA), and the kernel's write access,
+// which vm/vm.cpp:fix_protection adds to a writable area's protection
+// (KernelExport.h).
+const uint32 kSettableProtection = B_READ_AREA | B_WRITE_AREA | B_EXECUTE_AREA
+    | B_STACK_AREA | B_CLONEABLE_AREA;
+const uint32 kKernelWriteArea = 1 << 5;
+
 #define HAIKU_MS_ASYNC      0x01
 #define HAIKU_MS_SYNC       0x02
 #define HAIKU_MS_INVALIDATE 0x04
@@ -49,6 +57,18 @@ static int ShareArea(void* mappedAddr, size_t size, int area_id,
     int mmap_flags, int mmap_prot, int open_flags);
 static int LockArea(void* mappedAddr, size_t size, uint32 lock);
 static int ShareExistingArea(const struct haiku_area_info& info, char hostPath[PATH_MAX]);
+
+// One run of pages with the same host protection.
+struct ProtectionRun
+{
+    uintptr_t start;
+    uintptr_t end;
+    int prot;
+};
+// The most runs ShareExistingArea keeps for an area.
+const int kMaxProtectionRuns = 256;
+static int HostProtections(uintptr_t address, size_t size,
+    ProtectionRun* runs, int maxRuns);
 
 class MmanLock
 {
@@ -197,6 +217,16 @@ area_id MONIKA_EXPORT _moni_clone_area(const char *name, void **address,
     }
     bool ownArea = sourceInfo.team == LINUX_SYSCALL0(__NR_getpid);
     if (!ownArea && !(sourceInfo.protection & B_CLONEABLE_AREA))
+    {
+        return B_NOT_ALLOWED;
+    }
+    // Another team's area that is not writable gives no writable clone
+    // (vm/vm.cpp:vm_clone_area takes B_WRITE_AREA out of the protection it
+    // allows). An area whose pages have their own protections has no
+    // access bits of its own (allocate_area_page_protections), so it is
+    // not writable here either.
+    if (!ownArea && (protection & B_WRITE_AREA)
+        && !(sourceInfo.protection & (B_WRITE_AREA | kKernelWriteArea)))
     {
         return B_NOT_ALLOWED;
     }
@@ -411,6 +441,13 @@ area_id _moni_transfer_area(area_id area, void **_address,
 int MONIKA_EXPORT _moni_set_area_protection(int area, uint32_t newProtection)
 {
     CHECK_COMMPAGE();
+
+    // Refused before the pages change, as the server refuses it
+    // (vm/vm.cpp:_user_set_area_protection).
+    if (newProtection & ~kSettableProtection)
+    {
+        return B_BAD_VALUE;
+    }
 
     struct haiku_area_info info;
     long status = GET_SERVERCALLS()->get_area_info(area, &info);
@@ -1334,10 +1371,136 @@ int ShareArea(void* mappedAddr, size_t size, int areaId,
     return B_OK;
 }
 
+// The host protection of each mapping of [address, address + size), from
+// /proc/self/maps, cut to the range, into `runs`: their number, or
+// B_NO_MEMORY for more than `maxRuns`, or the error opening or reading the
+// file. The file is read through a fixed buffer, and only the first fields
+// of each line are looked at.
+static int HostProtections(uintptr_t address, size_t size,
+    ProtectionRun* runs, int maxRuns)
+{
+    uintptr_t end = address + size;
+    if (end < address)
+    {
+        return B_BAD_VALUE;
+    }
+    int fd = LINUX_SYSCALL4(__NR_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
+    if (fd < 0)
+    {
+        return LinuxToB(-fd);
+    }
+
+    int count = 0;
+    int status = B_OK;
+    char buffer[4096];
+    // The current line's first fields: start, end, the permissions.
+    uintptr_t fields[2] = { 0, 0 };
+    int field = 0;
+    int permission = 0;
+    int prot = 0;
+    bool valid = true;
+    while (status == B_OK)
+    {
+        long got = LINUX_SYSCALL3(__NR_read, fd, buffer, sizeof(buffer));
+        if (got == -EINTR)
+        {
+            continue;
+        }
+        if (got < 0)
+        {
+            status = LinuxToB(-got);
+            break;
+        }
+        if (got == 0)
+        {
+            break;
+        }
+        for (long i = 0; i < got && status == B_OK; i++)
+        {
+            char c = buffer[i];
+            if (c == '\n')
+            {
+                uintptr_t from = fields[0] > address ? fields[0] : address;
+                uintptr_t to = fields[1] < end ? fields[1] : end;
+                if (valid && field >= 2 && from < to)
+                {
+                    if (count == maxRuns)
+                    {
+                        status = B_NO_MEMORY;
+                        break;
+                    }
+                    runs[count].start = from;
+                    runs[count].end = to;
+                    runs[count].prot = prot;
+                    count++;
+                }
+                fields[0] = fields[1] = 0;
+                field = 0;
+                permission = 0;
+                prot = 0;
+                valid = true;
+            }
+            else if (field < 2)
+            {
+                int digit = -1;
+                if (c >= '0' && c <= '9')
+                    digit = c - '0';
+                else if (c >= 'a' && c <= 'f')
+                    digit = c - 'a' + 10;
+                if (digit >= 0)
+                {
+                    if (fields[field] >> (sizeof(uintptr_t) * 8 - 4))
+                        valid = false;
+                    fields[field] = (fields[field] << 4) | digit;
+                }
+                else if ((c == '-' && field == 0) || (c == ' ' && field == 1))
+                    field++;
+                else
+                    valid = false;
+            }
+            else if (field == 2)
+            {
+                if (c == ' ')
+                    field++;
+                else if (permission == 0 && c == 'r')
+                    prot |= PROT_READ;
+                else if (permission == 1 && c == 'w')
+                    prot |= PROT_WRITE;
+                else if (permission == 2 && c == 'x')
+                    prot |= PROT_EXEC;
+                permission++;
+            }
+        }
+    }
+    LINUX_SYSCALL1(__NR_close, fd);
+    return status == B_OK ? count : status;
+}
+
+// Sets the host protection of each run back.
+static void RestoreProtections(const ProtectionRun* runs, int count)
+{
+    for (int i = 0; i < count; i++)
+    {
+        LINUX_SYSCALL3(__NR_mprotect, runs[i].start, runs[i].end - runs[i].start, runs[i].prot);
+    }
+}
+
 // Moves the caller's area `info` onto a new file the server creates, with
 // its contents, so that it can be cloned; `hostPath` gets the file's path.
+// Each page keeps the protection it has: an area whose pages have their
+// own protections (set_memory_protection) has none of its own to give
+// them (vm/vm.cpp:allocate_area_page_protections clears it), so they are
+// read from the host's mappings first, and the new mapping starts with no
+// access until they are set again.
 int ShareExistingArea(const struct haiku_area_info& info, char hostPath[PATH_MAX])
 {
+    ProtectionRun runs[kMaxProtectionRuns];
+    int count = HostProtections((uintptr_t)info.address, info.size, runs, kMaxProtectionRuns);
+    if (count < 0)
+    {
+        return count;
+    }
+
     long status = GET_SERVERCALLS()->share_area(info.area, -1, 0, hostPath, PATH_MAX);
     if (status != B_OK)
     {
@@ -1350,18 +1513,14 @@ int ShareExistingArea(const struct haiku_area_info& info, char hostPath[PATH_MAX
         return LinuxToB(-fd);
     }
 
-    int prot = 0;
-    if (info.protection & B_READ_AREA)
-        prot |= PROT_READ;
-    if (info.protection & B_WRITE_AREA)
-        prot |= PROT_WRITE;
-    if (info.protection & B_EXECUTE_AREA)
-        prot |= PROT_EXEC;
-
     // The contents are read through the mapping, which must allow it.
-    if (!(prot & PROT_READ))
+    for (int i = 0; i < count; i++)
     {
-        LINUX_SYSCALL3(__NR_mprotect, info.address, info.size, prot | PROT_READ);
+        if (!(runs[i].prot & PROT_READ))
+        {
+            LINUX_SYSCALL3(__NR_mprotect, runs[i].start, runs[i].end - runs[i].start,
+                runs[i].prot | PROT_READ);
+        }
     }
 
     status = B_OK;
@@ -1383,7 +1542,7 @@ int ShareExistingArea(const struct haiku_area_info& info, char hostPath[PATH_MAX
 
     if (status == B_OK)
     {
-        long mapped = LINUX_SYSCALL6(__NR_mmap, info.address, info.size, prot,
+        long mapped = LINUX_SYSCALL6(__NR_mmap, info.address, info.size, PROT_NONE,
             MAP_SHARED | MAP_FIXED, fd, 0);
         if (mapped < 0)
         {
@@ -1391,10 +1550,7 @@ int ShareExistingArea(const struct haiku_area_info& info, char hostPath[PATH_MAX
         }
     }
 
-    if (status != B_OK && !(prot & PROT_READ))
-    {
-        LINUX_SYSCALL3(__NR_mprotect, info.address, info.size, prot);
-    }
+    RestoreProtections(runs, count);
 
     LINUX_SYSCALL1(__NR_close, fd);
     return status;

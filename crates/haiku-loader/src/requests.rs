@@ -7,8 +7,20 @@
 //! handles it and answers. The C++ loader did all of it in the handler:
 //! it allocated, threw, and took the reserved-range lock the interrupted
 //! thread could hold (docs/rust/LOADER.md §1.3, rule 5).
+//!
+//! The same signal, queued with a value (`SI_QUEUE`), stops or continues
+//! the thread itself ([`hyclone_proto::stop`]): `suspend_thread` of
+//! another thread. A stop waits in the handler, on the stopped thread,
+//! holding nothing, until the continue for it comes.
+//!
+//! Who queued a stop cannot be told: `si_pid` is what the sender wrote
+//! (`rt_sigqueueinfo`), so any process of the same host user can forge a
+//! stop or a continue. It gains nothing, since such a process can already
+//! `SIGSTOP` or `SIGKILL` the whole process; and stops do not pile up
+//! (HARDENING.md R2d).
 
 use std::{
+    cell::Cell,
     ffi::{CString, c_int, c_void},
     os::fd::RawFd,
     sync::atomic::{AtomicI32, Ordering},
@@ -16,7 +28,10 @@ use std::{
 
 use haiku_abi::haiku_area_info;
 use hyclone_loader_core::protocol::{self, LoaderRequest, MAX_LOADER_REQUEST, Received};
-use hyclone_proto::{REPLY_SIZE, ServercallId};
+use hyclone_proto::{
+    REPLY_SIZE, ServercallId,
+    stop::{self, Order, Stops},
+};
 
 use crate::{
     debugger,
@@ -33,7 +48,58 @@ pub fn request_signal() -> c_int {
     libc::SIGRTMIN().saturating_add(3)
 }
 
-extern "C" fn handler(_signal: c_int, _info: *mut libc::siginfo_t, _context: *mut c_void) {
+thread_local! {
+    /// This thread's stops ([`hyclone_proto::stop::Stops`]).
+    static STOPS: Cell<Stops> = const { Cell::new(Stops::new()) };
+}
+
+/// The stop or continue a signal carries: a queued signal (`SI_QUEUE`)
+/// whose value is an order. A plain request comes with none.
+/// Async-signal-safe.
+fn order(info: *const libc::siginfo_t) -> Option<Order> {
+    stop::decode(u64::try_from(signals::queued_value(info)?).ok()?)
+}
+
+/// A stop from the server (`suspend_thread` of this thread by another,
+/// `thread.cpp:thread_suspend_thread`): the thread waits here, in the
+/// handler, until it is continued for `generation` or a later stop. Only
+/// the request signal (a continue, or a request for the request thread)
+/// and `SIGKILLTHR` are let in meanwhile: a kill ends the thread from here
+/// as from anywhere (its handler leaves by `jump::leave`, and this frame
+/// holds nothing), and the guest's handlers wait for the resume
+/// (`signal.cpp:handle_signals`). A stop that comes while the thread waits
+/// already is recorded for that wait and returns at once, so stops never
+/// pile up handler frames on the stack. Async-signal-safe.
+fn stay_stopped(generation: u64) {
+    let mut stops = STOPS.get();
+    let wait = stops.stop(generation);
+    STOPS.set(stops);
+    if !wait {
+        return;
+    }
+    let mask = signals::stopped(request_signal());
+    loop {
+        let mut stops = STOPS.get();
+        let over = stops.wait_over();
+        STOPS.set(stops);
+        if over {
+            return;
+        }
+        signals::suspend(&mask);
+    }
+}
+
+extern "C" fn handler(_signal: c_int, info: *mut libc::siginfo_t, _context: *mut c_void) {
+    match order(info) {
+        Some(Order::Stop(generation)) => return stay_stopped(generation),
+        Some(Order::Continue(generation)) => {
+            let mut stops = STOPS.get();
+            stops.continued(generation);
+            STOPS.set(stops);
+            return;
+        }
+        None => {}
+    }
     let fd = WRITE_END.load(Ordering::Relaxed);
     if fd >= 0 {
         // Four bytes: one atomic pipe write.

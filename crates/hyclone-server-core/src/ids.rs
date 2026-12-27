@@ -5,12 +5,13 @@
 //! `system.cpp` and `shutdown.cpp` `get_safemode_option`,
 //! `set_scheduler_mode`, `get_scheduler_mode` and `shutdown`.
 //!
-//! The ids a team holds are the guest's (after the user map). Changing
-//! them is the guest's own business, as in the C++ server: every guest
-//! runs as the same host user, and the host refuses what that user may
-//! not do when monika asks it to change the host ids (`setreuid` and
-//! friends answer the host ids to set first, then are called again to
-//! record the change).
+//! The ids a team holds are the guest's (after the user map), with a
+//! saved id each. Changing them follows the kernel's rules
+//! (`usergroup.cpp:common_setresuid`): a team whose effective user is not
+//! root may only switch among its real, effective and saved ids. The C++
+//! server recorded any change. For ids in the host range the host also
+//! refuses what the host user may not do: `setreuid` and friends answer
+//! the host ids to set first, then are called again to record the change.
 //!
 //! Locks: the teams lock only, never held across guest memory I/O; the
 //! user map is immutable.
@@ -130,40 +131,119 @@ enum Kind {
     Group,
 }
 
-/// `setreuid` and `setregid` (the C++ `server_hserver_call_setreuid`):
-/// -1 leaves an id alone; with `set_all`, the one given sets both. With
-/// the two host addresses, the host ids for guest ids in the host range
-/// are written there (-1 for none), and if there is one, nothing is
-/// recorded yet: the caller sets the host ids and calls again without the
-/// addresses.
+/// A team's real, effective and saved ids of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdSet {
+    real: u32,
+    effective: u32,
+    saved: u32,
+}
+
+/// `usergroup.cpp:common_setresuid` and `common_setresgid`, with the saved
+/// id left alone (monika passes none): the ids `current` becomes when
+/// asked for `real` and `effective` (`None` leaves one alone), or EPERM
+/// (`B_NOT_ALLOWED`). `privileged` is the kernel's `is_privileged`: the
+/// effective user id is 0. With `set_all` (`setuid` semantics) a real id
+/// sets all three if privileged, else only the effective id. Otherwise a
+/// team that is not privileged may set its real id only to its real or
+/// effective id, and its effective id only to one of its three; setting the
+/// real id to another also sets the saved id.
+fn next_ids(
+    current: IdSet,
+    (real, effective): (Option<u32>, Option<u32>),
+    set_all: bool,
+    privileged: bool,
+) -> Result<IdSet, Status> {
+    let mut saved = current.saved;
+    let mut effective = effective;
+    let real = match real {
+        None => current.real,
+        Some(id) if set_all => {
+            if privileged {
+                return Ok(IdSet {
+                    real: id,
+                    effective: id,
+                    saved: id,
+                });
+            }
+            effective = Some(id);
+            current.real
+        }
+        Some(id) => {
+            if !privileged && id != current.real && id != current.effective {
+                return Err(Status::NOT_ALLOWED);
+            }
+            if id != current.real {
+                saved = id;
+            }
+            id
+        }
+    };
+    let effective = match effective {
+        None => current.effective,
+        Some(id) => {
+            if !privileged && id != current.effective && id != current.real && id != current.saved {
+                return Err(Status::NOT_ALLOWED);
+            }
+            id
+        }
+    };
+    Ok(IdSet {
+        real,
+        effective,
+        saved,
+    })
+}
+
+/// `setreuid` and `setregid` (the C++ `server_hserver_call_setreuid`), by
+/// the kernel's rules ([`next_ids`]): -1 leaves an id alone. With the two
+/// host addresses, the host ids for the guest ids that change and are in
+/// the host range are written there (-1 for none), and if there is one,
+/// nothing is recorded yet: the caller sets the host ids and calls again
+/// without the addresses, and the rules are applied again then.
 fn set_ids(
     server: &Server,
     pid: i32,
     kind: Kind,
-    (mut real, mut effective): (i32, i32),
+    (real, effective): (i32, i32),
     set_all: bool,
     (host_real, host_effective): (i64, i64),
 ) -> Result<(), Status> {
     if real == -1 && effective == -1 {
         return Err(Status::BAD_VALUE);
     }
-    if set_all {
-        if real == -1 {
-            real = effective;
-        } else {
-            effective = real;
-        }
-    }
+    let given = |id: i32| (id != -1).then_some(id.cast_unsigned());
+    let request = (given(real), given(effective));
+    let next = |ids: &hyclone_kernel::GuestIds| -> Result<(IdSet, IdSet), Status> {
+        let current = match kind {
+            Kind::User => IdSet {
+                real: ids.uid,
+                effective: ids.euid,
+                saved: ids.suid,
+            },
+            Kind::Group => IdSet {
+                real: ids.gid,
+                effective: ids.egid,
+                saved: ids.sgid,
+            },
+        };
+        Ok((current, next_ids(current, request, set_all, ids.euid == 0)?))
+    };
     if host_real != 0 && host_effective != 0 {
-        let host_of = |guest: i32| -> i64 {
-            let host = match (kind, u32::try_from(guest)) {
-                (Kind::User, Ok(guest)) if guest >= MIN_HOST_UID => server.users.host_uid(guest),
-                (Kind::Group, Ok(guest)) if guest >= MIN_HOST_GID => server.users.host_gid(guest),
+        let (current, new) = next(&team_ids(server, pid)?)?;
+        let host_of = |old: u32, new: u32| -> i64 {
+            if old == new {
+                return -1;
+            }
+            let host = match kind {
+                Kind::User if new >= MIN_HOST_UID => server.users.host_uid(new),
+                Kind::Group if new >= MIN_HOST_GID => server.users.host_gid(new),
                 _ => None,
             };
             host.map_or(-1, i64::from)
         };
-        let (real_host, effective_host) = (host_of(real), host_of(effective));
+        let real_host = host_of(current.real, new.real);
+        let effective_host = host_of(current.effective, new.effective);
         let process = caller(server, pid)?;
         write(&process, host_real, &real_host)?;
         write(&process, host_effective, &effective_host)?;
@@ -173,15 +253,11 @@ fn set_ids(
     }
     let mut teams = server.teams();
     let team = teams.team_mut(TeamId(pid)).ok_or(Status::BAD_VALUE)?;
-    let (real_slot, effective_slot) = match kind {
-        Kind::User => (&mut team.ids.uid, &mut team.ids.euid),
-        Kind::Group => (&mut team.ids.gid, &mut team.ids.egid),
-    };
-    if real != -1 {
-        *real_slot = real.cast_unsigned();
-    }
-    if effective != -1 {
-        *effective_slot = effective.cast_unsigned();
+    let (_, new) = next(&team.ids)?;
+    let ids = &mut team.ids;
+    match kind {
+        Kind::User => (ids.uid, ids.euid, ids.suid) = (new.real, new.effective, new.saved),
+        Kind::Group => (ids.gid, ids.egid, ids.sgid) = (new.real, new.effective, new.saved),
     }
     Ok(())
 }
@@ -219,6 +295,11 @@ fn setgroups(
     list: i64,
     host_list: i64,
 ) -> Result<i64, Status> {
+    // usergroup.cpp:_user_setgroups: only a team whose effective user is
+    // root, before anything else (EPERM).
+    if team_ids(server, pid)?.euid != 0 {
+        return Err(Status::NOT_ALLOWED);
+    }
     if count > MAX_GROUPS {
         return Err(Status::BAD_VALUE);
     }

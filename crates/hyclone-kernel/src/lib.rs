@@ -48,8 +48,11 @@ mod workers;
 mod models;
 
 pub use area::{
-    AREA_NAME_LENGTH, Area, AreaInfo, Areas, Backing, FileKey, ForkCopy, MAX_AREAS,
-    MAX_AREAS_PER_TEAM, MAX_HELD_FILES, REGION_PRIVATE_MAP, Released, Share,
+    AREA_NAME_LENGTH, Area, AreaInfo, Areas, B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA,
+    B_SHARED_AREA, B_USER_AREA_FLAGS, B_USER_PROTECTION, Backing, FileKey, ForkCopy, MAX_AREAS,
+    MAX_AREAS_PER_TEAM, MAX_HELD_FILES, MAX_PROTECTION_RUNS, MAX_PROTECTION_RUNS_PER_TEAM,
+    PAGE_ACCESS, PAGE_SIZE, PageProtections, REGION_NO_PRIVATE_MAP, REGION_PRIVATE_MAP, Released,
+    Share, fix_protection,
 };
 pub use deliveries::{
     Deliveries, Delivery, MAX_BYTES as MAX_QUEUED_BYTES, MAX_MESSAGES as MAX_QUEUED_MESSAGES,
@@ -63,7 +66,7 @@ pub use log::{Condition, RateLimit, Repeat, Repeats, Verdict, shown};
 pub use messaging::{
     AREA_SIZE, AreaMemory, LOCK_COUNTER, Ring, SEND_MESSAGE, fits, init_header, send_message_data,
 };
-pub use port::{MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo};
+pub use port::{MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Slot};
 pub use select::{
     ALWAYS_SELECTED, EVENT_ACQUIRE_SEMAPHORE, EVENT_DISCONNECTED, EVENT_ERROR,
     EVENT_HIGH_PRIORITY_READ, EVENT_HIGH_PRIORITY_WRITE, EVENT_INVALID, EVENT_PRIORITY_READ,

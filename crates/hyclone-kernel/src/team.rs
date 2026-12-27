@@ -34,6 +34,19 @@ pub trait HostThread: fmt::Debug + Send + Sync {
     /// `B_BAD_THREAD_ID`: the thread has ended, or the signal cannot be
     /// sent to it.
     fn signal(&self, signal: i32) -> Result<(), Status>;
+
+    /// Sends host signal `signal` to the thread, and to no other, with
+    /// `value` for its handler to read (`si_value`, `SI_QUEUE`). A handle
+    /// that cannot carry a value refuses, which this default does.
+    ///
+    /// # Errors
+    ///
+    /// `B_BAD_THREAD_ID`: the thread has ended, or the signal cannot be
+    /// sent to it with a value.
+    fn signal_value(&self, signal: i32, value: u64) -> Result<(), Status> {
+        let _ = (signal, value);
+        Err(Status::BAD_THREAD_ID)
+    }
 }
 
 /// A team id: a guest process, and on Linux its process id.
@@ -70,6 +83,10 @@ pub struct GuestIds {
     pub euid: u32,
     /// Effective group id.
     pub egid: u32,
+    /// Saved set-user id (`usergroup.cpp`'s `saved_set_uid`).
+    pub suid: u32,
+    /// Saved set-group id.
+    pub sgid: u32,
 }
 
 /// A team: one guest process. Its id is the Linux process id, as in the C++
@@ -140,6 +157,13 @@ pub struct Thread {
     pub name: Vec<u8>,
     /// The priority last set by `set_thread_priority` or registered.
     pub priority: i32,
+    /// Whether `set_thread_priority` set [`priority`](Self::priority): it is
+    /// then the kernel's `thread->priority`, which `get_thread_info`
+    /// reports (`thread.cpp:fill_thread_info`).
+    pub priority_set: bool,
+    /// The generation of the last stop sent to the thread and not yet
+    /// continued (`suspend_thread` of another thread), 0 for none.
+    pub stop: u64,
     /// The semaphore the thread said it waits on (`register_thread_info`).
     pub sem: i32,
     /// The registered lowest stack address.
@@ -169,6 +193,8 @@ impl Thread {
             host: None,
             name: Vec::new(),
             priority: haiku_abi::B_NORMAL_PRIORITY,
+            priority_set: false,
+            stop: 0,
             sem: 0,
             stack_base: 0,
             stack_end: 0,

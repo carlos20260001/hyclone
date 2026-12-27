@@ -1,0 +1,107 @@
+# The Rust server's transcript of the sequence `images`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+register_image: wrong size => 0xffffffff80000005
+register_image: bad address => 0xffffffff80001301
+register_image: app => image0
+register_image: library => image1
+get_image_info => 0x0 image1 type 2 text 4096 data 512 name \"/lib/libroot.so\"
+#
+# WRONG: image.cpp:_user_get_image_info refuses only a size above
+# sizeof(image_info) and copies the size asked for: B_OK. The Rust server:
+# B_BAD_VALUE.
+get_image_info: short size => 0x0
+#
+# WRONG: image.cpp:_get_image_info: an unknown id is B_ENTRY_NOT_FOUND.
+# The Rust server: B_BAD_VALUE.
+get_image_info: unknown id => 0xffffffff80006003
+#
+# WRONG: as for an unknown id, B_ENTRY_NOT_FOUND.
+get_image_info: -1 => 0xffffffff80006003
+get_image_info: bad address => 0xffffffff80001301
+#
+# image.cpp:_get_next_image_info: team 0 is B_CURRENT_TEAM.
+# WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: team 0 => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie 1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 2; end 0xffffffff80006003 cookie 2
+#
+# WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: self => image0 type 1 text 4096 data 512 name \"/bin/app\" cookie 1; image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 2; end 0xffffffff80006003 cookie 2
+#
+# WRONG: image.cpp:_get_next_image_info: Team::Get fails, B_BAD_TEAM_ID (on
+# the system team 1 is the kernel's; here there is none). The Rust server:
+# B_BAD_VALUE.
+get_next_image_info: unknown team => end 0xffffffff80001103 cookie 0
+#
+# WRONG: image.cpp:_user_get_next_image_info refuses only a size above
+# sizeof(image_info): B_OK. The Rust server: B_BAD_VALUE.
+get_next_image_info: short size => 0x0
+get_next_image_info: bad cookie => 0xffffffff80001301
+get_next_image_info: bad info => 0xffffffff80001301
+#
+# WRONG: image.cpp:_get_next_image_info: no image at index -1,
+# B_ENTRY_NOT_FOUND. The Rust server: B_BAD_VALUE.
+get_next_image_info: cookie -1 => 0xffffffff80006003 cookie -1
+#
+# WRONG: as for cookie -1, B_ENTRY_NOT_FOUND.
+get_next_image_info: cookie past the end => 0xffffffff80006003 cookie 500
+image_relocated: library => 0x0
+unregister_image => 0x0
+#
+# WRONG: image.cpp:unregister_image: an id the team does not have is
+# B_ENTRY_NOT_FOUND. The Rust server: B_BAD_VALUE; the C++ server: B_OK.
+unregister_image: twice => 0xffffffff80006003
+#
+# image.cpp:_user_image_relocated returns nothing and only logs an unknown
+# id; the servercall's status is the server's own. C++ server: B_OK.
+image_relocated: unregistered => 0xffffffff80000005
+#
+# WRONG: image.cpp:_get_image_info: B_ENTRY_NOT_FOUND.
+get_image_info: unregistered => 0xffffffff80006003
+#
+# WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: after unregistering => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 1; end 0xffffffff80006003 cookie 1
+register_image: after unregistering => image2
+#
+# image.cpp:register_image appends to the team's image_list, and ids are
+# not reused: registration order. C++ server: reused id 0, newest first.
+# WRONG: image.cpp:_get_next_image_info ends the walk with B_ENTRY_NOT_FOUND;
+# the Rust server ends it with B_BAD_VALUE.
+# WRONG: the cookie is the index of the next image (image.cpp:
+# _get_next_image_info, (*cookie)++), unchanged at the end; the Rust server
+# writes the next image's id, then -1.
+get_next_image_info: with the second app => image1 type 2 text 4096 data 512 name \"/lib/libroot.so\" cookie 1; image2 type 1 text 4096 data 512 name \"/bin/second\" cookie 2; end 0xffffffff80006003 cookie 2
+image_relocated: app => 0x0
+wait_for_app_load: woken by image_relocated => 0x0
+notify_loading_app: failure => 0x0
+#
+# team.cpp:load_image_internal returns the result the child passed to
+# image.cpp:notify_loading_app. C++ server: B_OK.
+wait_for_app_load: after a failure => 0xffffffff80000000
+wait_for_app_load: nothing left => 0xffffffff8000700d after 2 s true
+notify_loading_app: success => 0x0
+wait_for_app_load: from another thread => 0x0
+wait_for_app_load: another team connected => true
+notify_loading_app: another team waiting => 0x0
+#
+# image.cpp:notify_loading_app wakes only the poster's own team->loading_info,
+# set by its parent: another team never takes it. C++ server: gave it to
+# whichever team waited first.
+wait_for_app_load: the poster, another team waiting => 0x0
+#
+# As above: another team's wait is not woken. C++ server: B_OK.
+wait_for_app_load: another team => 0xffffffff8000700d

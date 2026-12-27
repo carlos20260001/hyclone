@@ -87,6 +87,19 @@ impl ThreadHandle {
         pidfd::pidfd_send_signal(self.fd.as_fd(), signal, pidfd::PIDFD_SIGNAL_THREAD)
     }
 
+    /// [`send_signal`](Self::send_signal) with `value` as the signal's
+    /// `si_value` (`SI_QUEUE`, as `sigqueue(3)`).
+    ///
+    /// # Errors
+    ///
+    /// The thread has ended, or the signal is not permitted.
+    pub fn send_signal_value(&self, signal: i32, value: usize) -> Result<(), AuthError> {
+        if self.ended()? {
+            return Err(AuthError::Refused("the thread has ended"));
+        }
+        pidfd::pidfd_send_signal_value(self.fd.as_fd(), signal, value, pidfd::PIDFD_SIGNAL_THREAD)
+    }
+
     /// Whether the thread has ended: its pidfd is readable now. Once true,
     /// it stays true.
     ///

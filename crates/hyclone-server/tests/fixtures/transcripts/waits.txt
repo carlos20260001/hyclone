@@ -1,0 +1,66 @@
+# The Rust server's transcript of the sequence `waits`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+#
+# WRONG: thread.cpp:suspend_thread (thread_suspend_thread) stops another
+# thread of the team too: B_OK. The Rust server: ENOSYS (not implemented).
+suspend_thread: another thread => 0x0
+suspend_thread: unknown thread => 0xffffffff80001100
+resume_thread: unknown thread => 0xffffffff80001100
+resume_thread: not suspended => 0x0
+wait_for_resume: not suspended => 0x0
+#
+# thread.cpp:thread_suspend_thread on the caller stops it until
+# resume_thread. C++ server: only changed the reported state.
+wait_for_resume: suspended itself, before resume_thread => waiting
+#
+# thread.cpp:thread_resume_thread: the sleeper is still suspended, B_OK.
+# C++ server: B_BAD_THREAD_ID, the thread having left.
+resume_thread: the sleeper => 0x0
+suspend_thread, wait_for_resume: the sleeper => 0x0 0x0
+wait_for_resume: registered suspended, before resume_thread => waiting
+resume_thread: the spawned thread => 0x0
+register_thread_info, wait_for_resume: the spawned thread => 0x0 0x0
+send_data: to a waiting receiver => 0x0
+send_data: while one is unread => 0x0
+receive_data: both messages => code 0x7 from main \"hello\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\\0\"; code 0xfffffffffffffff7 from main \"wo\"
+send_data: unknown thread => 0xffffffff80001100
+#
+# WRONG: thread.cpp:_user_send_data refuses address 8, below USER_BASE
+# (IS_USER_ADDRESS), with B_BAD_ADDRESS before send_data_etc checks
+# THREAD_MAX_MESSAGE_SIZE. The Rust server: B_NO_MEMORY; the C++ server:
+# B_BAD_ADDRESS.
+send_data: 64 KiB + 1 at a bad address => 0xffffffff80001301
+send_data: bad address => 0xffffffff80001301
+#
+# thread.cpp:_user_send_data checks the address (buffer != NULL &&
+# !IS_USER_ADDRESS(buffer)) before send_data_etc looks at the size:
+# B_BAD_ADDRESS, even for an empty message.
+send_data: address 0x1, size 0 => 0xffffffff80001301
+send_data: to itself, empty => 0x0
+receive_data: from itself => 0x3 from main
+receive_data: bad buffer => 0xffffffff80001301
+receive_data: bad sender address => 0xffffffff80001301
+receive_data: no room => 0x6
+block_thread: no user_thread => 0xffffffff80001301
+unblock_thread: no user_thread => 0xffffffff80001301
+register_user_thread => 0x0
+block_thread: 20 ms => 0xffffffff80000009 word -2147483639
+unblock_thread: itself => 0x0 word -5
+#
+# thread.cpp:_user_block_thread returns a wait_status already <= 0 at
+# once.
+block_thread: unblocked already => 0xfffffffffffffffb
+block_thread: absolute, in the past => 0xffffffff80000009
+#
+# syscall_restart.h keeps a relative 0; thread.cpp:
+# thread_block_with_timeout times out at once: B_TIMED_OUT.
+block_thread: relative 0 => 0xffffffff80000009
+unblock_thread: a thread with no user_thread => 0xffffffff80001301
+unblock_thread: unknown thread => 0xffffffff80001100
+block_thread: no timeout, before unblock_thread => waiting
+unblock_thread: the blocked thread => 0x0
+block_thread: woken => 0x0 0xfffffffffffffffd word -3

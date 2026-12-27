@@ -1,0 +1,37 @@
+# The Rust server's transcript of the sequence `volumes`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+setcwd: / => 0x0
+next_device: 1st => dev0: \"rootfs\" \"\" flags 0x0
+next_device: 2nd => dev1: \"devfs\" \"\" flags 0x0
+next_device: 3rd => dev2: \"systemfs\" \"boot\" flags 0xc
+next_device: 4th => dev3: \"packagefs\" \"system\" flags 0x2000c
+next_device: 5th => dev4: \"packagefs\" \"config\" flags 0x2000c
+next_device: 6th => dev5: \"systemfs\" \"SystemRoot\" flags 0xc
+#
+# fs/vfs.cpp:fs_next_device: past the last mount, B_BAD_VALUE.
+next_device: after the last => 0xffffffff80000005
+read_stat: / => 40755 dev0 node0
+read_stat: /boot => 40755 dev2 node1
+read_stat: /boot/system => 40755 dev3 node2
+read_stat: /boot/system/packages => 40755 dev3 node3
+read_stat: /system, not followed => 120777 dev0 node4
+read_stat: /system, followed => 40755 dev3 node2
+read_stat: the hidden state directory => 0xffffffff80006003
+read_stat: missing => 0xffffffff80006003
+vchroot_expandat: a missing directory => 0xffffffff80006003 <prefix>/boot/system/bin
+register_fd: /boot/system => 0x0
+register_fd: /boot => 0x0
+GET_VOLUME_INFO: /boot/system => type 0, scope dev2 node1, 1 directory: dev3 node3
+GET_VOLUME_INFO: /boot, not packagefs => 0xffffffff80000005
+GET_VOLUME_INFO: an unregistered descriptor => 0xffffffff80006000
+GET_VOLUME_INFO: 39 bytes => 0xffffffff80000005
+GET_PACKAGE_INFOS: no package => 0 packages, 8 bytes needed
+GET_PACKAGE_INFOS: 39 bytes => 0xffffffff80000005
+CHANGE_ACTIVATION: nothing => 0x0
+CHANGE_ACTIVATION: a package that is not there => 0x0
+CHANGE_ACTIVATION: a name outside the request => 0xffffffff80000005
+ioctl: an unknown operation => 0xffffffff80000005

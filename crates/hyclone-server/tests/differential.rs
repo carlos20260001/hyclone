@@ -1,52 +1,161 @@
-//! The port and semaphore servercalls against the C++ and the Rust server
-//! (R2a's differential harness): the same request sequence, from this test
-//! process as the guest, must give the same transcript from both, except
-//! the steps listed in [`EXPECTED_DIFFERENCES`] (ARCHITECTURE.md §18).
-//!
-//! The shared harness (`harness/mod.rs`) runs the C++ server named by
-//! `HYCLONE_CXX_SERVER`, and only the Rust server without it. Ids differ
-//! by design (the C++ server counts from 0 and reuses freed ids), so the
-//! transcript names them by order of appearance.
+//! The port and semaphore servercalls (R2a, ARCHITECTURE.md §18): one
+//! request sequence, from this test process as the guest, whose transcript
+//! must equal the golden `tests/fixtures/transcripts/ports_and_semaphores.txt`
+//! (see `harness/mod.rs`). [`NOTES`] cites the kernel for each step whose
+//! result is not obvious, and for each where the C++ server differed.
+//! Ids are named by order of appearance.
 
 mod harness;
 
-use std::{path::Path, thread, time::Duration};
+use std::{thread, time::Duration};
 
 use haiku_abi::{
     B_ABSOLUTE_TIMEOUT, B_DO_NOT_RESCHEDULE, B_RELATIVE_TIMEOUT, B_TIMEOUT, haiku_port_info,
     haiku_port_message_info,
 };
-use harness::{Client, Context, Transcript, address, address_mut, length, pid, system_time, word};
+use harness::{
+    Client, Context, Note, Transcript, address, address_mut, length, pid, system_time, word,
+};
 use hyclone_proto::ServercallId as Call;
 
-/// Steps whose results differ on purpose, each one of ARCHITECTURE.md §18.
-const EXPECTED_DIFFERENCES: &[&str] = &[
-    // A message above 256 KiB is refused before its (bad) buffer is read.
-    "write_port: 256 KiB + 1 at a bad address",
-    // A release count of 0 is B_BAD_VALUE, as on the system.
-    "release_sem_etc: count 0",
-    // A count above INT32_MAX is B_BAD_VALUE; C++ makes it negative.
-    "acquire_sem_etc: count 2^31",
-    "get_sem_count: after the 2^31 acquire",
-    // The team walk reports the last port of consecutive ids.
-    "get_next_port_info: walk",
-    // Deleting one of two same-named ports leaves the other findable.
-    "find_port: twin after deleting the first",
-    // A negative relative timeout: B_WOULD_BLOCK at once, as the system's
-    // `sem.cpp:switch_sem_etc` answers; the C++ server's semaphore never
-    // answers it.
-    "acquire_sem_etc: negative relative",
-    // B_CAN_INTERRUPT is accepted, as the system's `_user_acquire_sem_etc`
-    // sets it for every call; the C++ server refuses it. The unit it took
-    // is then missing for the next step.
-    "acquire_sem_etc: B_CAN_INTERRUPT",
-    "acquire_sem_etc: 1 of 1, no wait",
-    // B_RELEASE_ALL is accepted (`sem.cpp:release_sem_etc`); the C++ server
-    // refuses it.
-    "release_sem_etc: B_RELEASE_ALL",
-    // Closing a closed port succeeds, as the system's `port.cpp:close_port`
-    // does; the C++ server answers B_BAD_PORT_ID.
-    "close_port: twice",
+/// The steps checked against the kernel sources whose result is not
+/// obvious, or where the C++ server answered otherwise. A note marked
+/// "WRONG" holds the kernel's result in the golden file where the Rust
+/// server answers otherwise: a known bug, failing until it is fixed.
+const NOTES: &[Note] = &[
+    Note {
+        step: "acquire_sem_etc: absolute in the past",
+        kernel: "sem.cpp:switch_sem_etc: only a negative absolute timeout fails at once;\n\
+                 1 us is waited for and times out (B_TIMED_OUT).",
+    },
+    Note {
+        step: "acquire_sem_etc: B_CAN_INTERRUPT",
+        kernel: "sem.cpp:_user_acquire_sem_etc adds B_CAN_INTERRUPT to every call, so the\n\
+                 flag is accepted and a unit taken. C++ server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "acquire_sem_etc: 1 of 1, no wait",
+        kernel: "sem.cpp:switch_sem_etc: the B_CAN_INTERRUPT step took a unit, so this\n\
+                 one would block: B_WOULD_BLOCK. C++ server: B_OK.",
+    },
+    Note {
+        step: "release_sem_etc: B_RELEASE_ALL",
+        kernel: "sem.cpp:release_sem_etc: with B_RELEASE_ALL the count is net_count -\n\
+                 count, 0 with no waiter: B_OK and no change. C++ server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "release_sem_etc: count 0",
+        kernel: "sem.cpp:release_sem_etc: count <= 0 without B_RELEASE_ALL is B_BAD_VALUE.\n\
+                 C++ server: B_OK.",
+    },
+    Note {
+        step: "acquire_sem_etc: count 2^31",
+        kernel: "sem.cpp:switch_sem_etc: the count is an int32, so 2^31 is negative:\n\
+                 B_BAD_VALUE (count <= 0). C++ server: B_OK, adding units.",
+    },
+    Note {
+        step: "get_sem_count: after the 2^31 acquire",
+        kernel: "sem.cpp:get_sem_count: unchanged by the refused acquire. C++ server: 0.",
+    },
+    Note {
+        step: "acquire_sem: blocked, released, deleted",
+        kernel: "sem.cpp:uninit_sem_locked (from delete_sem_internal) unblocks the waiters\n\
+                 with B_BAD_SEM_ID.",
+    },
+    Note {
+        step: "create_port: capacity 4097",
+        kernel: "port.cpp:create_port: queueLength above MAX_QUEUE_LENGTH (4096) is\n\
+                 B_BAD_VALUE.",
+    },
+    Note {
+        step: "find_port: with the NUL",
+        kernel: "WRONG: port.cpp:_user_find_port copies the name with user_strlcpy, so it\n\
+                 ends at its first NUL and \"mailbox\\0\" finds port0. The Rust server\n\
+                 compares the whole length (B_NAME_NOT_FOUND), although create_port\n\
+                 keeps a name up to its first NUL (hyclone-kernel port.rs).",
+    },
+    Note {
+        step: "find_port: 40 bytes",
+        kernel: "port.cpp:_user_find_port keeps B_OS_NAME_LENGTH - 1 bytes: 31 x, no such\n\
+                 port.",
+    },
+    Note {
+        step: "port_count: closed",
+        kernel: "port.cpp:port_count: a closed port still counts its queued message.",
+    },
+    Note {
+        step: "read_port: closed, queued",
+        kernel: "port.cpp:read_port_etc: a closed port is B_BAD_PORT_ID only once empty.",
+    },
+    Note {
+        step: "close_port: twice",
+        kernel: "port.cpp:close_port only sets the capacity to 0: closing again is B_OK.\n\
+                 C++ server: B_BAD_PORT_ID.",
+    },
+    Note {
+        step: "get_port_message_info_etc",
+        kernel: "port.cpp:writev_port_etc: sender and group are the writer's euid and\n\
+                 egid, 0 for this team, which registered no ids.",
+    },
+    Note {
+        step: "write_port from address 1 with size 0",
+        kernel: "port.cpp:_user_write_port_etc: a buffer that is not NULL must pass\n\
+                 IS_USER_ADDRESS whatever the size; 1 is below USER_BASE: B_BAD_ADDRESS.",
+    },
+    Note {
+        step: "write_port: deleted, oversized",
+        kernel: "WRONG: port.cpp:_user_write_port_etc refuses a buffer below USER_BASE\n\
+                 (0x100000 on x86_64, IS_USER_ADDRESS) with B_BAD_ADDRESS before\n\
+                 writev_port_etc looks at the port. The Rust server: B_BAD_PORT_ID.",
+    },
+    Note {
+        step: "write_port: 256 KiB + 1 at a bad address",
+        kernel: "WRONG: port.cpp:_user_write_port_etc: B_BAD_ADDRESS for address 8, below\n\
+                 USER_BASE, before writev_port_etc checks PORT_MAX_MESSAGE_SIZE. The Rust\n\
+                 server: B_BAD_VALUE (the size check), and the C++ server B_BAD_ADDRESS.",
+    },
+    Note {
+        step: "read_port: blocked, written, deleted",
+        kernel: "port.cpp:uninit_port wakes the reader with B_BAD_PORT_ID.",
+    },
+    Note {
+        step: "get_next_port_info: walk",
+        kernel: "WRONG: port.cpp:_get_next_port_info walks the team's port list by index:\n\
+                 both ports, then B_BAD_PORT_ID, returning before it writes the cookie, so\n\
+                 the cookie stays at 2 (_user_get_next_port_info copies it back\n\
+                 unchanged). The Rust server ends with B_BAD_VALUE and cookie -1 (as the\n\
+                 C++ server, which also missed the last port).",
+    },
+    Note {
+        step: "get_next_port_info: no such team",
+        kernel: "WRONG: port.cpp:_user_get_next_port_info: a NULL info is B_BAD_VALUE\n\
+                 before the team is looked up. The Rust server: B_BAD_TEAM_ID.",
+    },
+    Note {
+        step: "get_next_port_info: negative cookie",
+        kernel: "WRONG: port.cpp:_get_next_port_info: no index matches -1, so\n\
+                 B_BAD_PORT_ID. The Rust server: B_BAD_VALUE.",
+    },
+    Note {
+        step: "find_port: twins",
+        kernel: "port.cpp:find_port returns the first port sPortsByName.Lookup meets: in one\n\
+                 bucket the newest, unless a resize reversed the chain (OpenHashTable.h:\n\
+                 _Insert, _Resize). The kernel allows either twin, so this golden freezes\n\
+                 a choice: the older, port3, the Rust server's rule (hyclone-server-core\n\
+                 ipc.rs: find_port takes the first of port_names). The newer would be\n\
+                 kernel-correct too; changing the rule means updating this step.",
+    },
+    Note {
+        step: "find_port: twin after deleting the first",
+        kernel: "port.cpp:delete_port removes only that port from sPortsByName: the twin is\n\
+                 found. C++ server: B_NAME_NOT_FOUND.",
+    },
+    Note {
+        step: "acquire_sem_etc: negative relative",
+        kernel: "syscall_restart.h:syscall_restart_handle_timeout_pre keeps a timeout\n\
+                 <= 0 relative; sem.cpp:switch_sem_etc then answers B_WOULD_BLOCK.\n\
+                 C++ server: no reply.",
+    },
 ];
 
 fn port_info(t: &Transcript, info: &haiku_port_info) -> String {
@@ -187,7 +296,7 @@ fn run(context: &Context) -> Transcript {
     let s = g.call(Call::FindPort, &[address(b"mail"), 4]);
     t.status("find_port: a prefix", s);
     let s = g.call(Call::FindPort, &[address(b"mailbox\0"), 8]);
-    t.status("find_port: with the NUL", s);
+    t.found("find_port: with the NUL", "port", s);
     let long = [b'x'; 40];
     let s = g.call(Call::FindPort, &[address(&long), 40]);
     t.status("find_port: 40 bytes", s);
@@ -200,8 +309,12 @@ fn run(context: &Context) -> Transcript {
     };
     let s = write(&mut g, 7, b"hello", 0, 0);
     t.status("write_port", s);
-    let s = write(&mut g, 8, b"", 0, 0);
+    // A real buffer of no bytes: an empty literal's address is dangling
+    // (1), below any user address (port.cpp:_user_write_port_etc).
+    let s = write(&mut g, 8, &b"hello"[..0], 0, 0);
     t.status("write_port: empty", s);
+    let s = g.call(Call::WritePortEtc, &[port, 8, 1, 0, 0, 0]);
+    t.status("write_port from address 1 with size 0", s);
     let s = write(&mut g, 9, b"x", timeout, 0);
     t.status("write_port: full, no wait", s);
     let s = write(&mut g, 9, b"x", timeout, 1000);
@@ -404,10 +517,6 @@ fn run(context: &Context) -> Transcript {
 }
 
 #[test]
-fn both_servers_answer_ports_and_semaphores_alike() {
-    harness::compare(
-        Path::new(env!("CARGO_BIN_EXE_hyclone_server")),
-        run,
-        EXPECTED_DIFFERENCES,
-    );
+fn the_ports_and_semaphores_transcript_matches_its_golden() {
+    harness::check("ports_and_semaphores", run, NOTES);
 }

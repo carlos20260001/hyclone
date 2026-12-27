@@ -54,6 +54,37 @@ pub fn kill_only() -> libc::sigset_t {
     without(blockable(), libc::SIGRTMIN())
 }
 
+/// The mask of a thread stopped by the server (`requests`): every blockable
+/// signal but `SIGKILLTHR` and `open`, the request signal that continues
+/// it. A suspended thread runs no handler of the guest's until it is
+/// resumed (`signal.cpp:handle_signals`).
+pub fn stopped(open: c_int) -> libc::sigset_t {
+    without(kill_only(), open)
+}
+
+/// The value a queued signal (`SI_QUEUE`, `sigqueue(3)`) carries, from the
+/// siginfo the kernel passed an `SA_SIGINFO` handler; `None` for any other
+/// signal. Async-signal-safe.
+pub fn queued_value(info: *const libc::siginfo_t) -> Option<usize> {
+    // SAFETY: the kernel passes an `SA_SIGINFO` handler a valid siginfo,
+    // or none.
+    let info = unsafe { info.as_ref() }?;
+    if info.si_code != libc::SI_QUEUE {
+        return None;
+    }
+    // SAFETY: for `SI_QUEUE` the kernel filled the queued-signal fields,
+    // `si_value` among them.
+    Some(unsafe { info.si_value() }.sival_ptr.addr())
+}
+
+/// Waits for a signal with `mask` in force, and returns once a handler
+/// has run (`sigsuspend`). Async-signal-safe.
+pub fn suspend(mask: &libc::sigset_t) {
+    // SAFETY: `mask` is a valid sigset_t for the call; sigsuspend only
+    // reads it, and always returns -1 with EINTR once a handler has run.
+    unsafe { libc::sigsuspend(mask) };
+}
+
 /// The set loader sections block (for `jump::enter`'s epilogue).
 pub fn blocked_set() -> libc::sigset_t {
     blockable()

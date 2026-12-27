@@ -1,0 +1,20 @@
+# The request protocol as a handler sees it, from the Rust server,
+# reviewed against the kernel sources. Each step is `label => result`.
+# Rewrite with HYCLONE_UPDATE_GOLDEN=1, then review the diff against the
+# kernel before committing it.
+#
+# vm.cpp:_user_transfer_area returns the new area's id: here the one the
+# handler answered, the clone.
+transfer_area: reply => clone
+#
+# vm.cpp:_user_transfer_area copies the new area's address back to
+# userAddress. C++ server: left it as the guest passed it (0x1234).
+transfer_area: address written back => 0x50000000
+handler: signals => 1
+handler: request size => 24
+#
+# No kernel counterpart (the server asks the guest to map the area):
+# 0 and the transferred area, the base area and the address spec (7),
+# the address the guest passed.
+handler: request words => 0x0 shared; base 0x7; address 0x1234
+handler: get_area_info as the target thread => 0x0

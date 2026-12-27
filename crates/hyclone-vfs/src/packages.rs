@@ -36,7 +36,7 @@
 //! resolutions that find the packages.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{self, BufReader, Read, Write},
     os::{
@@ -45,7 +45,7 @@ use std::{
     },
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -104,6 +104,45 @@ pub(crate) struct PackageVolume {
     /// Whether unmounting removes the extracted packages (a volume a guest
     /// mounted; the standard volumes keep theirs).
     pub clean_up: bool,
+    /// The ids of the nodes extractions made in this server's run.
+    nodes: Mutex<NodeIds>,
+}
+
+/// The most extracted nodes whose ids [`NodeIds`] keeps. Past it a new
+/// node has the plain host-inode id (as one extracted by an earlier run),
+/// which can repeat a removed node's.
+pub(crate) const MAX_NODE_IDS: usize = 1 << 20;
+
+/// The ids of the nodes an extraction made: packagefs
+/// `Volume.cpp:_CreateUnpackingNode` gives every node of an activated
+/// package a new id (`fNextNodeID++`). A node's id is the hash of its host
+/// device and inode with the serial number of its creation, so a node
+/// made again where the host reuses a removed node's inode number still
+/// has a new id. One entry per extracted node that exists; a removal takes
+/// its entry.
+#[derive(Debug, Default)]
+struct NodeIds {
+    serials: HashMap<(u64, u64), u64>,
+    next: u64,
+}
+
+impl NodeIds {
+    /// A node was made at host `(dev, ino)`.
+    fn made(&mut self, key: (u64, u64)) {
+        if self.serials.len() >= MAX_NODE_IDS && !self.serials.contains_key(&key) {
+            return;
+        }
+        self.next = self.next.wrapping_add(1);
+        self.serials.insert(key, self.next);
+    }
+
+    /// The id guests see for the node at host `(dev, ino)`.
+    fn inode(&self, (dev, ino): (u64, u64)) -> i64 {
+        match self.serials.get(&(dev, ino)) {
+            Some(&serial) => crate::stat::made_inode(dev, ino, serial),
+            None => crate::stat::host_inode(dev, ino),
+        }
+    }
 }
 
 impl PackageVolume {
@@ -114,7 +153,17 @@ impl PackageVolume {
             busy: AtomicBool::new(false),
             root_mode,
             clean_up,
+            nodes: Mutex::default(),
         }
+    }
+
+    fn nodes(&self) -> MutexGuard<'_, NodeIds> {
+        self.nodes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The id guests see for the node at host `(dev, ino)` in this volume.
+    pub(crate) fn inode(&self, dev: u64, ino: u64) -> i64 {
+        self.nodes().inode((dev, ino))
     }
 
     /// Marks the volume busy, or says it already is.
@@ -140,6 +189,29 @@ impl Drop for Busy<'_> {
 /// the volume's root.
 struct HostDisk<'a> {
     root: BorrowedFd<'a>,
+    /// The volume's node ids: a node made gets a new one, a node removed
+    /// takes its id and its entry ref with it.
+    volume: &'a PackageVolume,
+    vfs: &'a Vfs,
+    /// The volume's device.
+    dev: i32,
+}
+
+impl HostDisk<'_> {
+    /// Records the node just made at `fd` (a node not recorded keeps the
+    /// plain host-inode id; nothing else depends on it).
+    fn made(&self, fd: BorrowedFd<'_>) {
+        if let Ok(stat) = sys::fstat(fd) {
+            self.volume.nodes().made((stat.st_dev, stat.st_ino));
+        }
+    }
+
+    /// Records the node made at `name` in `dir`.
+    fn made_at(&self, dir: &OwnedFd, name: &[u8]) {
+        if let Ok(fd) = sys::open_child(dir.as_fd(), name, libc::O_PATH) {
+            self.made(fd.as_fd());
+        }
+    }
 }
 
 fn time_of(seconds: i64, nanos: i64) -> Time {
@@ -204,32 +276,56 @@ impl Disk for HostDisk<'_> {
     }
 
     fn directory(&mut self, dir: &OwnedFd, name: &[u8]) -> io::Result<OwnedFd> {
-        match sys::mkdir_at(dir.as_fd(), name, 0o755) {
-            Ok(()) => {}
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
+        let made = match sys::mkdir_at(dir.as_fd(), name, 0o755) {
+            Ok(()) => true,
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => false,
             Err(e) => return Err(e),
+        };
+        let fd = sys::open_child(dir.as_fd(), name, libc::O_PATH | libc::O_DIRECTORY)?;
+        if made {
+            self.made(fd.as_fd());
         }
-        sys::open_child(dir.as_fd(), name, libc::O_PATH | libc::O_DIRECTORY)
+        Ok(fd)
     }
 
     fn remove(&mut self, dir: &OwnedFd, name: &[u8]) -> io::Result<()> {
-        let is_dir = self
-            .status(dir, name)?
-            .is_some_and(|s| s.kind == FileType::Directory);
-        let kind = if is_dir {
+        let fd = match sys::open_child(dir.as_fd(), name, libc::O_PATH) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                return sys::unlink_at(dir.as_fd(), name, Unlink::File);
+            }
+            Err(e) => return Err(e),
+        };
+        let stat = sys::fstat(fd.as_fd())?;
+        let kind = if stat.st_mode & libc::S_IFMT == libc::S_IFDIR {
             Unlink::Directory
         } else {
             Unlink::File
         };
-        sys::unlink_at(dir.as_fd(), name, kind)
+        sys::unlink_at(dir.as_fd(), name, kind)?;
+        // The node is gone: its id goes, and so does its entry ref, which
+        // would otherwise lead to whatever is made at its path next.
+        let key = (stat.st_dev, stat.st_ino);
+        let id = {
+            let mut nodes = self.volume.nodes();
+            let id = nodes.inode(key);
+            nodes.serials.remove(&key);
+            id
+        };
+        self.vfs.forget_ref(crate::ref_key(self.dev, id));
+        Ok(())
     }
 
     fn create_file(&mut self, dir: &OwnedFd, name: &[u8]) -> io::Result<File> {
-        sys::create_file(dir.as_fd(), name, 0o600)
+        let file = sys::create_file(dir.as_fd(), name, 0o600)?;
+        self.made(file.as_fd());
+        Ok(file)
     }
 
     fn create_symlink(&mut self, dir: &OwnedFd, name: &[u8], target: &[u8]) -> io::Result<()> {
-        sys::symlink_at(target, dir.as_fd(), name)
+        sys::symlink_at(target, dir.as_fd(), name)?;
+        self.made_at(dir, name);
+        Ok(())
     }
 
     fn set_mode(&mut self, dir: &OwnedFd, name: &[u8], mode: u32) -> io::Result<()> {
@@ -431,6 +527,8 @@ pub enum Activation {
 struct Extraction<'a> {
     vfs: &'a Vfs,
     point: &'a VfsPath,
+    volume: &'a PackageVolume,
+    dev: i32,
     root: OwnedFd,
     tree: Tree,
     source: PackageSource,
@@ -442,6 +540,10 @@ impl<'a> Extraction<'a> {
     /// Reads the installed packages of the volume `mount` (their files
     /// only).
     fn start(vfs: &'a Vfs, mount: &'a Mount) -> io::Result<Self> {
+        let volume = mount
+            .packages
+            .as_ref()
+            .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
         let root = mount
             .host_root()
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?
@@ -479,6 +581,8 @@ impl<'a> Extraction<'a> {
         Ok(Self {
             vfs,
             point: &mount.point,
+            volume,
+            dev: mount.id,
             source: PackageSource {
                 installed: installed_dir,
                 open: None,
@@ -535,6 +639,9 @@ impl<'a> Extraction<'a> {
     fn write(&mut self) {
         let mut disk = HostDisk {
             root: self.root.as_fd(),
+            volume: self.volume,
+            vfs: self.vfs,
+            dev: self.dev,
         };
         let root = match self.root.try_clone() {
             Ok(root) => root,

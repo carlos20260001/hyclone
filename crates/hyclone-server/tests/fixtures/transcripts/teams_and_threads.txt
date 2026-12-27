@@ -1,0 +1,95 @@
+# The Rust server's transcript of the sequence `teams_and_threads`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+register_team_info => 0x0
+register_team_info: another team => 0xffffffff8000000f
+register_team_info: bad address => 0xffffffff80001301
+get_team_info: current => 0x0 self argc 2 args \"app -x\" nub thread -1 nub port -1 uid 0 gid 0
+get_team_info: current, counts => threads 2 images 1
+get_team_info: self => 0x0 self argc 2 args \"app -x\" nub thread -1 nub port -1 uid 0 gid 0
+get_team_info: self, counts => threads 2 images 1
+get_team_info: system => 0x0 server nub thread -1 nub port -1
+get_team_info: unknown team => 0xffffffff80001103
+get_team_info: bad address => 0xffffffff80001301
+#
+# WRONG: team.cpp:_get_next_team_info walks ids upwards (the lower id
+# first), sets *cookie = ++slot (the id + 1), and ends with B_BAD_TEAM_ID,
+# again on the next call, before _user_get_next_team_info copies the cookie
+# back: unchanged. The Rust server: the server first with cookie -2, the
+# end B_BAD_VALUE with cookie -1.
+get_next_team_info: walk => 0x0 the lower id cookie id + 1; 0x0 the higher id cookie id + 1; 0xffffffff80001103 nothing cookie unchanged; again 0xffffffff80001103; teams self, server
+get_next_team_info: bad cookie => 0xffffffff80001301
+get_next_team_info: bad info => 0xffffffff80001301
+register_thread_info => 0x0
+register_thread_info: another thread => 0xffffffff8000000f
+register_thread_info: another team => 0xffffffff8000000f
+register_thread_info: bad address => 0xffffffff80001301
+get_thread_info => main team self name \"worker\" priority 0 sem 77
+#
+# thread.cpp:fill_thread_info reports the stack the thread was given: here
+# the one it registered. C++ server: one from /proc.
+get_thread_info: stack => 0x100000 0x200000
+get_thread_info: second => second team self name \"\" priority 0 sem 0
+get_thread_info: unknown thread => 0xffffffff80001100
+rename_thread: unknown thread => 0xffffffff80001100
+rename_thread => 0x0
+get_thread_info: renamed => main team self name \"renamed thread\" priority 0 sem 77
+rename_thread: bad address => 0xffffffff80001301
+rename_thread: 64 bytes => 0x0
+#
+# thread.cpp:rename_thread keeps B_OS_NAME_LENGTH - 1 bytes.
+get_thread_info: long name => main team self name \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" priority 0 sem 77
+rename_thread: another thread => 0x0
+get_thread_info: other renamed => second team self name \"other\" priority 0 sem 0
+#
+# thread.cpp:_get_next_thread_info: the main thread first, the cookie the
+# thread's id, B_BAD_VALUE past the last. WRONG: the kernel leaves the
+# cookie at the last thread's id (it returns before writing it); the Rust
+# server sets it to -1.
+get_next_thread_info: walk => main cookie main; second cookie second; end 0xffffffff80000005 cookie second
+#
+# WRONG: thread.cpp:_get_next_thread_info: no thread has id -1, so it takes
+# the thread with the next greater id: B_OK. The Rust server: B_BAD_VALUE.
+# (The test sets the cookie to -1 itself.)
+get_next_thread_info: cookie -1 => 0x0
+#
+# WRONG: thread.cpp:_get_next_thread_info: Team::GetAndLock fails,
+# B_BAD_VALUE. The Rust server: B_BAD_TEAM_ID.
+get_next_thread_info: unknown team => 0xffffffff80000005
+get_next_thread_info: bad cookie => 0xffffffff80001301
+#
+# WRONG: thread.cpp:thread_set_thread_priority clamps to
+# THREAD_MAX_SET_PRIORITY (120) and returns the old priority
+# (scheduler.cpp:scheduler_set_thread_priority), here 0. The Rust server:
+# B_BAD_VALUE.
+set_thread_priority: 121 => 0x0
+#
+# WRONG: clamped to THREAD_MIN_SET_PRIORITY (1); the old priority, 120.
+# The Rust server: B_BAD_VALUE.
+set_thread_priority: -1 => 0x78
+#
+# thread.cpp:thread_set_thread_priority: B_BAD_THREAD_ID.
+set_thread_priority: unknown thread => 0xffffffff80001100
+#
+# WRONG: the old priority, 1. The Rust server: B_OK.
+set_thread_priority: 15 => 0x1
+#
+# WRONG: the old priority, 15. The Rust server: B_OK.
+set_thread_priority: 110, real time => 0xf
+#
+# thread.cpp:thread_set_thread_priority returns the other thread's old
+# priority, 0, which the Rust server's B_OK equals.
+set_thread_priority: another thread => 0x0
+#
+# WRONG: the old priority, 110. The Rust server: B_OK.
+set_thread_priority: 10 => 0x6e
+#
+# WRONG: thread.cpp:fill_thread_info reports thread->priority, 10. The Rust
+# server: 0.
+get_thread_info: after priorities => main team self name \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" priority 10 sem 77
+#
+# WRONG: as above, 5. The Rust server: 0.
+get_thread_info: second after priorities => second team self name \"other\" priority 5 sem 0

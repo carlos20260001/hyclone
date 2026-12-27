@@ -548,6 +548,13 @@ intptr_t server_hserver_call_disconnect(hserver_context& context)
     return B_OK;
 }
 
+// name_spawned_child (a load_image child's ids kept for it) is the Rust
+// server's only.
+intptr_t server_hserver_call_name_spawned_child(hserver_context& context, int child)
+{
+    return HAIKU_POSIX_ENOSYS;
+}
+
 intptr_t server_hserver_call_fork(hserver_context& context, int newPid)
 {
     auto& system = System::GetInstance();

@@ -99,23 +99,26 @@ impl Mapping {
     }
 }
 
-/// Maps `file` shared over `[address, address + len)` with `prot`
-/// (`MAP_FIXED`): after `fork`, the child replaces its private copy of a
-/// shared area with the area's file (`loader_fork.cpp`). Checks that the
-/// range is page-aligned, does not wrap, and is mapped now (`maps` is
+/// Maps `file` shared over `[address, address + len)` (`MAP_FIXED`):
+/// after `fork`, the child replaces its private copy of a shared area with
+/// the area's file (`loader_fork.cpp`). Checks that the range is
+/// page-aligned, does not wrap, and is mapped now (`maps` is
 /// `/proc/self/maps`), so it only replaces pages that exist; that they are
 /// the area's is the server's word, which listed the area for this team.
-pub fn map_file_over(
-    address: usize,
-    len: usize,
-    prot: i32,
-    file: &std::fs::File,
-    maps: &str,
-) -> bool {
+///
+/// The new pages get the protections the old ones had in `maps`, page run
+/// by page run: a fork's copy keeps its source's protection and per-page
+/// protections (`vm/vm.cpp:vm_copy_area`), which the area's own protection
+/// no longer describes once part of it was given its own
+/// (`allocate_area_page_protections`). They are mapped with no access
+/// first, so a page whose protection cannot be set again stays
+/// inaccessible rather than getting more access than it had.
+pub fn map_file_over(address: usize, len: usize, file: &std::fs::File, maps: &str) -> bool {
     let aligned = address != 0 && address.is_multiple_of(4096) && len.is_multiple_of(4096);
     if !aligned || !hyclone_loader_core::procfs::covered(maps, address, len) {
         return false;
     }
+    let runs = hyclone_loader_core::procfs::protections(maps, address, len);
     // SAFETY: MAP_FIXED replaces mapped pages of the child's (checked
     // above) with the same pages of the area's file; the loader holds no
     // reference into guest areas.
@@ -123,11 +126,26 @@ pub fn map_file_over(
         libc::mmap(
             std::ptr::with_exposed_provenance_mut(address),
             len,
-            prot,
+            libc::PROT_NONE,
             libc::MAP_FIXED | libc::MAP_SHARED,
             file.as_raw_fd(),
             0,
         )
     };
-    result != libc::MAP_FAILED
+    if result == libc::MAP_FAILED {
+        return false;
+    }
+    let mut restored = true;
+    for (start, end, prot) in runs {
+        // SAFETY: a range of the mapping just made (the runs are cut to
+        // it); mprotect changes page permissions only.
+        restored &= unsafe {
+            libc::mprotect(
+                std::ptr::with_exposed_provenance_mut(start),
+                end - start,
+                prot,
+            ) == 0
+        };
+    }
+    restored
 }
