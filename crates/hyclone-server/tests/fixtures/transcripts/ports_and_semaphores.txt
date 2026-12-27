@@ -78,6 +78,10 @@ find_port: with the NUL => port0
 find_port: 40 bytes => 0xffffffff80000007
 write_port => 0x0
 write_port: empty => 0x0
+#
+# port.cpp:_user_write_port_etc: a buffer that is not NULL must pass
+# IS_USER_ADDRESS whatever the size; 1 is below USER_BASE: B_BAD_ADDRESS.
+write_port from address 1 with size 0 => 0xffffffff80001301
 write_port: full, no wait => 0xffffffff8000000b
 write_port: full, 1 ms => 0xffffffff80000009
 write_port: full, bad buffer => 0xffffffff80001301

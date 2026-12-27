@@ -351,6 +351,12 @@ fn a_port_carries_messages_and_describes_itself() {
     // dangling (1), below any user address, which port.cpp:_user_write_port_etc
     // refuses with B_BAD_ADDRESS whatever the size.
     assert_eq!(guest.write_port(port, 8, &b"hello"[..0], 0, 0), 0);
+    // write_port from address 1 with size 0: not NULL, so it must be a
+    // user address (port.cpp:_user_write_port_etc), and is not.
+    assert_eq!(
+        guest.call(Call::WritePortEtc, &[port, 8, 1, 0, 0, 0]),
+        err(B_BAD_ADDRESS)
+    );
     // Full: no wait, then a short one.
     assert_eq!(
         guest.write_port(port, 9, b"x", timeout, 0),

@@ -98,6 +98,11 @@ const NOTES: &[Note] = &[
                  egid, 0 for this team, which registered no ids.",
     },
     Note {
+        step: "write_port from address 1 with size 0",
+        kernel: "port.cpp:_user_write_port_etc: a buffer that is not NULL must pass\n\
+                 IS_USER_ADDRESS whatever the size; 1 is below USER_BASE: B_BAD_ADDRESS.",
+    },
+    Note {
         step: "write_port: deleted, oversized",
         kernel: "WRONG: port.cpp:_user_write_port_etc refuses a buffer below USER_BASE\n\
                  (0x100000 on x86_64, IS_USER_ADDRESS) with B_BAD_ADDRESS before\n\
@@ -308,6 +313,8 @@ fn run(context: &Context) -> Transcript {
     // (1), below any user address (port.cpp:_user_write_port_etc).
     let s = write(&mut g, 8, &b"hello"[..0], 0, 0);
     t.status("write_port: empty", s);
+    let s = g.call(Call::WritePortEtc, &[port, 8, 1, 0, 0, 0]);
+    t.status("write_port from address 1 with size 0", s);
     let s = write(&mut g, 9, b"x", timeout, 0);
     t.status("write_port: full, no wait", s);
     let s = write(&mut g, 9, b"x", timeout, 1000);
