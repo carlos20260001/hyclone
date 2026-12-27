@@ -638,10 +638,59 @@ token, team, port or area.
     BBitmap per surface buffer, and draws it into the host window with
     `DrawBitmap` of the damaged rects. The host app_server reads the
     guest's pixels where they lie.
-  - [A, open question Q3]: whether a Koan or Vitruvian area can be backed
-    by a given memfd. If not, the bridge creates the host area and the
-    HyClone server maps *that* memory into the guest. It must then still
-    be sealed against shrinking, or have no file the guest can reach.
+  - Both hosts' zero-copy client path is the same: `AS_RECONNECT_BITMAP`
+    and `CloneFromClient` exist in both, and so does
+    `BBitmap(area_id, …)` [V Vitruvian ServerApp.cpp:873,
+    BitmapManager.cpp:366, headers/os/interface/Bitmap.h:68;
+    airos-haiku-master ServerApp.cpp:929, BitmapManager.cpp:229,
+    Bitmap.h:62].
+
+- **Can a host area wrap an external, sealed memfd?** This was open
+  question Q3; it is settled from the host sources. **Yes, in the host
+  kernel module; there is no library call for it yet.**
+  - **How a host area works.** An area is a file descriptor registered
+    with the Nexus kernel module (`NEXUS_AREA_CREATE` with `create.fd`).
+    A clone gets a new descriptor for **the same `struct file`**
+    [V Vitruvian src/system/libroot2/area.cpp:181-240, 332-389;
+    src/system/kernel/nexus/nexus/area.c:125-187, 225-262, nexus at
+    `52d3af9`]. Seals on that file therefore hold for every process that
+    clones it, the host app_server included.
+  - **Vitruvian:**
+    - The module accepts any shmem-backed file at least the requested
+      size for the default kind (`shmem_mapping(...) && i_size >= size`)
+      [V Vitruvian nexus/area.c:104-121]. A sealed memfd is a shmem file,
+      so it passes [A: checked by reading, not by running].
+    - The library has no call that takes an outside descriptor for the
+      default kind. `create_area` always makes its own memfd, and that
+      memfd is not sealable (`memfd_create(name, 0)`)
+      [V Vitruvian libroot2/area.cpp:196]. The only call that takes a
+      descriptor, `_kern_create_gbm_area`, is for dma-bufs alone
+      [V area.cpp:250-317; nexus/area.c:114-119].
+  - **Koan** (`airos-haiku-master`, nexus `71e5929`):
+    - `create_area` makes sealable memfds (`MFD_ALLOW_SEALING`) and
+      exposes them through `__vos_area_memfd`
+      [V airos-haiku-master src/system/libroot2/area.cpp:179-207;
+      headers/private/system/area_memfd.h:20].
+    - Its module takes `create.fd` without checking the file at all
+      [V airos-haiku-master src/system/kernel/nexus/nexus/area.c:95-130].
+  - **So the plan is:**
+    - Add one small private library call on each host,
+      `_kern_create_area_from_memfd(name, address, spec, size, lock,
+      protection, fd)`. It refuses any descriptor that is not a memfd
+      already sealed with `F_SEAL_SHRINK | F_SEAL_GROW` (checked with
+      `F_GET_SEALS`), and registers it as a default-kind area.
+    - The bridge seals the heap and wraps it in a host area with this
+      call. The HyClone server maps the same memfd into the guest.
+      Nothing is copied, and no process can resize the file.
+    - This is a host change in Koan and Vitruvian, additive and private
+      (M5).
+    - Until it lands, the bridge can call `NEXUS_AREA_CREATE` itself.
+      That uses a private interface, so it is not the goal.
+  - **Side finding, not ours to fix here:** ordinary host areas cannot be
+    sealed on Vitruvian, and are not sealed by default on Koan. So any
+    native client that gives the host app_server an area through
+    `AS_RECONNECT_BITMAP` can shrink it afterwards. This is the same
+    SIGBUS risk as in §5.3, from native clients [A: not reproduced].
 - **The copy fallback is not acceptable for full frames.** A full 1080p
   copy (247 µs best case) uses half the budget. A 4K copy (1.3 ms) is
   over it. A copy is allowed only for damage below a fixed size, about
