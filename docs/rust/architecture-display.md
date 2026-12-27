@@ -1,4 +1,4 @@
-# Display: an always-present screen, and guest windows on the host desktop
+# Display: a headless screen, and guest windows on the host desktop
 
 - **Status:** design, revision 2 (2026-12-27). No production code yet.
 - **Revision 2** applies the owner's answers to the first version:
@@ -174,7 +174,7 @@ starts per second [M].
 missing. That is the HyClone condition, but it was not reproduced on real
 hardware.
 
-### 1.2 Is the always-present screen still justified?
+### 1.2 Is the headless screen still justified?
 
 Yes, for two reasons that do not depend on the session question:
 
@@ -184,7 +184,7 @@ Yes, for two reasons that do not depend on the session question:
   If no screen exists, `AcquireScreens` returns `B_ENTRY_NOT_FOUND`
   [V ScreenManager.cpp:123-167] and `Desktop::Init` fails.
 - When `Desktop::Init` fails, G1 found a use-after-free in the system's
-  `~Desktop` (G1 spec, "Limits"). An always-present screen keeps every
+  `~Desktop` (G1 spec, "Limits"). The headless screen keeps every
   client off that path.
 
 But a screen alone does not register app_server with launch_daemon.
@@ -257,7 +257,7 @@ All verified unless marked:
    else from input_server, which the desktop launches
    [V Desktop.cpp:660-667, 2872-2890].
 
-So the **minimal always-present screen** is an HWInterface that
+So the **minimal headless screen** is an HWInterface that
 initialises without hardware and offers a mode. Input can be absent:
 EventDispatcher works without input_server, and the desktop only tries to
 launch it [A: no input_server under HyClone is harmless; check in M1b].
@@ -375,7 +375,7 @@ window level.**
 | Cross-client reach to remove | GET_WINDOW_INFO, MINIMIZE_TEAM, READ_WINDOW_BITMAP, … | none: the bridge holds only its own windows |
 | Font and picture validation within 0.5 ms | **no** (§5.4) | not needed |
 | Guest app_server crashes | n/a | contained in the guest |
-| Cost | none extra | the guest renders, and covered windows are captured [A: capture cost acceptable; measure in M4] |
+| Cost | none extra | the guest renders, and covered windows are captured [A: capture cost acceptable; measure in M5] |
 
 (B) is the narrower boundary and the one that can be validated. The
 owner's "forward in the same protocol" still holds on the host side: the
@@ -646,7 +646,7 @@ token, team, port or area.
     Bitmap.h:62].
 
 - **Can a host area wrap an external, sealed memfd?** This was open
-  question Q3; it is settled from the host sources. **Yes, in the host
+  question Q3 of the first version; it is settled from the host sources. **Yes, in the host
   kernel module; there is no library call for it yet.**
   - **How a host area works.** An area is a file descriptor registered
     with the Nexus kernel module (`NEXUS_AREA_CREATE` with `create.fd`).
@@ -983,7 +983,15 @@ the part before the suffix.
 
 Each milestone has a writer (a subagent in its own worktree) and a
 different, read-only reviewer, as in `docs/bug-fixing.md`. Regression
-tests come first.
+tests come first. Revision 2 changes the order: confinement (old M6) now
+comes before seamless windows (old M4). Multi-monitor is now part of the
+back-end, so it comes with each back-end.
+
+| Now | Was |
+|---|---|
+| M4 confinement | M6 |
+| M5 seamless windows | M4 |
+| M6 multi-monitor through the back-end | M5 |
 
 - **M1a: app_server reachable from launch.**
   - Diagnose §1.3 with a loop and probes.
@@ -992,31 +1000,38 @@ tests come first.
     ship the system-level fallback instead.
   - Test (red first): a G1 step showing that the job is known and
     running.
-- **M1b: the always-present virtual screen.**
+- **M1b: the headless screen.**
   - The emulated `/dev/graphics/hyclone_display` node in the server.
-  - `hyclone_display.accelerant` with a single 1024×768 output and the
-    required hooks [V AccelerantHWInterface.cpp:426-445].
+  - `hyclone_display.accelerant` in its headless profile: one fixed
+    1024×768 output, the required hooks
+    [V AccelerantHWInterface.cpp:426-445], and no display-output hooks.
   - Packaged as a HyClone add-on package (K1).
   - Tests:
-    - `screenmode` in a guest with no `TARGET_SCREEN` reports the
-      virtual mode;
+    - `screenmode` in a guest with no `TARGET_SCREEN` and no back-end
+      reports the headless mode;
     - **the G1 check: no job relaunches more than 3 times in 20 s.**
       Today it fails (media_server 514–539). The count comes from the
       server's team registrations per image path, not from sampling
       `/proc`, so that it counts events.
   - Done when that check passes on a fresh prefix, twice, and
     media_server is in the roster after 60 s.
-- **M2: the bridge skeleton and the `virtual` back-end.**
+- **M2: the bridge skeleton.**
   - The session memory (sealed memfd), the rings and doorbells, `Hello`
     and `Outputs`.
-  - Outputs from configuration, so the accelerant is driven by the
-    bridge.
+  - The accelerant's back-end profile: display outputs and the change
+    port, driven by `Outputs`.
   - The trait and the session lifetime (pidfd).
+  - The test back-end exists only in the tests and is never shipped. It
+    reports a configured screen list, so that M2 can be tested without a
+    host display.
 - **M3: the sanitizer, its fuzzing and the benchmark harness.**
   - The parser and validator of §4.2 and §5.2, with property tests for
     every limit.
   - A cargo-fuzz target on raw ring bytes (`fuzz/fuzz_targets`), 10
     minutes in the matrix.
+  - The title sanitizer of §6.5, with its own fuzz target and a table
+    of confusable cases (Cyrillic and Greek lookalikes, fullwidth forms,
+    bidirectional overrides, `SandSandboxbox`).
   - **The benchmark harness:**
     - added latency p50, p99 and p99.9, against a host-native baseline;
     - mixes:
@@ -1024,31 +1039,57 @@ tests come first.
       - text (many small damage rects);
       - small updates (cursor and geometry);
       - a bitmap upload (a 4K surface attach and present);
-    - the target hardware class is the CI runner plus the owner's
-      reference machine (Q6);
+    - the target hardware class is open question Q3;
     - **in CI, a p99 above 0.50 ms per record fails the build.**
-- **M4: seamless forwarding on the host app_server back-end.**
-  - The seamless decorator with its DesktopListener; window capture for
-    covered windows; the input_server device add-on.
-  - On the host: one BWindow per guest window, zero-copy BBitmaps
-    (§5.3), input back to the guest.
+- **M4: confinement** (before any seamless window), so that the
+  sanitizer and the policy store also hold against hostile guests
+  (§6.1).
+  - Done together with the shared-folder plan
+    (`docs/rust/architecture-shared-folder.md`, to be written): guests
+    see one shared folder instead of `/SystemRoot`.
+  - It closes the escapes listed in ARCHITECTURE.md §6.4:
+    - the exec of host binaries and of the host loader with its own
+      `--root`;
+    - raw double forks;
+    - raw Linux system calls.
+  - Plus a user namespace, seccomp, and the host's configuration out of
+    reach.
+  - Tests: a guest cannot ptrace or open the bridge's memory, cannot open
+    a host IPC device, cannot read or write the policy store, and cannot
+    leave the shared folder.
+- **M5: seamless windows on the `host-app-server` back-end.**
+  - Guest side: the seamless decorator with its DesktopListener, window
+    capture for covered windows, the input_server device add-on.
+  - Host side:
+    - one BWindow per guest window;
+    - zero-copy BBitmaps over the sealed heap, with the private
+      library call of §5.3 added to Koan and Vitruvian;
+    - input back to the guest;
+    - the ` (Sandbox)` titles and the decorator change of §6.5;
+    - the clipboard and drag-and-drop consent and policy store of §6.3,
+      with the dialog and the `hyclone sandbox` command.
   - Spike first: G4's one window with one rectangle.
-  - Done when a guest StyledEdit window is a host window, and the M3
-    harness still passes.
-- **M5: multi-monitor.**
-  - N outputs from the host layout, hot-plug through the display change
-    port, per-output scale.
-  - Tests: two or three virtual outputs at 100, 125, 150 and 175
-    percent; unplugging and plugging an output; window geometry across
-    outputs.
-- **M6: confinement**, so that the sanitizer also holds against hostile
-  guests (§6.1).
-  - Shared with the shared-folder design: a user namespace, seccomp, no
-    exec of host binaries, no `/SystemRoot`.
-  - Until M6 is done, the documentation states that seamless windows
-    trust the guest.
-- **Later: other back-ends.** `wayland` and `x11` behind the same trait.
-  The remote-desktop screen (G2) stays a separate path.
+  - Done when:
+    - a guest StyledEdit window is a host window titled
+      `Untitled 1 (Sandbox)`, or whatever StyledEdit titles a new
+      document;
+    - a copy in the guest, with the policy at `ask`, shows the dialog
+      once;
+    - the M3 harness still passes.
+- **M6: multi-monitor through the back-end.**
+  - The host's screens from the back-end: `get_display_layout` on Koan,
+    `BScreen::SetToNext` on Vitruvian (§4.1). They reach the guest as
+    `Outputs`, and changes go through the accelerant's change port.
+  - Tests, with the test back-end:
+    - two and three screens at 100, 125, 150 and 175 percent;
+    - unplugging and plugging a screen;
+    - window geometry across screens.
+
+    Then the same on a two-monitor Koan host and a two-monitor
+    Vitruvian host.
+- **M7: other hosts.** The `wayland` and `x11` display add-ons, behind
+  the same trait and the same sanitizer, each with its own screen list,
+  and the sandbox command as the consent path.
 
 Optional, upstream: a restart throttle in launch_daemon
 [V LaunchDaemon.cpp:590]. This is defence in depth for any crashing
@@ -1056,27 +1097,27 @@ service. It does not replace M1.
 
 ## 8. Open questions for the owner
 
+Decided in revision 2: the screen sources, clipboard and drag-and-drop
+consent, window identity, the milestone order and host areas (Q3 of the
+first version, settled in §5.3). Still open:
+
 1. **The session:** should HyClone run a real user session (autologin,
    then the user launch_daemon, then app_server, M1a)? Or is a
    system-level app_server job in a HyClone package acceptable as the
    permanent answer?
-2. **Headless default:** with no host display, is `virtual` (a screen
-   that nobody sees) the right default for every session? Or only for
-   sessions that start GUI services?
-3. **Host areas:** can Koan or Vitruvian back an area with a sealed
-   memfd the bridge supplies? This decides whether frames are zero-copy
-   (§5.3).
-4. **Clipboard and drag and drop defaults:** on, off, or on after a
-   confirmation, per direction? Should file drops be limited to the
-   shared folder?
-5. **Window identity on the host:** should guest windows be marked
-   (badge, tint, or a "HyClone" group in the stack and tab model), so
-   that a guest cannot pose as a host dialog?
-6. **The benchmark's target hardware class,** and whether the CI runner
+2. **Headless default:** with no back-end attached, should the headless
+   screen be on for every session? Or only for sessions that start GUI
+   services?
+3. **The benchmark's target hardware class,** and whether the CI runner
    counts as it.
-7. **M6 before M4?** Should seamless windows ship before guests are
-   confined, labelled "trusts the guest", or wait for M6?
-8. **Bluetooth in the prefix:** the packaged launch file starts
+4. **Bluetooth in the prefix:** the packaged launch file starts
    bluetooth_server only when `/dev/bluetooth` appears. Is that the
    intended configuration for HyClone guests, or should the source
    tree's `initial_volumes_mounted` apply?
+
+To confirm (assumed in this revision):
+
+- the title format is `<title> (Sandbox)`, without literal brackets
+  (§6.5);
+- the G2 remote-desktop path is replaced by a whole-desktop mode of a
+  back-end (§3.3).
