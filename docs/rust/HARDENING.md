@@ -483,6 +483,19 @@ goes. The cycle to rule out: the server waits for client thread A, which
 is itself blocked in a servercall that waits for the server's reply. A
 test makes exactly that happen.
 
+**Stops** (`suspend_thread` of another thread, `hyclone_proto::stop`):
+the server sends the request signal with a queued value (`SI_QUEUE`)
+through the target thread's handle, to registered guest threads only,
+after the kernel's permission check (`thread.cpp:thread_send_signal`).
+The loader cannot tell who queued a stop: `si_pid` and `si_uid` are what
+the sender wrote (`rt_sigqueueinfo` lets a process set them, as long as
+`si_code` is negative), so any process of the same host user can forge a
+stop, or a continue, for a guest thread. It gains nothing: Linux already
+lets such a process `SIGSTOP` or `SIGKILL` the whole guest process, or
+trace it. A forged stop costs no more than one wait in the handler, since
+stops during a wait are recorded, not stacked
+(`hyclone_proto::stop::Stops`); a forged continue only ends a stop early.
+
 Status (2026-12-13, ARCHITECTURE.md §21):
 
 **S items**

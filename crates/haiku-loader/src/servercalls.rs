@@ -608,9 +608,13 @@ pub fn call_kill_only(id: ServercallId, args: &[i64]) -> i64 {
     result
 }
 
-/// The commpage's servercall functions call this.
+/// The commpage's servercall functions call this. A thread waiting to be
+/// resumed (monika's `suspend_thread` of itself) can be killed meanwhile,
+/// as a suspended thread is (`signal.cpp:send_signal_to_thread_locked`
+/// wakes it for `SIGKILLTHR`), and runs no guest handler.
 pub fn guest_call(id: u32, args: [i64; 6]) -> i64 {
     match ServercallId::from_raw(i64::from(id)) {
+        Some(ServercallId::WaitForResume) => call_kill_only(ServercallId::WaitForResume, &args),
         Some(call) => self::call(call, &args),
         None => NO_SERVER,
     }
