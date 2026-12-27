@@ -9,8 +9,8 @@
 # origin was checked before it was added (crates.io owners, the GitHub
 # organisation publishing that crate name; ANTIPATTERNS.md "Tools in use"):
 #
-# - nightly Rust with Miri and the standard library sources (for
-#   ThreadSanitizer): rustup, from static.rust-lang.org; rustup checks each
+# - nightly Rust with Miri, rustfmt (rustfmt.toml's unstable options) and
+#   the standard library sources (for ThreadSanitizer): rustup, from static.rust-lang.org; rustup checks each
 #   download's SHA-256 against the release manifest.
 # - cargo-deny (EmbarkStudios/cargo-deny): `cargo install --locked`, so the
 #   tool's own lock file is used and every crate is checked against the
@@ -28,7 +28,7 @@ ARG CARGO_DENY_VERSION=0.22.3
 ARG ADVISORY_DB_COMMIT=9af89d8dc6de67777f9d58b78106c8add835ea2b
 
 RUN rustup toolchain install ${NIGHTLY} --profile minimal \
-        --component miri,rust-src,llvm-tools \
+        --component miri,rust-src,llvm-tools,rustfmt \
     && cargo +1.99.1 install --locked --version ${CARGO_DENY_VERSION} \
         --root /opt/checks cargo-deny
 

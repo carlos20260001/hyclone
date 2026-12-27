@@ -2,7 +2,7 @@
 # Runs the analysis tools of docs/rust/ANTIPATTERNS.md ("Tools in use") in
 # the checks image (tools/airos-objects/Containerfile.checks), offline:
 #
-#   tools/run-checks.sh deny|miri|tsan|loom|stack|all
+#   tools/run-checks.sh fmt|deny|miri|tsan|loom|stack|all
 #
 # DEPS (default ../hyclone-deps) holds the cargo home and the target
 # directories; each check gets its own target directory.
@@ -20,6 +20,14 @@ run() { # run <target dir name> <commands>; PODMAN_EXTRA adds options
         -v "$deps/$1":/target:Z \
         -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target -e TMPDIR=/tmp \
         "$image" sh -ec "cd /src && $2"
+}
+
+# Formatting as CI checks it: rustfmt.toml uses unstable options
+# (imports_granularity), which only a nightly rustfmt applies; a stable
+# `cargo fmt --check` ignores them and passes code CI rejects.
+fmt() {
+    run rust-target-fmt 'cargo +"$HYCLONE_NIGHTLY" fmt --all -- --check \
+        && (cd xtask && cargo +"$HYCLONE_NIGHTLY" fmt -- --check)'
 }
 
 # Known vulnerabilities (RustSec, the image's pinned database), licences,
@@ -96,7 +104,7 @@ stack() {
 }
 
 case $which in
-deny | miri | tsan | loom | stack) "$which" ;;
-all) deny && miri && tsan && loom && stack ;;
-*) echo "usage: $0 deny|miri|tsan|loom|stack|all" >&2; exit 2 ;;
+fmt | deny | miri | tsan | loom | stack) "$which" ;;
+all) fmt && deny && miri && tsan && loom && stack ;;
+*) echo "usage: $0 fmt|deny|miri|tsan|loom|stack|all" >&2; exit 2 ;;
 esac

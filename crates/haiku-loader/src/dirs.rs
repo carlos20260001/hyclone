@@ -6,7 +6,10 @@
 //! lock: a stream is taken out of the table for a `readdir` (its slot marked
 //! busy) and put back after.
 
-use std::{collections::HashMap, ffi::c_int, ffi::c_void};
+use std::{
+    collections::HashMap,
+    ffi::{c_int, c_void},
+};
 
 use hyclone_loader_core::abi;
 use hyclone_proto::ServercallId;
