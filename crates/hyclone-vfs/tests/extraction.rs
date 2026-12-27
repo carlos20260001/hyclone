@@ -459,6 +459,57 @@ fn activation_changes_remove_and_extract() {
     drop(old);
 }
 
+/// packagefs `Volume.cpp:_CreateUnpackingNode` gives every node of an
+/// activated package a new id (`fNextNodeID++`), so a package deactivated
+/// and activated again has new nodes, even when the host reuses the
+/// removed files' inode numbers; and the old node's entry ref leads
+/// nowhere, so it never reaches the new package's files.
+#[test]
+fn a_reactivated_package_has_new_nodes_and_its_old_refs_go() {
+    let scratch = Scratch::new();
+    let vfs = scratch.vfs();
+    let root = VfsPath::root();
+    let volume = VfsPath::parse(b"/boot/system").unwrap();
+    let tool = VfsPath::parse(b"/boot/system/apps/Tipster").unwrap();
+    let apps = VfsPath::parse(b"/boot/system/apps").unwrap();
+    let name = PACKAGE.as_bytes().to_vec();
+    for round in 0..10 {
+        let old = vfs.read_stat(&root, tool.clone(), true).unwrap();
+        let old_dir = vfs.read_stat(&root, apps.clone(), true).unwrap();
+        let key = hyclone_vfs::ref_key(old.dev, old.ino);
+        let dir_key = hyclone_vfs::ref_key(old_dir.dev, old_dir.ino);
+        vfs.register_ref(key, tool.clone());
+        vfs.register_ref(dir_key, apps.clone());
+        vfs.change_package_activation(
+            &root,
+            volume.clone(),
+            &[(Activation::Deactivate, name.clone())],
+        )
+        .unwrap();
+        assert_eq!(vfs.entry_ref(key), None, "round {round}: the file's ref");
+        vfs.change_package_activation(
+            &root,
+            volume.clone(),
+            &[(Activation::Activate, name.clone())],
+        )
+        .unwrap();
+        let new = vfs.read_stat(&root, tool.clone(), true).unwrap();
+        assert_ne!(new.ino, old.ino, "round {round}: the file is a new node");
+        let new_dir = vfs.read_stat(&root, apps.clone(), true).unwrap();
+        assert_ne!(new_dir.ino, old_dir.ino, "round {round}: the directory too");
+        assert_eq!(
+            vfs.entry_ref(key),
+            None,
+            "round {round}: the old file's ref"
+        );
+        assert_eq!(
+            vfs.entry_ref(dir_key),
+            None,
+            "round {round}: the old directory's ref"
+        );
+    }
+}
+
 #[test]
 fn a_mounted_packagefs_extracts_and_cleans_up() {
     let scratch = Scratch::new();

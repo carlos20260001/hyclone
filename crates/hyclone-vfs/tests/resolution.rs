@@ -13,7 +13,7 @@ use std::{
 };
 
 use haiku_abi::{
-    B_BUSY, B_DEVICE_NOT_FOUND, B_ENTRY_NOT_FOUND, B_LINK_LIMIT, B_STAT_MODE,
+    B_BAD_VALUE, B_BUSY, B_DEVICE_NOT_FOUND, B_ENTRY_NOT_FOUND, B_LINK_LIMIT, B_STAT_MODE,
     B_STAT_MODIFICATION_TIME, B_STAT_SIZE, HAIKU_POSIX_ENOTSUP,
 };
 use hyclone_kernel::Status;
@@ -343,10 +343,30 @@ fn mounts_and_unmounts() {
             .mount(&root, Prefix::path("/mnt"), b"systemfs", outside),
         Err(status(B_BUSY))
     );
+    // fs/vfs.cpp:fs_unmount: a node that is no mount's root is
+    // B_BAD_VALUE (it was B_DEVICE_NOT_FOUND here before), a path with
+    // nothing behind it B_ENTRY_NOT_FOUND.
+    assert_eq!(
+        p.vfs.unmount(&root, Prefix::path("/mnt/secret")),
+        Err(status(B_BAD_VALUE))
+    );
     assert_eq!(p.vfs.unmount(&root, Prefix::path("/mnt")), Ok(7));
     assert_eq!(
         p.vfs.unmount(&root, Prefix::path("/mnt")),
-        Err(status(B_DEVICE_NOT_FOUND))
+        Err(status(B_BAD_VALUE))
+    );
+    fs::write(p.host("mnt/file"), b"").unwrap();
+    assert_eq!(
+        p.vfs.unmount(&root, Prefix::path("/mnt/file")),
+        Err(status(B_BAD_VALUE))
+    );
+    assert_eq!(
+        p.vfs.unmount(&root, Prefix::path("/mnt/nothing")),
+        Err(status(B_ENTRY_NOT_FOUND))
+    );
+    assert_eq!(
+        p.vfs.unmount(&root, Prefix::path("/no/such/dir")),
+        Err(status(B_ENTRY_NOT_FOUND))
     );
     assert_eq!(p.vfs.unmount(&root, root.clone()), Err(status(B_BUSY)));
     assert!(p.vfs.fs_info(7).is_none());

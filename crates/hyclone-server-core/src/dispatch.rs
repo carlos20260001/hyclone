@@ -16,7 +16,7 @@ use crate::{
     guest::{self, Peer},
     ids,
     ipc::{self, Orphans, int, size, uint},
-    messaging, node_monitor,
+    lineage, messaging, node_monitor,
     notify::{self, Event, Notices, TeamEvent, ThreadEvent},
     requests,
     server::{Connection, Server},
@@ -112,6 +112,11 @@ pub(crate) fn dispatch(server: &Server, connection: u64, peer: &Peer, request: &
                 }
                 ServercallId::RequestReply => reply(requests::reply(server, connection, a1)),
                 ServercallId::Fork => reply(fork(server, &context, a1)),
+                ServercallId::NameSpawnedChild => reply(
+                    i32::try_from(a1)
+                        .map_err(|_| Status::NOT_ALLOWED)
+                        .and_then(|child| lineage::name_spawned_child(server, context.pid, child)),
+                ),
                 ServercallId::GetThreadInfo => reply(get_thread_info(server, &context, a1, a2)),
                 ServercallId::WaitForObjects => value(wait_objects::wait_for_objects(
                     server,
@@ -374,12 +379,18 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     // before the teams lock is taken: /proc can be slow.
     let ids = peer.ids().map_err(|_| Status::NOT_ALLOWED)?;
     let users = &server.users;
+    // The saved ids start as the effective ones.
     let ids = GuestIds {
         uid: users.guest_uid(ids.uid),
         gid: users.guest_gid(ids.gid),
         euid: users.guest_uid(ids.euid),
         egid: users.guest_gid(ids.egid),
+        suid: users.guest_uid(ids.euid),
+        sgid: users.guest_gid(ids.egid),
     };
+
+    // Which process this is, and its parent, for a new team (`lineage`).
+    let origin = lineage::Origin::read(server, pid);
 
     // A team in `exec`: its old image ends first (no lock held here).
     team_calls::wait_for_exec(server, pid);
@@ -400,8 +411,21 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     }
     // Announced once the lock is released, after what the sweep found.
     let mut notices = Notices::new(server);
-    if teams.add_team(TeamId(pid), ids) {
-        notices.push(Event::Team(TeamEvent::Added, pid));
+    if teams.team(TeamId(pid)).is_none() {
+        let start = match lineage::start_locked(server, &teams, pid, origin, ids) {
+            Ok(start) => start,
+            Err(refused) => {
+                // What the sweep found goes once the lock is released.
+                drop(teams);
+                drop(orphans);
+                drop(notices);
+                return Err(refused);
+            }
+        };
+        if teams.add_team(TeamId(pid), start.ids()) {
+            notices.push(Event::Team(TeamEvent::Added, pid));
+            lineage::begin_locked(server, &mut teams, pid, origin.identity(), start);
+        }
     }
     // A record of an ended thread with this tid, whose exit was not
     // reported: that thread is gone, as from the kernel's thread hash, and
@@ -515,7 +539,16 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
     // disconnect announces them.
     let mut notices = Notices::new(server);
     let orphans = if left == Some(0) {
-        Some(team_calls::team_emptied_locked(server, &mut teams, pid))
+        let had = lineage::of_locked(server, &teams, pid);
+        let identity = lineage::identity_locked(server, pid);
+        let orphans = team_calls::team_emptied_locked(server, &mut teams, pid);
+        // Gone (not kept for an `exec`): the process may connect again.
+        if teams.team(TeamId(pid)).is_none()
+            && let (Some(had), Some(identity)) = (had, identity)
+        {
+            lineage::retire_locked(server, pid, identity, had);
+        }
+        Some(orphans)
     } else {
         None
     };
@@ -523,6 +556,7 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
         notices.push(Event::Thread(ThreadEvent::Removed, tid, pid));
     }
     drop(teams);
+    let retired = orphans.is_some();
     match orphans {
         Some(mut orphans) => {
             orphans.notices.absorb(notices);
@@ -530,12 +564,17 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
         }
         None => drop(notices),
     }
+    if retired {
+        lineage::clean(server);
+    }
 }
 
 /// `fork`: the caller names its new child. The claim is checked: only a real
 /// child of the caller is registered.
 fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
     let child = i32::try_from(child).map_err(|_| Status::BAD_VALUE)?;
+    // Read before the teams lock (`lineage`).
+    let identity = guest::identity_of(server, child);
     // Under the teams lock, as connect: a stale team of a dead process with
     // the child's pid goes before the child's is filed.
     let mut teams = server.teams();
@@ -555,6 +594,7 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
         .map(|ids| {
             if teams.add_team(TeamId(child), ids) {
                 notices.push(Event::Team(TeamEvent::Added, child));
+                lineage::filed_locked(server, child, identity);
             }
             team_calls::forked_locked(&mut teams, context.pid, child);
             fs_calls::forked_locked(server, context.pid, child);
@@ -685,7 +725,12 @@ mod tests {
     /// A simulated server and process 500, with threads 500 and 501, whose
     /// signalled threads are recorded.
     fn simulated_team() -> (Arc<Server>, Arc<Simulated>, Signals) {
-        let server = Arc::new(Server::simulated(1));
+        simulated_team_on(Server::simulated(1))
+    }
+
+    /// [`simulated_team`] on `server`.
+    fn simulated_team_on(server: Server) -> (Arc<Server>, Arc<Simulated>, Signals) {
+        let server = Arc::new(server);
         let (uid, gid) = server.users.host_owner();
         let ids = Ids {
             uid,
@@ -792,5 +837,308 @@ mod tests {
             signalled(&signals),
         );
         assert_eq!(reused, (BAD_THREAD_ID, vec![]));
+    }
+
+    /// A second simulated process `pid`, child of `parent`, with one thread.
+    fn simulated_child(server: &Server, pid: i32, parent: i32) -> Arc<Simulated> {
+        let (uid, gid) = server.users.host_owner();
+        let ids = Ids {
+            uid,
+            euid: uid,
+            gid,
+            egid: gid,
+        };
+        let process = Arc::new(Simulated::new(
+            (pid, Some(parent)),
+            vec![pid],
+            ids,
+            (BASE, vec![0; MEMORY]),
+            None,
+        ));
+        server
+            .registry
+            .world()
+            .expect("a simulated server has a simulated world")
+            .spawn(Arc::clone(&process));
+        process
+    }
+
+    const NOT_ALLOWED: i64 = haiku_abi::B_NOT_ALLOWED as i64;
+    const ROOT: i64 = 0x1000;
+    const OTHER: i64 = ROOT + 2;
+
+    /// `/` at `ROOT` and `/x` at `OTHER` in `process`'s memory.
+    fn write_paths(process: &Simulated) {
+        assert_eq!(usize::try_from(ROOT).ok(), Some(BASE));
+        process.write_bytes(BASE, b"/\0/x\0").unwrap();
+    }
+
+    /// The loader's start: its root and working directory, then the
+    /// program's own `change_root` with flag 0 is refused.
+    fn start(server: &Server, connection: u64, peer: &Peer) {
+        let fd = i64::from(haiku_abi::HAIKU_AT_FDCWD);
+        assert_eq!(
+            call(server, connection, peer, Call::Setcwd, &[fd, ROOT, 1, 0]),
+            0
+        );
+    }
+
+    /// A simulated server with standard volumes in a fresh prefix (kept
+    /// while the returned directory guard lives), and process 500.
+    fn simulated_team_with_vfs(tag: &str) -> (Arc<Server>, Arc<Simulated>, Prefix) {
+        let dir = std::env::temp_dir().join(format!("hcdisp-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (uid, gid) = crate::sys::user();
+        let vfs = hyclone_vfs::Vfs::standard(&dir, hyclone_vfs::UserMap::owner(uid, gid)).unwrap();
+        let (server, process, _) = simulated_team_on(Server::simulated(1).with_vfs(vfs));
+        (server, process, Prefix(dir))
+    }
+
+    /// Removes a test's prefix when dropped.
+    struct Prefix(std::path::PathBuf);
+
+    impl Drop for Prefix {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("chmod")
+                .args(["-R", "u+rwx"])
+                .arg(&self.0)
+                .status();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A team whose only connection ends is removed, but its process lives
+    /// on and connects again: it is the same process (its pid and start
+    /// time), so it keeps its ids and root and gets no new start, as the
+    /// kernel's team, which a connection does not end, would.
+    #[test]
+    fn a_process_that_connects_again_keeps_its_ids_and_root() {
+        let (server, process, _prefix) = simulated_team_with_vfs("again");
+        write_paths(&process);
+        let peer = Peer::Simulated(Arc::clone(&process));
+        assert_eq!(call(&server, 1, &peer, Call::Connect, &[500, 500]), 0);
+        start(&server, 1, &peer);
+        assert_eq!(
+            call(&server, 1, &peer, Call::Setreuid, &[1000, -1, 1, 0, 0]),
+            0
+        );
+        assert_eq!(call(&server, 1, &peer, Call::Disconnect, &[]), 0);
+        assert!(server.teams().team(TeamId(500)).is_none());
+
+        assert_eq!(call(&server, 2, &peer, Call::Connect, &[500, 500]), 0);
+        assert_eq!(call(&server, 2, &peer, Call::Getuid, &[0]), 1000);
+        assert_eq!(call(&server, 2, &peer, Call::Getuid, &[1]), 1000);
+        assert_eq!(
+            call(&server, 2, &peer, Call::ChangeRoot, &[OTHER, 2, 0]),
+            NOT_ALLOWED
+        );
+        assert_eq!(call(&server, 2, &peer, Call::ChangeRoot, &[ROOT, 1, 0]), 0);
+        assert_eq!(
+            call(&server, 2, &peer, Call::Setreuid, &[0, -1, 1, 0, 0]),
+            NOT_ALLOWED
+        );
+    }
+
+    /// A new process whose parent is a team (`load_image`, a spawn) is the
+    /// parent's child, as team.cpp:load_image_internal makes it
+    /// (usergroup.cpp:inherit_parent_user_and_group, and the parent's root
+    /// and working directory): it has the parent's ids, not the host's,
+    /// and gets no start of its own.
+    #[test]
+    fn a_child_of_a_team_has_its_parents_ids_and_root() {
+        let (server, parent, _prefix) = simulated_team_with_vfs("child");
+        write_paths(&parent);
+        let parent_peer = Peer::Simulated(Arc::clone(&parent));
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::Connect, &[500, 500]),
+            0
+        );
+        start(&server, 1, &parent_peer);
+        assert_eq!(
+            call(
+                &server,
+                1,
+                &parent_peer,
+                Call::Setreuid,
+                &[1000, -1, 1, 0, 0]
+            ),
+            0
+        );
+
+        let child = simulated_child(&server, 600, 500);
+        write_paths(&child);
+        let peer = Peer::Simulated(Arc::clone(&child));
+        assert_eq!(call(&server, 3, &peer, Call::Connect, &[600, 600]), 0);
+        assert_eq!(call(&server, 3, &peer, Call::Getuid, &[0]), 1000);
+        assert_eq!(call(&server, 3, &peer, Call::Getuid, &[1]), 1000);
+        assert_eq!(
+            call(&server, 3, &peer, Call::Setreuid, &[0, -1, 1, 0, 0]),
+            NOT_ALLOWED
+        );
+        assert_eq!(
+            call(&server, 3, &peer, Call::ChangeRoot, &[OTHER, 2, 0]),
+            NOT_ALLOWED
+        );
+        assert_eq!(call(&server, 3, &peer, Call::ChangeRoot, &[ROOT, 1, 0]), 0);
+    }
+
+    /// A parent at uid 1000 names the child it spawned (`name_spawned_child`)
+    /// and ends at once, before the child connects, so the child's parent
+    /// is no team any more (it was reparented, as after a double fork).
+    /// The record made at the spawn still gives the child the parent's ids
+    /// and root, and no start of its own (team.cpp:load_image_internal).
+    /// The simulated registry stands in for `/proc` (parents and start
+    /// times); the real reads are procfs.rs's unit test's.
+    #[test]
+    fn a_spawned_child_keeps_its_parents_ids_after_the_parent_ends() {
+        let (server, parent, _prefix) = simulated_team_with_vfs("spawned");
+        write_paths(&parent);
+        let parent_peer = Peer::Simulated(Arc::clone(&parent));
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::Connect, &[500, 500]),
+            0
+        );
+        start(&server, 1, &parent_peer);
+        assert_eq!(
+            call(
+                &server,
+                1,
+                &parent_peer,
+                Call::Setreuid,
+                &[1000, -1, 1, 0, 0]
+            ),
+            0
+        );
+        let child = simulated_child(&server, 600, 500);
+        write_paths(&child);
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::NameSpawnedChild, &[600]),
+            0
+        );
+        assert_eq!(call(&server, 1, &parent_peer, Call::Disconnect, &[]), 0);
+        parent.kill();
+        assert!(server.teams().team(TeamId(500)).is_none());
+
+        let peer = Peer::Simulated(Arc::clone(&child));
+        assert_eq!(call(&server, 3, &peer, Call::Connect, &[600, 600]), 0);
+        assert_eq!(call(&server, 3, &peer, Call::Getuid, &[0]), 1000);
+        assert_eq!(call(&server, 3, &peer, Call::Getuid, &[1]), 1000);
+        assert_eq!(
+            call(&server, 3, &peer, Call::ChangeRoot, &[OTHER, 2, 0]),
+            NOT_ALLOWED
+        );
+    }
+
+    /// Only a team's own children can be named: another process's child,
+    /// or the caller itself, is refused, and leaves no record.
+    /// The simulated registry stands in for `/proc` (parents and start
+    /// times); the real reads are procfs.rs's unit test's.
+    #[test]
+    fn a_team_names_only_its_own_children() {
+        let (server, parent, _prefix) = simulated_team_with_vfs("names");
+        let parent_peer = Peer::Simulated(Arc::clone(&parent));
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::Connect, &[500, 500]),
+            0
+        );
+        assert_eq!(
+            call(
+                &server,
+                1,
+                &parent_peer,
+                Call::Setreuid,
+                &[1000, -1, 1, 0, 0]
+            ),
+            0
+        );
+        let stranger = simulated_child(&server, 700, 999);
+        for pid in [700, 500, 12_345] {
+            assert_eq!(
+                call(&server, 1, &parent_peer, Call::NameSpawnedChild, &[pid]),
+                NOT_ALLOWED,
+                "{pid}"
+            );
+        }
+        // The stranger is a team started by the host: root, with a start.
+        let peer = Peer::Simulated(Arc::clone(&stranger));
+        assert_eq!(call(&server, 3, &peer, Call::Connect, &[700, 700]), 0);
+        assert_eq!(call(&server, 3, &peer, Call::Getuid, &[1]), 0);
+    }
+
+    /// The parent is checked again under the teams lock: a process whose
+    /// parent's pid now belongs to a team that started after it (the
+    /// parent ended and its pid was taken) does not get that team's ids.
+    /// The simulated registry stands in for `/proc` (parents and start
+    /// times); the real reads are procfs.rs's unit test's.
+    #[test]
+    fn a_child_does_not_inherit_from_a_later_process_with_its_parents_pid() {
+        let (server, _old_parent, _prefix) = simulated_team_with_vfs("reused");
+        let child = simulated_child(&server, 600, 500);
+        // The old parent ended; a new process took pid 500 and is a team
+        // at uid 2000.
+        let newcomer = simulated_child(&server, 500, 1);
+        let newcomer_peer = Peer::Simulated(Arc::clone(&newcomer));
+        assert_eq!(
+            call(&server, 1, &newcomer_peer, Call::Connect, &[500, 500]),
+            0
+        );
+        assert_eq!(
+            call(
+                &server,
+                1,
+                &newcomer_peer,
+                Call::Setreuid,
+                &[2000, -1, 1, 0, 0]
+            ),
+            0
+        );
+        let peer = Peer::Simulated(Arc::clone(&child));
+        assert_eq!(call(&server, 3, &peer, Call::Connect, &[600, 600]), 0);
+        assert_eq!(call(&server, 3, &peer, Call::Getuid, &[1]), 0);
+    }
+
+    /// The start time of a connecting process cannot be read (`/proc`
+    /// failed, say under load): the connect is refused, as when its ids
+    /// cannot be read, rather than starting a team as the host's (root,
+    /// with the loader's start open). The record kept for it stays, so a
+    /// later connect gets it. The simulated registry stands in for `/proc`
+    /// here; the real reads are procfs.rs's unit test's.
+    #[test]
+    fn a_process_whose_start_time_cannot_be_read_is_refused() {
+        let (server, parent, _prefix) = simulated_team_with_vfs("unreadable");
+        let parent_peer = Peer::Simulated(Arc::clone(&parent));
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::Connect, &[500, 500]),
+            0
+        );
+        assert_eq!(
+            call(
+                &server,
+                1,
+                &parent_peer,
+                Call::Setreuid,
+                &[1000, -1, 1, 0, 0]
+            ),
+            0
+        );
+        let child = simulated_child(&server, 600, 500);
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::NameSpawnedChild, &[600]),
+            0
+        );
+        assert_eq!(call(&server, 1, &parent_peer, Call::Disconnect, &[]), 0);
+        parent.kill();
+
+        let peer = Peer::Simulated(Arc::clone(&child));
+        child.hide_start_time(true);
+        assert_eq!(
+            call(&server, 3, &peer, Call::Connect, &[600, 600]),
+            NOT_ALLOWED
+        );
+        assert!(server.teams().team(TeamId(600)).is_none());
+        child.hide_start_time(false);
+        assert_eq!(call(&server, 4, &peer, Call::Connect, &[600, 600]), 0);
+        assert_eq!(call(&server, 4, &peer, Call::Getuid, &[1]), 1000);
     }
 }

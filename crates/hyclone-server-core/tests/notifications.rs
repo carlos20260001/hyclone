@@ -292,10 +292,16 @@ fn system_notifications_reach_the_registrar_once_each() {
         client.call(Call::StartWatchingSystem, &[-1, 0x01, port, 8]),
         0
     );
-    // Bad arguments: the port first, then the object and the flags.
+    // A port that does not exist is accepted
+    // (system_info.cpp:SystemNotificationService::StartListening refuses
+    // only a negative one); nothing reaches it. Then bad objects and flags.
     assert_eq!(
         client.call(Call::StartWatchingSystem, &[-1, 0x01, 999_999, 8]),
-        i64::from(B_BAD_PORT_ID)
+        0
+    );
+    assert_eq!(
+        client.call(Call::StartWatchingSystem, &[-1, 0x01, -5, 8]),
+        i64::from(B_BAD_VALUE)
     );
     assert_eq!(
         client.call(Call::StartWatchingSystem, &[-2, 0x01, port, 8]),

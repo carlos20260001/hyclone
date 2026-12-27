@@ -136,6 +136,9 @@ pub struct Server {
     /// Each team's root, working directory and descriptors (see
     /// `fs_calls`). Lock order: `teams` before `io`; a leaf.
     pub(crate) io: Mutex<IoContexts>,
+    /// The processes whose team went with their last connection
+    /// (`lineage`).
+    pub(crate) lineage: Mutex<crate::lineage::Lineage>,
     /// The scheduler mode guests set and read (`set_scheduler_mode`);
     /// nothing else uses it, as in the C++ server.
     pub(crate) scheduler_mode: AtomicI32,
@@ -176,6 +179,7 @@ impl Server {
             },
             vfs: None,
             io: Mutex::new(IoContexts::new()),
+            lineage: Mutex::default(),
             scheduler_mode: AtomicI32::new(0),
             exit_on_shutdown: AtomicBool::new(false),
             rejecting: Condition::new(),
@@ -255,6 +259,10 @@ impl Server {
 
     pub(crate) fn io(&self) -> MutexGuard<'_, IoContexts> {
         self.io.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lineage(&self) -> MutexGuard<'_, crate::lineage::Lineage> {
+        self.lineage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn teams(&self) -> MutexGuard<'_, Teams> {

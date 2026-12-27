@@ -475,6 +475,50 @@ test before the loader port starts):
 restarts it, and clients reconnect. That is safer than unwinding through
 locks shared with worker threads.
 
+### 6.4 Security: guest root checks give parity, not a boundary
+
+The server checks a guest's effective user where the kernel does. `mount`,
+`unmount`, the guest's `chroot` and `setgroups` need the guest's root
+(`fs/vfs.cpp:_user_mount`, `_user_unmount`, `_user_change_root`,
+`usergroup.cpp:_user_setgroups`). Id changes follow
+`usergroup.cpp:common_setresuid` and `common_setresgid`. These checks give
+programs the behaviour they expect. Alone they protect nothing.
+
+Through servercalls, a team that dropped its ids cannot take them back:
+
+- `setreuid` and `setregid` allow only its real, effective and saved ids
+  (`ids.rs`);
+- a child it starts with `load_image` gets its ids, even if the team
+  ends before the child connects: the loader names the child to the
+  server right after spawning it (`name_spawned_child`, `lineage.rs`);
+- connecting again after its last connection ended does not start it
+  over (`lineage.rs`);
+- the loader's root and working directory, set without `respectChroot`,
+  are accepted only while a team started by the host starts
+  (`fs_calls.rs`, `change_root`).
+
+These rules cover servercalls only. Guest code can go around them in
+several known ways:
+
+- **Exec of host binaries.** The loader's `test_executable` hook lets a
+  guest exec a host program. A guest can also exec the host loader with
+  its own `--root`, and the child starts as a process started by the host.
+- **Raw double forks.** Guest code can fork twice with raw system calls
+  and let the middle process end. The grandchild is reparented, nobody
+  names it to the server, and it starts as a process started by the host,
+  with the guest's root. The same holds for any process guest code starts
+  without the loader's `load_image` and whose parent ended before it
+  connected.
+- **Raw Linux system calls from guest code.** Guest code can make them
+  directly, past monika and the server. It can open host files, start
+  processes, and change the host ids within what the host user may do.
+
+So the boundary between guests and the host is the host user. Every guest
+team runs as the same host user and can do what that user can.
+`/SystemRoot` shows the host's whole tree to guests. A guest can reach host
+files without any servercall. This stays so until the shared-folder design
+replaces `/SystemRoot` and confines guests.
+
 ## 7. Build integration
 
 ### 7.1 Toolchain
@@ -1698,6 +1742,12 @@ stay until that call returned, and its debugger never be told.
   team as the team (the C++ server swaps them, so a team's thread
   listener heard nothing: seen in the differential harness); listeners
   are their team's, bounded at 4096 a team.
+- **Listener ports**: `start_watching_system` accepts a port id that
+  does not exist, as `system_info.cpp:StartListening` does (only a
+  negative id is refused). A listener keeps the port it named, not just
+  the id: one on a port that did not exist, or that was deleted, hears
+  nothing, even when a port created later is given that id (in the
+  kernel the registrar would deliver to that later port).
 - **Delivery** is asynchronous through the bounded queue and one thread;
   the C++ server writes in the notifying call, holding the service's
   lock, waiting there for the registrar's benaphore. The area pool is

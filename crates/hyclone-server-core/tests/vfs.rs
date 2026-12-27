@@ -23,8 +23,8 @@ use std::{
 
 use haiku_abi::{
     B_BAD_ADDRESS, B_BAD_VALUE, B_BUFFER_OVERFLOW, B_ENTRY_NOT_FOUND, B_LINK_LIMIT,
-    B_NAME_TOO_LONG, B_NO_MEMORY, B_STAT_MODE, B_UNSUPPORTED, HAIKU_AT_FDCWD, HAIKU_POSIX_EBADF,
-    HAIKU_POSIX_ENOTSUP, haiku_fs_info, haiku_stat,
+    B_NAME_TOO_LONG, B_NO_MEMORY, B_NOT_ALLOWED, B_STAT_MODE, B_UNSUPPORTED, HAIKU_AT_FDCWD,
+    HAIKU_POSIX_EBADF, HAIKU_POSIX_ENOTSUP, haiku_fs_info, haiku_stat,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
 use hyclone_server_core::{MAX_DIRENT, RuntimeDir, Server};
@@ -553,6 +553,127 @@ fn volumes_and_mounts() {
     assert_eq!(
         c.stat(HAIKU_AT_FDCWD, "/mnt/inner", true).err(),
         Some(err(B_ENTRY_NOT_FOUND))
+    );
+}
+
+/// fs/vfs.cpp:_user_mount, _user_unmount and _user_change_root refuse a
+/// caller whose effective user is not root, B_NOT_ALLOWED, before
+/// anything else; the volume stays mounted and the root as it was.
+#[test]
+fn mount_unmount_and_chroot_need_root() {
+    let h = Harness::new();
+    let mut c = h.client();
+    fs::create_dir_all(h.host("src/inner")).unwrap();
+    fs::create_dir_all(h.host("mnt")).unwrap();
+    let pair = |s: &'static [u8]| [address(s), word(s.len())];
+    let (path, device, fs_name) = (pair(b"/mnt"), pair(b""), pair(b"bindfs"));
+    let args = b"source /src";
+    let mount = |c: &mut Client| {
+        c.call(
+            Call::Mount,
+            &[
+                address(&path),
+                address(&device),
+                address(&fs_name),
+                0,
+                address(args),
+                word(args.len()),
+            ],
+        )
+    };
+    let id = mount(&mut c);
+    assert!(id > 0, "mount as root: {id}");
+    // Effective user 100 (a guest id below the host range).
+    assert_eq!(c.call(Call::Setreuid, &[-1, 100, 0, 0, 0]), 0);
+    assert_eq!(c.call(Call::Getuid, &[1]), 100);
+    assert_eq!(
+        c.call(Call::Unmount, &[address(b"/mnt"), 4, 0]),
+        err(B_NOT_ALLOWED)
+    );
+    assert_eq!(
+        i64::from(c.stat(HAIKU_AT_FDCWD, "/mnt/inner", true).unwrap().st_dev),
+        id
+    );
+    assert_eq!(mount(&mut c), err(B_NOT_ALLOWED));
+    assert_eq!(
+        c.call(Call::ChangeRoot, &[address(b"/mnt"), 4, 1]),
+        err(B_NOT_ALLOWED)
+    );
+    assert_eq!(
+        c.expand(HAIKU_AT_FDCWD, "/mnt/inner", true),
+        (0, h.host("src/inner"))
+    );
+    // Root again: unmounting works.
+    assert_eq!(c.call(Call::Setreuid, &[-1, 0, 0, 0, 0]), 0);
+    assert_eq!(c.call(Call::Unmount, &[address(b"/mnt"), 4, 0]), 0);
+    assert_eq!(
+        c.stat(HAIKU_AT_FDCWD, "/mnt/inner", true).err(),
+        Some(err(B_ENTRY_NOT_FOUND))
+    );
+}
+
+/// The loader's own `change_root` (without `respectChroot`) sets a new
+/// team's root before any guest code runs: it is accepted only between the
+/// team's first `connect` and its first `setcwd`. After that the guest's
+/// call with flag 0 is refused, B_NOT_ALLOWED, and the root stays as it
+/// was (it could otherwise name any VFS path and leave a chroot); naming
+/// the root the team has already is accepted (an `exec` hands the root
+/// over). The guest's chroot (flag 1) is `_user_change_root`: root only,
+/// inside the current root.
+#[test]
+fn the_loaders_change_root_comes_only_before_the_program() {
+    let h = Harness::new();
+    fs::create_dir_all(h.host("a/b")).unwrap();
+    let mut c = h.client();
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/a"), 2, 0]), 0);
+    assert_eq!(
+        c.call(Call::Setcwd, &[HAIKU_AT_FDCWD.into(), address(b"/"), 1, 0]),
+        0
+    );
+    let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+    assert_eq!((status, root.as_slice()), (0, &b"/a"[..]));
+    // The program's own calls with flag 0: refused, the root unchanged.
+    for path in [&b"/"[..], b"/a/b"] {
+        assert_eq!(
+            c.call(Call::ChangeRoot, &[address(path), word(path.len()), 0]),
+            err(B_NOT_ALLOWED)
+        );
+        let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+        assert_eq!((status, root.as_slice()), (0, &b"/a"[..]));
+    }
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/a"), 2, 0]), 0);
+    // A chroot goes deeper, from inside the current root.
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/b"), 2, 1]), 0);
+    let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+    assert_eq!((status, root.as_slice()), (0, &b"/a/b"[..]));
+}
+
+/// A process whose team went with its last connection (a raw
+/// `disconnect`) and which connects again is the same process: it gets no
+/// new start, and keeps its root and ids (`lineage`).
+#[test]
+fn connecting_again_does_not_start_the_team_over() {
+    let h = Harness::new();
+    fs::create_dir_all(h.host("a/b")).unwrap();
+    let mut c = h.client();
+    assert_eq!(c.call(Call::ChangeRoot, &[address(b"/a"), 2, 0]), 0);
+    assert_eq!(c.set_cwd_raw("/a"), 0);
+    assert_eq!(c.call(Call::Setreuid, &[1000, -1, 1, 0, 0]), 0);
+    assert_eq!(c.call(Call::Disconnect, &[]), 0);
+    drop(c);
+
+    let mut c = h.client();
+    assert_eq!(
+        c.call(Call::ChangeRoot, &[address(b"/"), 1, 0]),
+        err(B_NOT_ALLOWED)
+    );
+    let (status, root) = c.string_call(Call::GetRoot, &[], 64);
+    assert_eq!((status, root.as_slice()), (0, &b"/a"[..]));
+    assert_eq!(c.call(Call::Getuid, &[0]), 1000);
+    assert_eq!(c.call(Call::Getuid, &[1]), 1000);
+    assert_eq!(
+        c.call(Call::Setreuid, &[0, -1, 1, 0, 0]),
+        err(B_NOT_ALLOWED)
     );
 }
 

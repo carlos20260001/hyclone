@@ -116,6 +116,11 @@ pub(crate) type WriteHook = Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct Simulated {
     pid: i32,
     parent: Option<i32>,
+    /// When it was made, in the order of all simulated processes: its
+    /// start time.
+    born: u64,
+    /// Whether its start time cannot be read (as when `/proc` fails).
+    start_hidden: AtomicBool,
     threads: Mutex<Threads>,
     ids: Ids,
     alive: AtomicBool,
@@ -146,9 +151,12 @@ impl Simulated {
         (base, memory): (usize, Vec<u8>),
         handler: Option<Handler>,
     ) -> Self {
+        static NEXT_BIRTH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             pid,
             parent,
+            born: NEXT_BIRTH.fetch_add(1, Ordering::Relaxed),
+            start_hidden: AtomicBool::new(false),
             threads: Mutex::new(Threads {
                 live: threads.into_iter().map(SimulatedThread::new).collect(),
                 end_after_claim: None,
@@ -169,6 +177,12 @@ impl Simulated {
             .write_hook
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
+
+    /// Its start time cannot be read from now on (`hidden`), or can again.
+    #[cfg(test)]
+    pub(crate) fn hide_start_time(&self, hidden: bool) {
+        self.start_hidden.store(hidden, Ordering::Release);
     }
 
     /// The process dies: every later access to it fails.
@@ -469,6 +483,20 @@ impl Guests {
         match self {
             Self::Kernel(registry) => registry.handle(pid).map(Process::Kernel),
             Self::Simulated(world) => world.handle(pid).map(Process::Simulated),
+        }
+    }
+
+    /// `hyclone_auth::start_time_of`, or the simulated process's start
+    /// time (the order it was made in).
+    pub(crate) fn identity_of(&self, pid: i32) -> Option<u64> {
+        match self {
+            Self::Kernel(_) => hyclone_auth::start_time_of(pid),
+            Self::Simulated(world) => world
+                .process(pid)
+                .filter(|process| {
+                    process.is_alive() && !process.start_hidden.load(Ordering::Acquire)
+                })
+                .map(|process| process.born),
         }
     }
 

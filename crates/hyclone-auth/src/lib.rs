@@ -30,7 +30,7 @@ use thiserror::Error;
 
 pub use peer::Peer;
 pub use pidfd::PidFd;
-pub use procfs::{Ids, parent as parent_of};
+pub use procfs::{Ids, parent as parent_of, start_time as start_time_of};
 pub use registry::{AttachResult, Registry};
 pub use remote::{Plain, ProcessHandle, RemotePtr};
 pub use thread::ThreadHandle;
