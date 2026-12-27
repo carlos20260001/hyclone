@@ -1,6 +1,28 @@
-# Display: an always-present screen, and guest windows on the host desktop
+# Display: a headless screen, and guest windows on the host desktop
 
-- **Status:** design (2026-12-27). No production code yet.
+- **Status:** design, revision 3 (2026-12-27). No production code yet.
+- **Revision 3** applies the owner's answers of 2026-12-27 and the
+  review's findings:
+  - the title format, `Title (Sandbox)`;
+  - lookalikes from an in-tree table, with no new crates (§6.5);
+  - a real user session (M1a);
+  - a dialog that resists click-jacking, and symlinks refused in drops
+    (§6.3);
+  - invisible characters stripped from titles, and the suffix always
+    shown (§6.5);
+  - the memfd checks of the host library call, and Koan's module marked
+    to verify (§5.3).
+- **Revision 2** applies the owner's answers to the first version:
+  - the virtual screen is for headless sessions only, and is not the
+    multi-monitor mechanism; real screens come only from a display
+    back-end (§2, §4.1);
+  - clipboard and drag-and-drop consent comes from a host dialog on Koan
+    and Vitruvian, and from a sandbox command elsewhere (§6.3);
+  - guest titles carry a ` (Sandbox)` suffix that the guest cannot remove
+    or imitate (§6.5);
+  - confinement comes before seamless windows (§7);
+  - host areas over a sealed memfd are settled from the host sources
+    (§5.3).
 - **Relates to:** G1 (system servers), G2 (nested desktop), G4 (seamless
   windows), ARCHITECTURE.md §6.4 (the security boundary, on the
   `pfix-misc` branch at the time of writing), the shared-folder plan
@@ -33,11 +55,20 @@ Sources and how claims are marked:
    starts only when `/dev/bluetooth` appears [V package]. The user session
    that should start app_server does not survive under HyClone. Its cause
    is not yet found (§1.3).
-2. **The always-present screen** is still justified on its own merits,
-   and it fixes the loop. It is a guest accelerant add-on, loaded by
-   app_server's own accelerant mechanism [V], on a virtual graphics
-   device that the HyClone server provides. It has N display outputs, so
-   multi-monitor setups and hot-plug come for free [V].
+2. **The headless screen** fixes the loop, and it is justified on its
+   own merits. It is a guest accelerant add-on, loaded by app_server's
+   own accelerant mechanism [V], on a virtual graphics device that the
+   HyClone server provides. It has one fixed output, and it exists only
+   so that GUI services start when no host display is attached. It is
+   not a real screen, and not the multi-monitor mechanism.
+   **Real screens come only from a display back-end:**
+   - the sanitized app_server bridge, to a host with a compatible
+     app_server (Koan, Vitruvian);
+   - a display add-on, for other hosts (Wayland, X11).
+
+   The back-end reports the host's screens (count, layout, modes, scale,
+   hot-plug) to the guest. That is where multi-monitor support lives
+   (§4.1).
 3. **Seamless windows.** The guest keeps its own app_server. A host-side
    **bridge** process forwards *windows*, not protocol: surfaces, damage,
    geometry and titles go out, and input comes back. The bridge is an
@@ -57,7 +88,14 @@ Sources and how claims are marked:
    guest. Against a *malicious* guest it is only effective once guests are
    confined. Today a guest runs as the host user and can ptrace or open
    anything that user can (§6.4), including the host app_server's
-   process. Confinement is a prerequisite milestone (M6).
+   process. Confinement is a prerequisite milestone (M4), and it comes
+   before seamless windows (M5).
+6. **Consent and identity:**
+   - the clipboard and drag and drop need the user's consent, per
+     direction (§6.3);
+   - file drops are limited to the shared folder;
+   - every guest title on the host ends in ` (Sandbox)`, appended by the
+     bridge (§6.5).
 
 ## 1. Diagnosis of the crash loop
 
@@ -147,7 +185,7 @@ starts per second [M].
 missing. That is the HyClone condition, but it was not reproduced on real
 hardware.
 
-### 1.2 Is the always-present screen still justified?
+### 1.2 Is the headless screen still justified?
 
 Yes, for two reasons that do not depend on the session question:
 
@@ -157,7 +195,7 @@ Yes, for two reasons that do not depend on the session question:
   If no screen exists, `AcquireScreens` returns `B_ENTRY_NOT_FOUND`
   [V ScreenManager.cpp:123-167] and `Desktop::Init` fails.
 - When `Desktop::Init` fails, G1 found a use-after-free in the system's
-  `~Desktop` (G1 spec, "Limits"). An always-present screen keeps every
+  `~Desktop` (G1 spec, "Limits"). The headless screen keeps every
   client off that path.
 
 But a screen alone does not register app_server with launch_daemon.
@@ -185,11 +223,12 @@ are for M1a's writer, under the loop-first rules.
    Prediction: `user_main` returns `B_NAME_NOT_FOUND` at
    LaunchDaemon.cpp:2116-2120.
 
-Fallback if the session cannot be made to work in M1: a HyClone launch
-file, shipped in a HyClone package, could declare app_server at system
-level. The system daemon's `FindJob` would then answer `GetData` directly
-[V LaunchDaemon.cpp:733]. This is only a fallback: it risks a duplicate
-job once sessions work. Open question Q1.
+**The owner's decision (2026-12-27): a real user session.** autologin
+must start the user launch_daemon, and that daemon must start app_server,
+as the system does. A system-level app_server job in a HyClone launch
+file would answer `GetData` directly [V LaunchDaemon.cpp:733]. That is
+rejected: it hides the session bug, and it would duplicate the job once
+sessions work.
 
 ### 1.4 Measurements
 
@@ -230,10 +269,16 @@ All verified unless marked:
    else from input_server, which the desktop launches
    [V Desktop.cpp:660-667, 2872-2890].
 
-So the **minimal always-present screen** is an HWInterface that
+So the **minimal headless screen** is an HWInterface that
 initialises without hardware and offers a mode. Input can be absent:
 EventDispatcher works without input_server, and the desktop only tries to
 launch it [A: no input_server under HyClone is harmless; check in M1b].
+
+**The headless screen, and only that.** It is used when no display
+back-end is attached, so that GUI services start and stay up. It is one
+output in a fixed mode (1024×768 at 100 percent). Nothing is shown
+anywhere. There is no input, no hot-plug and no layout. As soon as a
+back-end attaches, the screens the guest sees are the back-end's (§4.1).
 
 **Mechanism chosen: an accelerant add-on, not a patched app_server.**
 
@@ -244,10 +289,9 @@ launch it [A: no input_server under HyClone is harmless; check in M1b].
   A HyClone package can therefore ship one.
 - It needs the hooks for mode count, mode list, frame-buffer config,
   set/get display mode and pixel-clock limits [V AccelerantHWInterface.cpp:426-445].
-- It can also report display outputs, their modes and layout, and a port
-  for monitor changes [V AccelerantHWInterface.cpp:486-540]:
-  `display_output` has a position, a size, `scale` and `render_scale`
-  [V headers/os/add-ons/graphics/Accelerant.h:229-264].
+- The headless screen uses none of the optional display-output hooks.
+  §4.1 explains why the same add-on is still the place where a back-end's
+  screens enter the guest.
 - The device node needs new work in the server. The guest's `/dev` is
   the host's `/dev` today (`DevfsDevice` is a `HostfsDevice("/dev")`
   [V hyclone_server/fs/devfs.cpp:8-10]). HyClone must provide one
@@ -255,7 +299,10 @@ launch it [A: no input_server under HyClone is harmless; check in M1b].
   `B_GET_ACCELERANT_SIGNATURE` and refuses every other ioctl.
 - Rejected:
   - `TARGET_SCREEN` for everyone: it is an unauthenticated TCP listener
-    (G2), and it needs the variable in every client's environment.
+    (G2), and it needs the variable in every client's environment. Under
+    the owner's rule it is not a real screen either, because it is
+    neither the bridge nor a display add-on. `RemoteHWInterface` stays as
+    a test fixture of G1 only.
   - A new app_server HWInterface: a system-source patch, and upstream
     work.
 
@@ -340,7 +387,7 @@ window level.**
 | Cross-client reach to remove | GET_WINDOW_INFO, MINIMIZE_TEAM, READ_WINDOW_BITMAP, … | none: the bridge holds only its own windows |
 | Font and picture validation within 0.5 ms | **no** (§5.4) | not needed |
 | Guest app_server crashes | n/a | contained in the guest |
-| Cost | none extra | the guest renders, and covered windows are captured [A: capture cost acceptable; measure in M4] |
+| Cost | none extra | the guest renders, and covered windows are captured [A: capture cost acceptable; measure in M5] |
 
 (B) is the narrower boundary and the one that can be validated. The
 owner's "forward in the same protocol" still holds on the host side: the
@@ -368,17 +415,25 @@ system's [G4 spec, verified there].
   - creates the session's sealed memory and passes it out;
   - provides the `/dev/graphics/hyclone_display` node (§2);
   - starts the bridge for a session, if a back-end is configured.
-- **Bridge:** one host-native process per guest session. Its back-ends
-  are add-ons behind one Rust trait, `DisplayBackend` (§4.1):
-  - `virtual` (the default): no host display; outputs from the
-    configuration; surfaces accepted and discarded; the always-present
-    case;
+- **Bridge:** one host-native process per guest session. It starts only
+  when a display back-end is configured. Its back-ends are add-ons behind
+  one Rust trait, `DisplayBackend` (§4.1):
   - `host-app-server`: Koan and Vitruvian; the primary seamless
     back-end;
-  - `wayland` and `x11`: later, secondary; same trait.
-- **The remote-desktop screen (G2)** stays what it is: a
-  `RemoteHWInterface` selected by `TARGET_SCREEN`, outside the bridge.
-  It is a whole-desktop path, not seamless.
+  - `wayland` and `x11`: display add-ons for other hosts; later; the
+    same trait.
+
+  Every back-end sits behind the same sanitizer. The ring is validated
+  before any back-end sees a record.
+- **No bridge, headless:** with no back-end attached, the guest
+  accelerant serves the headless screen of §2 on its own. No process is
+  started and nothing leaves the guest.
+- **The remote-desktop screen (G2),** a `RemoteHWInterface` selected by
+  `TARGET_SCREEN`, is not a supported screen under this design: it is
+  neither the bridge nor a display add-on. G2's goal, a guest desktop in
+  one host window, becomes a whole-desktop mode of a back-end
+  (one host window showing the guest's desktop) [A: the owner agrees
+  that this replaces G2's remote path].
 
 **Where the sanitizer runs: in the bridge, a separate process.**
 
@@ -395,29 +450,69 @@ system's [G4 spec, verified there].
 `DisplayBackend` has one implementation per back-end. The bridge core
 owns the rings, the sanitizer, the limits and the guest's object table.
 
-- **Screens and multi-monitor:**
-  - `outputs()` returns a list of outputs. Each has an id that stays
-    stable while the output exists, a name, a position in logical pixels,
-    a size, `scale` and `render_scale` in percent, and a mode list. These
-    map 1:1 onto `display_output` and `display_output_config`
-    [V Accelerant.h:229-264].
-  - `on_outputs_changed` is a push for hot-plug. The guest accelerant
-    forwards it to app_server's display change port
+- **Screens and multi-monitor: the back-end's job.** The back-end is the
+  only source of real screens.
+  - `outputs()` returns the host's screens. Each has an id that stays
+    stable while the screen exists, a name, a position in logical pixels,
+    a size, a mode list, and a scale in percent.
+  - `on_outputs_changed` pushes hot-plug, layout and scale changes.
+  - The `Outputs` record (h→g, §4.2) carries the list to the guest. That
+    record is the one interface that carries the screen list.
+- **Where each back-end reads the host's screens:**
+  - **Koan host:** `get_display_layout`, the public call over
+    `AS_GET_DISPLAY_LAYOUT` [V airos-haiku-master
+    src/kits/interface/InterfaceDefs.cpp:1691-1694]. It gives outputs
+    with a position and a scale.
+  - **Vitruvian host (0.7.0):**
+    - It has no `get_display_layout` [V: not in Vitruvian
+      src/kits/interface/InterfaceDefs.cpp]. Its multi-monitor support is
+      several HWInterfaces, each with an origin in one VirtualScreen
+      [V Vitruvian src/servers/app/VirtualScreen.cpp:113-175, 211-290].
+    - The back-end enumerates the screens with `BScreen::SetToNext`
+      (`AS_GET_NEXT_SCREEN_ID`) and `Frame()`
+      [V Vitruvian src/kits/interface/Screen.cpp:48-58;
+      src/servers/app/ServerApp.cpp:3039-3066].
+    - The scale is always 1.0 (`DeviceScale()` returns `1.0f`)
+      [V Vitruvian Screen.cpp:89-93].
+    - Changes arrive as `B_SCREEN_CHANGED` / `BWindow::ScreenChanged`
+      [V Vitruvian headers/os/interface/Window.h:131].
+  - **Wayland and X11 add-ons:** the host's output list from that
+    protocol [A: designed with those add-ons].
+- **How the guest's app_server represents several host screens**
+  (re-checked against the guest sources, `12ad0480dc`):
+  - **Not as several HWInterfaces.** `VirtualScreen::AddScreen` keeps
+    only the last screen's interface and engine (`TODO: this works only
+    for single screen configurations`). `UpdateFrame` just sets screens
+    side by side [V src/servers/app/VirtualScreen.cpp:157, 176-195]. The
+    owner's reading is right: VirtualScreen holds one display interface.
+  - **Not as one remote-style interface per back-end screen.** A
+    `RemoteHWInterface` is made per *target*, and app_server keeps one
+    desktop per user and target [V ScreenManager.cpp:147-163;
+    AppServer.cpp:212-229]. N targets would be N separate desktops, not
+    one desktop across N screens. `RemoteHWInterface` has no display
+    layout either: only `AccelerantHWInterface` overrides
+    `HasDisplayLayout` [V drawing/HWInterface.h:100;
+    drawing/interface/local/AccelerantHWInterface.h:52].
+  - **So, in the unpatched guest app_server, several screens are the
+    display outputs of one HWInterface**, and the only HWInterface with
+    outputs is the accelerant one [V HWInterface.h:97-135;
+    AccelerantHWInterface.cpp:486-540; Desktop.cpp:538-548].
+- **The guest accelerant is therefore the back-end's guest-side adapter,
+  not a source of screens.**
+  - With a back-end attached, it answers `B_GET_DISPLAY_OUTPUT_COUNT`,
+    `B_GET_DISPLAY_OUTPUTS` and `B_SET_DISPLAY_LAYOUT` from the latest
+    `Outputs` record. It maps each host screen onto a `display_output`
+    (position, size, `scale`, `render_scale`) [V Accelerant.h:229-264].
+  - It writes each `Outputs` change to app_server's display change port
     [V AccelerantHWInterface.cpp:495, 540].
-  - The host back-end reads the host layout with `get_display_layout`
-    [V src/kits/interface/InterfaceDefs.cpp:1694-1700; ServerApp.cpp:3212].
-    On the host this is a public call; on the guest it is the same
-    accelerant mechanism.
-- **Why one HWInterface with N outputs, not N HWInterfaces:**
-  `VirtualScreen::AddScreen` keeps only the last screen's interface and
-  engine (`TODO: this works only for single screen configurations`), and
-  `UpdateFrame` sets screens side by side
-  [V src/servers/app/VirtualScreen.cpp:113-163, 176-195]. Multi-monitor
-  support in this app_server is the display layout of *one* interface
-  [V drawing/HWInterface.h:97-135; Desktop.cpp:538-548].
-- **Per-output scale:** the guest mirrors the host's scale for each
-  output. That keeps logical sizes equal on both sides, so geometry
-  crosses without rescaling.
+  - It never adds or invents a screen. With no back-end, it serves the
+    headless screen of §2, and nothing else.
+  - Patching the guest app_server with a bridge HWInterface is the
+    alternative. It is kept as a later option, if the accelerant's
+    vertical-blank and flush model does not fit [A].
+- **Per-screen scale:** the guest takes each host screen's scale. That
+  keeps logical sizes equal on both sides, so geometry crosses without
+  rescaling. On a Vitruvian host every scale is 100.
 - **Windows:**
   - `create(id, frame, look, feel, flags, title)`, `destroy`, `move`,
     `resize`, `show`/`hide`, `minimize`, `activate_request`,
@@ -469,7 +564,7 @@ token, team, port or area.
 | `Present` | g→h | surface id, generation, count n ≤ 64, n rects |
 | `Cursor` | g→h | window id, surface id (≤ 256×256), hotspot |
 | `ClipboardOffer` / `DragOffer` | g→h | MIME list (allow-list), size, heap offset |
-| `Outputs` | h→g | n ≤ 16 `display_output`-shaped records |
+| `Outputs` | h→g | the back-end's screen list: n ≤ 16 records (id, name, x, y, width, height, scale, mode list), sent whole on every change |
 | `Input` | h→g | window id, kind, position, buttons, key, modifiers, time |
 | `WindowEvent` | h→g | id, close, frame, activated, minimized |
 | `ClipboardData` / `DropData` | h→g | as offered by the host, after the same parser |
@@ -555,10 +650,74 @@ token, team, port or area.
     BBitmap per surface buffer, and draws it into the host window with
     `DrawBitmap` of the damaged rects. The host app_server reads the
     guest's pixels where they lie.
-  - [A, open question Q3]: whether a Koan or Vitruvian area can be backed
-    by a given memfd. If not, the bridge creates the host area and the
-    HyClone server maps *that* memory into the guest. It must then still
-    be sealed against shrinking, or have no file the guest can reach.
+  - Both hosts' zero-copy client path is the same: `AS_RECONNECT_BITMAP`
+    and `CloneFromClient` exist in both, and so does
+    `BBitmap(area_id, …)` [V Vitruvian ServerApp.cpp:873,
+    BitmapManager.cpp:366, headers/os/interface/Bitmap.h:68;
+    airos-haiku-master ServerApp.cpp:929, BitmapManager.cpp:229,
+    Bitmap.h:62].
+
+- **Can a host area wrap an external, sealed memfd?** This was open
+  question Q3 of the first version; it is settled from the host sources. **Yes, in the host
+  kernel module; there is no library call for it yet.**
+  - **How a host area works.** An area is a file descriptor registered
+    with the Nexus kernel module (`NEXUS_AREA_CREATE` with `create.fd`).
+    A clone gets a new descriptor for **the same `struct file`**
+    [V Vitruvian src/system/libroot2/area.cpp:181-240, 332-389;
+    src/system/kernel/nexus/nexus/area.c:125-187, 225-262, nexus at
+    `52d3af9`]. Seals on that file therefore hold for every process that
+    clones it, the host app_server included.
+  - **Vitruvian:**
+    - The module accepts any shmem-backed file at least the requested
+      size for the default kind (`shmem_mapping(...) && i_size >= size`)
+      [V Vitruvian nexus/area.c:104-121]. A sealed memfd is a shmem file,
+      so it passes [A: checked by reading, not by running].
+    - The library has no call that takes an outside descriptor for the
+      default kind. `create_area` always makes its own memfd, and that
+      memfd is not sealable (`memfd_create(name, 0)`)
+      [V Vitruvian libroot2/area.cpp:196]. The only call that takes a
+      descriptor, `_kern_create_gbm_area`, is for dma-bufs alone
+      [V area.cpp:250-317; nexus/area.c:114-119].
+  - **Koan** (`airos-haiku-master`, nexus `71e5929`):
+    - `create_area` makes sealable memfds (`MFD_ALLOW_SEALING`) and
+      exposes them through `__vos_area_memfd`
+      [V airos-haiku-master src/system/libroot2/area.cpp:179-207;
+      headers/private/system/area_memfd.h:20].
+    - Its module seems to take `create.fd` without checking the file:
+      no file-kind or size check before it registers the area. This is
+      **to verify**. The writer read it at airos-haiku-master
+      src/system/kernel/nexus/nexus/area.c:95-130, but the review did not
+      check nexus `71e5929`. The library call below does its own checks,
+      so the design does not depend on what the module checks.
+  - **So the plan is:**
+    - Add one small private library call on each host,
+      `_kern_create_area_from_memfd(name, address, spec, size, lock,
+      protection, fd)`. Before it registers anything, it checks:
+      - that the descriptor **is a memfd**:
+        - `fcntl(fd, F_GET_SEALS)` succeeds. It fails with `EINVAL` on
+          files that do not support seals;
+        - the file is a regular file on the kernel's shmem, which the
+          Vitruvian module already tests with `shmem_mapping`
+          [V Vitruvian nexus/area.c:111-113];
+        - [A: the exact userspace memfd test is chosen in M5];
+      - that `F_GET_SEALS` includes **at least `F_SEAL_SHRINK |
+        F_SEAL_GROW`**;
+      - that the file's size is at least the area's size.
+
+      Anything else is `B_BAD_VALUE`. Then it registers the file as a
+      default-kind area.
+    - The bridge seals the heap and wraps it in a host area with this
+      call. The HyClone server maps the same memfd into the guest.
+      Nothing is copied, and no process can resize the file.
+    - This is a host change in Koan and Vitruvian, additive and private
+      (M5).
+    - Until it lands, the bridge can call `NEXUS_AREA_CREATE` itself.
+      That uses a private interface, so it is not the goal.
+  - **Side finding, not ours to fix here:** ordinary host areas cannot be
+    sealed on Vitruvian, and are not sealed by default on Koan. So any
+    native client that gives the host app_server an area through
+    `AS_RECONNECT_BITMAP` can shrink it afterwards. This is the same
+    SIGBUS risk as in §5.3, from native clients [A: not reproduced].
 - **The copy fallback is not acceptable for full frames.** A full 1080p
   copy (247 µs best case) uses half the budget. A 4K copy (1.3 ms) is
   over it. A copy is allowed only for damage below a fixed size, about
@@ -617,13 +776,26 @@ token, team, port or area.
   - it can use the host's IPC (Nexus) directly, as a native host client
     [A: the Nexus device is reachable by that user].
 - **Until guests are confined, the sanitizer protects against buggy
-  guests, not against hostile ones.** Confinement is M6, which extends
-  the shared-folder plan:
+  guests, not against hostile ones.** Confinement is M4, and it comes
+  before seamless windows (M5). It is shared with the shared-folder plan
+  (`docs/rust/architecture-shared-folder.md`, to be written):
+  - guests see one shared folder instead of `/SystemRoot`, the host's
+    whole tree;
+  - it closes the escapes that §6.4 lists:
+    - the exec of host binaries, including the host loader with its own
+      `--root`;
+    - raw double forks, whose grandchild starts as a process started by
+      the host;
+    - raw Linux system calls from guest code;
+  - the direct unchecked `change_root` escape is already closed: the
+    loader's `change_root` is accepted only while a new team starts
+    [V commit `0660df1`, "fs calls: the loader's change_root only while a
+    new team starts", on `pfix-misc` and `d0-server`, not yet on `koan`];
   - a separate user namespace;
   - seccomp that denies `ptrace`, `process_vm_*`, `pidfd_getfd` and raw
     access to host IPC devices;
-  - no `/SystemRoot`;
-  - no exec of host binaries.
+  - the host's configuration, including the sandbox policy store (§6.3),
+    out of the guest's reach.
 
 ### 6.2 Threats and mitigations (with B)
 
@@ -636,25 +808,138 @@ token, team, port or area.
 | Fonts and shapes | Never leave the guest (rendered by the guest app_server) |
 | Floods | Token buckets, fixed rings, guest-side backpressure (§5.4) |
 | Window counts, nesting, cursor data | 256 windows; no views cross, so there is nothing to nest; cursor ≤ 256×256, scoped to its own window |
+| Posing as a host window, dialog or app (spoofing) | Every guest title ends in ` (Sandbox)`, appended by the bridge; lookalikes are stripped from guest titles; tabless looks are limited (§6.5) |
 | Focus and input stealing | Activation only on a user action in that session's window, or rate-limited to one request per second while the session already has focus; input goes only to the guest window under the pointer or with focus; the guest never sends input |
-| Clipboard injection or snooping | §6.3 |
-| Drag-and-drop injection | Drops are rebuilt by the bridge from allow-listed MIME types; `entry_ref`s are refused, and file drops go through the shared folder only (Q5) |
+| Clipboard injection or snooping | User consent per direction, with a host dialog or the sandbox command; the default is ask, and fail closed where no dialog can be shown (§6.3) |
+| Drag-and-drop injection | The same consent; drops are rebuilt by the bridge from allow-listed MIME types; file drops only inside the shared folder (§6.3) |
 | Holding host locks, blocking replies | The guest never takes a host lock; the bridge never waits on the guest while holding a host `BWindow` lock; guest replies (`Pong`, close acknowledgement) have deadlines of 2 s; past one, the windows are marked unresponsive, and past 10 s the session is dropped |
 | Access to other apps' windows, tokens or ports | The bridge holds only its own windows; guest ids are indices into the bridge's per-session table; there is no API to enumerate or address host windows |
 | Bridge bug | Rust, with `unsafe` fenced to the ring and mapping module (`rules/unsafe-fenced-and-documented.md`); parser fuzzed; one process per session; a crash only drops that session's windows |
 
-### 6.3 Clipboard and drag-and-drop policy (proposed; Q4)
+### 6.3 Clipboard and drag-and-drop: consent and policy
+
+**What crosses, and in which direction.**
 
 - The guest's clipboard lives in the guest registrar
   [V src/servers/registrar/ClipboardHandler.cpp:67,161]. It is never
-  shared directly with the host.
-- **Host to guest:** when a guest window gains host focus, the bridge
-  offers the current host clipboard's allowed types (`text/plain`,
-  `image/png`) up to 4 MiB.
-- **Guest to host:** a guest clipboard change is taken only while a guest
-  window has host focus, and within 1 s of a key or pointer event the
-  bridge delivered.
-- Both directions can be switched off per session. The default is Q4.
+  shared directly with the host. The bridge moves data between the two
+  clipboards. Each transfer is one of four directions, and each has its
+  own policy:
+  - `clipboard.to-guest`: the host clipboard delivered to the guest.
+    It happens when a guest window gains host focus and the host
+    clipboard changed since the last delivery.
+  - `clipboard.to-host`: a guest clipboard change taken to the host.
+    It happens only while a guest window has host focus, and within 1 s
+    of a key or pointer event the bridge delivered.
+  - `drop.to-guest`: a host drag dropped on a guest window.
+  - `drop.to-host`: a guest drag dropped on a host window.
+- **Types:** `text/plain` and `image/png` only, up to 4 MiB each. The
+  data is parsed off the latency path, and the transfer fails closed
+  (§5.4).
+- **File drops are limited to the shared folder,** in both directions:
+  - a host file drop is delivered only for files inside the host's shared
+    folder, translated to the guest's path for that folder; any other
+    file in the drop is left out;
+  - a guest file drop is taken only for files inside the guest's view of
+    the shared folder, translated to the host path;
+  - nothing else is ever turned into a path on the other side;
+  - with no shared folder configured, file drops are refused;
+  - **symlinks are refused, not resolved.** A path inside the shared
+    folder can be a symlink, or pass through one, that leads out of it.
+    Each dropped path is opened relative to the shared folder's
+    descriptor with `openat2(dirfd, path, &how)`, where
+    `how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+    RESOLVE_NO_MAGICLINKS`. Any symlink on the way, a `..` that leaves
+    the folder, or a magic link fails, and the file is left out of the
+    drop. Only a path that opens this way is translated, and the open
+    descriptor is what proves it (no second lookup by name). Resolving
+    the link and checking again was rejected, because the check races
+    with renames.
+
+**Policy values,** per direction: `on`, `off` or `ask`.
+
+**Defaults until the user chooses:**
+
+| Host | All four directions |
+|---|---|
+| Koan, Vitruvian (the `host-app-server` back-end) | `ask`: a dialog on the first attempt |
+| Other Linux hosts (Wayland and X11 add-ons, or no desktop) | `off`, until set with the sandbox command |
+
+Where no dialog can be shown, `ask` behaves as `off`. The first refused
+attempt in each direction gives one notice per session on stderr, which
+names the command (bounded logging, `rules/bounded-logging.md`).
+
+**The dialog on Koan and Vitruvian.**
+
+- It is shown by the bridge, which is a host application: an ordinary
+  host alert, owned by the bridge, never drawn by the guest. Its title is
+  "HyClone sandbox". A guest window cannot look the same, because every
+  guest title ends in ` (Sandbox)` (§6.5).
+- It is shown on the first attempt in each direction while the policy is
+  `ask`. It explains the security choice for that direction:
+  - **to the guest:** "A program in the sandbox wants to read your
+    clipboard. Whatever you copied, including passwords, becomes
+    readable by sandboxed programs.";
+  - **to the host:** "A program in the sandbox wants to put data on
+    your clipboard. Data from the sandbox may be crafted to mislead
+    you."
+  - The drag-and-drop dialogs say the same for drops, and add that files
+    only cross inside the shared folder.
+- **Buttons:**
+  - "Allow always" stores `on`;
+  - "Allow once" allows this transfer and keeps `ask`;
+  - "Deny" denies this transfer and keeps `ask`;
+  - "Never" stores `off`.
+- **While the dialog is open,** the transfer is held in the bridge, never
+  in the host app_server. The guest is not blocked. With no answer in
+  60 s, the transfer is denied.
+- **Against click-jacking:** a guest could raise a window under the
+  pointer just as the dialog appears, so that a click meant for its own
+  window lands on "Allow always". So:
+  - the dialog is modal and frontmost: modal to all windows, above every
+    guest window, and no guest activation request is honoured while it
+    is open;
+  - its buttons are enabled only after a delay of about 1 s from when it
+    is first shown and frontmost, and the delay starts again if it is
+    covered or moved;
+  - no button is the default for Enter while the delay runs.
+- **At most one dialog per session at a time.** After "Deny", the same
+  direction asks again at most once a minute, so that a guest cannot
+  flood the user with dialogs.
+
+**The command on other hosts** (it works on Koan and Vitruvian too):
+
+```
+hyclone sandbox clipboard [to-guest|to-host|both] on|off|ask
+hyclone sandbox drop      [to-guest|to-host|both] on|off|ask
+hyclone sandbox show
+```
+
+The direction defaults to `both`. The command takes the prefix from
+`HPREFIX`, as the other tools do [A: the `hyclone` command-line tool
+gains a `sandbox` subcommand].
+
+**The policy store.**
+
+- One file per prefix, on the host:
+  `$XDG_CONFIG_HOME/hyclone/sandbox/<prefix id>.conf`, with
+  `~/.config` when the variable is unset.
+  - `<prefix id>` is a hash of the prefix's canonical path.
+  - The file holds `key = value` lines: `clipboard.to-guest`,
+    `clipboard.to-host`, `drop.to-guest`, `drop.to-host`.
+  - A missing key means the host's default.
+- **Who writes it:** the command, and the dialog's "Allow always" and
+  "Never".
+  - It is written only when a value changes (`rules/disk-wear.md`), to a
+    temporary file then renamed, so that a reader never sees half a
+    file.
+- **Who reads it:** the bridge, at session start, and again on an
+  inotify event for the file. It never polls.
+- **Trust:**
+  - Before confinement (M4), a guest runs as the host user and can edit
+    this file. The policy then only guards against buggy guests, as
+    §6.1 says of the sanitizer.
+  - After M4, the host's configuration is out of the guest's reach.
 
 ### 6.4 Failure isolation
 
@@ -669,44 +954,201 @@ of these cases:
 In each case the host app_server sees one client end normally. Nothing
 in the host waits on the guest.
 
+### 6.5 Window identity: the ` (Sandbox)` suffix
+
+**The format.**
+
+- On the host, every guest title is shown as `Title (Sandbox)`: the
+  window title, a space, then `(Sandbox)`, with no brackets around the
+  title (the owner's decision). For example `Untitled 1 (Sandbox)`.
+- An empty guest title becomes `Untitled (Sandbox)`.
+- The bridge appends the suffix. The guest never supplies it.
+
+**Sanitizing the guest's title, before the suffix is appended.** Titles
+change rarely and are limited to 20 changes a second per window, so this
+runs off the latency path of §5.
+
+1. **Check that it is UTF-8 (§4.2), and remove every character that
+   is invisible or can reorder text:**
+   - C0 and C1 controls;
+   - every **Default_Ignorable_Code_Point**. This covers:
+     - the format characters: the bidirectional embeddings, overrides
+       and isolates (U+202A–U+202E, U+2066–U+2069), LRM and RLM, ZWSP,
+       ZWJ and ZWNJ, U+FEFF;
+     - variation selectors and tag characters;
+     - the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0;
+   - **blanks that are not default-ignorable but show nothing:** U+2800
+     (Braille blank), U+2000–U+200A and U+205F (spaces other than U+0020;
+     these are turned into U+0020, not removed), and the other entries of
+     the blank list in the table below.
+
+   Without this, a guest could move the suffix visually, for example with
+   a right-to-left override, or pad a title with invisible characters.
+   Several spaces in a row become one.
+2. **Strip "Sandbox" lookalikes, with an in-tree table and no new
+   crates.** The owner ruled out new crates.
+   - **The table:**
+     - a Rust source file generated from a pinned copy of Unicode's
+       `confusables.txt` (UTS #39), version 16.0.0 [A: the version is
+       fixed when M3 starts];
+     - kept, like the other fixtures, as plain text in
+       `crates/hyclone-display-proto/data/` (a new crate of this workspace, not an outside dependency), with its sha256 in that
+       directory's `PINNED.sha256`, as `crates/hpkg/tests/fixtures`
+       does [V crates/hpkg/tests/fixtures/PINNED.sha256];
+     - it keeps **only the entries whose skeleton is one of `s`, `a`,
+       `n`, `d`, `b`, `o`, `x` (either case) or a bracket (`(`, `)`,
+       `[`, `]`, `{`, `}`)**: a few hundred entries rather than the full
+       file;
+     - the same file holds the Default_Ignorable_Code_Point ranges and
+       the blank list of step 1, from the same pinned Unicode version
+       (`DerivedCoreProperties.txt`, also sha256-pinned).
+   - **Matching.** Each character of the title is reduced to a skeleton
+     character:
+     - fullwidth forms U+FF01–U+FF5E fold arithmetically to U+0021–U+007E
+       (code point − 0xFEE0), with no table;
+     - combining marks (general category Mn, Mc and Me) are ignored, so
+       `s̈ạn͟dbox` matches;
+     - ASCII letters are lower-cased;
+     - anything in the table maps to its skeleton;
+     - everything else is its own skeleton.
+
+     Then every span whose skeleton reads `sandbox` is removed, with or
+     without a bracket on either side. This repeats until nothing
+     changes, because a removal can join two pieces into a new match
+     (`SandSandboxbox`).
+   - This fails closed: a guest title cannot contain the word at all,
+     even innocently.
+   - **Regenerating and reviewing the table:**
+     - `cargo xtask confusables --update <dir>` reads the two pinned
+       Unicode files, checks their sha256 against `PINNED.sha256`,
+       filters them, and writes the generated Rust file with a header
+       naming the Unicode version and both hashes;
+     - `cargo xtask confusables --check` regenerates it in memory and
+       fails if it differs from the file in the tree; it runs in the
+       gates, so a hand edit cannot pass;
+     - a new Unicode version is a separate commit that changes the
+       pinned files, their hashes and the generated file together;
+     - its reviewer diffs the generated table, and checks that every
+       added entry's skeleton is in the kept set and that the confusable
+       test table (M3) still passes.
+3. **Cap the guest's part** at 64 characters, cutting at a character
+   boundary, then append ` (Sandbox)`.
+
+**Every title-bearing surface:**
+
+- **Window titles:** the host window's title is always the sanitized
+  title plus the suffix. That includes alerts: a guest alert is a guest
+  window like any other.
+- **Tab and stack labels:** the host's native window stacking labels
+  tabs with window titles, so the suffix shows there too. The bridge
+  sends no separate label.
+- **Window lists** (Deskbar and the like) show the same title. The
+  application shown is the bridge, named "HyClone Sandbox".
+- **Windows without a title tab** would hide the suffix:
+  - guest windows with a bordered, modal or tabless look are given a
+    titled look on the host;
+  - a borderless window is allowed only as a menu or tooltip that
+    belongs to a guest window with host focus, and only up to 640×480
+    [A: limit to be tuned]; any other borderless window gets a titled
+    look.
+
+**A host limitation, plainly stated.** Host decorators shorten long
+titles:
+
+- in the middle, or at the end in narrow stacked tabs
+  [V Vitruvian src/servers/app/decorator/TabDecorator.cpp:1043-1046];
+- at the end in other decorators [V Vitruvian
+  src/add-ons/decorators/ModernTabDecorator/ModernTabDecorator.cpp:556;
+  MacDecorator.cpp:638; WinDecorator.cpp:370].
+
+Shortening at the end can hide the suffix, and the 64-character cap
+cannot prevent it in narrow tabs. **So the decorator must always show
+the suffix, even when it shortens the title.** This is a host change in
+M5:
+- the bridge marks its windows as sandbox windows;
+- for a marked window, every decorator, and every tab or stack label,
+  shortens only the part before ` (Sandbox)` and always draws the suffix
+  whole;
+- when not even the suffix fits, it shows `(Sandbox)` alone rather than
+  the start of the title.
+
+Until that change lands on a host, seamless windows are not enabled
+there.
+
 ## 7. Milestones
 
 Each milestone has a writer (a subagent in its own worktree) and a
 different, read-only reviewer, as in `docs/bug-fixing.md`. Regression
-tests come first.
+tests come first. Revision 2 changes the order: confinement (old M6) now
+comes before seamless windows (old M4). Multi-monitor is now part of the
+back-end, so it comes with each back-end.
 
-- **M1a: app_server reachable from launch.**
-  - Diagnose §1.3 with a loop and probes.
-  - Fix the user session so that `launch_roster info
-    x-vnd.Haiku-app_server` answers. If owner question Q1 decides so,
-    ship the system-level fallback instead.
-  - Test (red first): a G1 step showing that the job is known and
-    running.
-- **M1b: the always-present virtual screen.**
+| Now | Was |
+|---|---|
+| M4 confinement | M6 |
+| M5 seamless windows | M4 |
+| M6 multi-monitor through the back-end | M5 |
+
+- **M1a: a real user session under HyClone** (the owner's decision).
+  - The problem: no user session survives under HyClone. As a result
+    app_server is never started by launch, and media_server crash-loops
+    headless (§1.1).
+  - The goal: autologin starts the user launch_daemon, and that daemon
+    starts app_server, as the system does (`data/launch/user`:1-4,
+    autologin.cpp, `user_main`) [V §1.1].
+  - **Method,** as `docs/bug-fixing.md` requires; no guessed fix:
+    1. a loop: one command that goes red when, 10 s after autologin, no
+       second launch_daemon is running, or `launch_roster info
+       x-vnd.Haiku-app_server` fails;
+    2. the ranked hypotheses of §1.3, each probed with a tagged probe,
+       one variable at a time, against the kernel sources;
+    3. a regression test at the seam where the cause lies, shown red;
+    4. then the fix, in the loader, monika or the server.
+
+    If the cause is a contract between components, its own
+    `architecture-<error>-fix.md` comes first.
+  - Done when:
+    - on a fresh prefix, with no manual steps, the user launch_daemon
+      and app_server are running after boot;
+    - `launch_roster info x-vnd.Haiku-app_server` answers;
+    - the test is a G1 step.
+
+    With the headless screen of M1b, media_server then stays up.
+- **M1b: the headless screen.**
   - The emulated `/dev/graphics/hyclone_display` node in the server.
-  - `hyclone_display.accelerant` with a single 1024×768 output and the
-    required hooks [V AccelerantHWInterface.cpp:426-445].
+  - `hyclone_display.accelerant` in its headless profile: one fixed
+    1024×768 output, the required hooks
+    [V AccelerantHWInterface.cpp:426-445], and no display-output hooks.
   - Packaged as a HyClone add-on package (K1).
   - Tests:
-    - `screenmode` in a guest with no `TARGET_SCREEN` reports the
-      virtual mode;
+    - `screenmode` in a guest with no `TARGET_SCREEN` and no back-end
+      reports the headless mode;
     - **the G1 check: no job relaunches more than 3 times in 20 s.**
       Today it fails (media_server 514–539). The count comes from the
       server's team registrations per image path, not from sampling
       `/proc`, so that it counts events.
   - Done when that check passes on a fresh prefix, twice, and
     media_server is in the roster after 60 s.
-- **M2: the bridge skeleton and the `virtual` back-end.**
+- **M2: the bridge skeleton.**
   - The session memory (sealed memfd), the rings and doorbells, `Hello`
     and `Outputs`.
-  - Outputs from configuration, so the accelerant is driven by the
-    bridge.
+  - The accelerant's back-end profile: display outputs and the change
+    port, driven by `Outputs`.
   - The trait and the session lifetime (pidfd).
+  - The test back-end exists only in the tests and is never shipped. It
+    reports a configured screen list, so that M2 can be tested without a
+    host display.
 - **M3: the sanitizer, its fuzzing and the benchmark harness.**
   - The parser and validator of §4.2 and §5.2, with property tests for
     every limit.
   - A cargo-fuzz target on raw ring bytes (`fuzz/fuzz_targets`), 10
     minutes in the matrix.
+  - The title sanitizer of §6.5:
+    - its generated table and `xtask confusables --check`;
+    - its own fuzz target;
+    - a table of test cases: Cyrillic and Greek lookalikes, fullwidth
+      forms, combining marks, bidirectional overrides, U+3164, U+115F,
+      U+FFA0 and U+2800 padding, and `SandSandboxbox`.
   - **The benchmark harness:**
     - added latency p50, p99 and p99.9, against a host-native baseline;
     - mixes:
@@ -714,31 +1156,57 @@ tests come first.
       - text (many small damage rects);
       - small updates (cursor and geometry);
       - a bitmap upload (a 4K surface attach and present);
-    - the target hardware class is the CI runner plus the owner's
-      reference machine (Q6);
+    - the target hardware class is open question Q2;
     - **in CI, a p99 above 0.50 ms per record fails the build.**
-- **M4: seamless forwarding on the host app_server back-end.**
-  - The seamless decorator with its DesktopListener; window capture for
-    covered windows; the input_server device add-on.
-  - On the host: one BWindow per guest window, zero-copy BBitmaps
-    (§5.3), input back to the guest.
+- **M4: confinement** (before any seamless window), so that the
+  sanitizer and the policy store also hold against hostile guests
+  (§6.1).
+  - Done together with the shared-folder plan
+    (`docs/rust/architecture-shared-folder.md`, to be written): guests
+    see one shared folder instead of `/SystemRoot`.
+  - It closes the escapes listed in ARCHITECTURE.md §6.4:
+    - the exec of host binaries and of the host loader with its own
+      `--root`;
+    - raw double forks;
+    - raw Linux system calls.
+  - Plus a user namespace, seccomp, and the host's configuration out of
+    reach.
+  - Tests: a guest cannot ptrace or open the bridge's memory, cannot open
+    a host IPC device, cannot read or write the policy store, and cannot
+    leave the shared folder.
+- **M5: seamless windows on the `host-app-server` back-end.**
+  - Guest side: the seamless decorator with its DesktopListener, window
+    capture for covered windows, the input_server device add-on.
+  - Host side:
+    - one BWindow per guest window;
+    - zero-copy BBitmaps over the sealed heap, with the private
+      library call of §5.3 added to Koan and Vitruvian;
+    - input back to the guest;
+    - the ` (Sandbox)` titles and the decorator change of §6.5;
+    - the clipboard and drag-and-drop consent and policy store of §6.3,
+      with the dialog and the `hyclone sandbox` command.
   - Spike first: G4's one window with one rectangle.
-  - Done when a guest StyledEdit window is a host window, and the M3
-    harness still passes.
-- **M5: multi-monitor.**
-  - N outputs from the host layout, hot-plug through the display change
-    port, per-output scale.
-  - Tests: two or three virtual outputs at 100, 125, 150 and 175
-    percent; unplugging and plugging an output; window geometry across
-    outputs.
-- **M6: confinement**, so that the sanitizer also holds against hostile
-  guests (§6.1).
-  - Shared with the shared-folder design: a user namespace, seccomp, no
-    exec of host binaries, no `/SystemRoot`.
-  - Until M6 is done, the documentation states that seamless windows
-    trust the guest.
-- **Later: other back-ends.** `wayland` and `x11` behind the same trait.
-  The remote-desktop screen (G2) stays a separate path.
+  - Done when:
+    - a guest StyledEdit window is a host window titled
+      `Untitled 1 (Sandbox)`, or whatever StyledEdit titles a new
+      document;
+    - a copy in the guest, with the policy at `ask`, shows the dialog
+      once;
+    - the M3 harness still passes.
+- **M6: multi-monitor through the back-end.**
+  - The host's screens from the back-end: `get_display_layout` on Koan,
+    `BScreen::SetToNext` on Vitruvian (§4.1). They reach the guest as
+    `Outputs`, and changes go through the accelerant's change port.
+  - Tests, with the test back-end:
+    - two and three screens at 100, 125, 150 and 175 percent;
+    - unplugging and plugging a screen;
+    - window geometry across screens.
+
+    Then the same on a two-monitor Koan host and a two-monitor
+    Vitruvian host.
+- **M7: other hosts.** The `wayland` and `x11` display add-ons, behind
+  the same trait and the same sanitizer, each with its own screen list,
+  and the sandbox command as the consent path.
 
 Optional, upstream: a restart throttle in launch_daemon
 [V LaunchDaemon.cpp:590]. This is defence in depth for any crashing
@@ -746,27 +1214,27 @@ service. It does not replace M1.
 
 ## 8. Open questions for the owner
 
-1. **The session:** should HyClone run a real user session (autologin,
-   then the user launch_daemon, then app_server, M1a)? Or is a
-   system-level app_server job in a HyClone package acceptable as the
-   permanent answer?
-2. **Headless default:** with no host display, is `virtual` (a screen
-   that nobody sees) the right default for every session? Or only for
-   sessions that start GUI services?
-3. **Host areas:** can Koan or Vitruvian back an area with a sealed
-   memfd the bridge supplies? This decides whether frames are zero-copy
-   (§5.3).
-4. **Clipboard and drag and drop defaults:** on, off, or on after a
-   confirmation, per direction? Should file drops be limited to the
-   shared folder?
-5. **Window identity on the host:** should guest windows be marked
-   (badge, tint, or a "HyClone" group in the stack and tab model), so
-   that a guest cannot pose as a host dialog?
-6. **The benchmark's target hardware class,** and whether the CI runner
+Decided:
+
+- **In revision 2:** the screen sources, clipboard and drag-and-drop
+  consent, window identity, the milestone order, and host areas (Q3 of
+  the first version, settled in §5.3).
+- **On 2026-12-27:**
+  - the title format, `Title (Sandbox)`;
+  - lookalikes from an in-tree table, with no new crates;
+  - a real user session (M1a).
+
+Still open:
+
+1. **Headless default:** with no back-end attached, should the headless
+   screen be on for every session? Or only for sessions that start GUI
+   services?
+2. **The benchmark's target hardware class,** and whether the CI runner
    counts as it.
-7. **M6 before M4?** Should seamless windows ship before guests are
-   confined, labelled "trusts the guest", or wait for M6?
-8. **Bluetooth in the prefix:** the packaged launch file starts
+3. **Bluetooth in the prefix:** the packaged launch file starts
    bluetooth_server only when `/dev/bluetooth` appears. Is that the
    intended configuration for HyClone guests, or should the source
    tree's `initial_volumes_mounted` apply?
+
+To confirm (assumed): the G2 remote-desktop path is replaced by a
+whole-desktop mode of a back-end (§3.3).
