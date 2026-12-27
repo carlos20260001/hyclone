@@ -63,7 +63,7 @@ pub use log::{Condition, RateLimit, Repeat, Repeats, Verdict, shown};
 pub use messaging::{
     AREA_SIZE, AreaMemory, LOCK_COUNTER, Ring, SEND_MESSAGE, fits, init_header, send_message_data,
 };
-pub use port::{MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo};
+pub use port::{MAX_NAME, MAX_QUEUE_LENGTH, Message, MessageInfo, Port, PortInfo, Slot};
 pub use select::{
     ALWAYS_SELECTED, EVENT_ACQUIRE_SEMAPHORE, EVENT_DISCONNECTED, EVENT_ERROR,
     EVENT_HIGH_PRIORITY_READ, EVENT_HIGH_PRIORITY_WRITE, EVENT_INVALID, EVENT_PRIORITY_READ,

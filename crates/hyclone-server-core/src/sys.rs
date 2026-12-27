@@ -473,6 +473,13 @@ pub(crate) fn clock_ticks() -> u64 {
     u64::try_from(ticks).ok().filter(|&t| t > 0).unwrap_or(100)
 }
 
+/// The host's page size, or `None` if the system does not say.
+pub(crate) fn page_size() -> Option<usize> {
+    // SAFETY: sysconf has no preconditions.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(size).ok().filter(|&s| s > 0)
+}
+
 /// A file mapped shared into the server (a messaging area), `len` bytes,
 /// read and written word by word with atomic operations, since the guest
 /// that maps the same file (the registrar) reads and writes it at the same
