@@ -1,8 +1,7 @@
 # Display: a headless screen, and guest windows on the host desktop
 
 - **Status:** design, revision 3 (2026-12-27). No production code yet.
-- **Revision 3** applies the owner's answers of 2026-12-27 and the
-  review's findings:
+- **Revision 3** (2026-12-27) changes:
   - the title format, `Title (Sandbox)`;
   - lookalikes from an in-tree table, with no new crates (§6.5);
   - a real user session (M1a);
@@ -12,7 +11,7 @@
     shown (§6.5);
   - the memfd checks of the host library call, and Koan's module marked
     to verify (§5.3).
-- **Revision 2** applies the owner's answers to the first version:
+- **Revision 2** changes:
   - the virtual screen is for headless sessions only, and is not the
     multi-monitor mechanism; real screens come only from a display
     back-end (§2, §4.1);
@@ -33,9 +32,12 @@
 
 Sources and how claims are marked:
 
-- `src/…` and `data/…` are the system's sources at
-  `/home/carlos/github/hyclone-deps/airos`, commit `12ad0480dc`. That
-  tree matches the guest objects.
+- `src/…` and `data/…` are the system's sources in the **guest tree**:
+  the air/OS checkout `hyclone-deps/airos` beside this repository,
+  commit `12ad0480dc`. That tree matches the guest objects.
+- "Vitruvian" names the **Vitruvian tree** (a VitruvianOS checkout) and
+  "airos-haiku-master" the **Koan tree** (a Koan checkout); both are
+  cited by paths relative to their roots.
 - "package" means the system package installed in the test prefix
   (`hyclone-deps/prefix-fresh`, release `airos_release-20261208.1138`).
   Its launch files differ from the source tree; the differences are
@@ -205,7 +207,7 @@ launch (M1a, §1.3).
 ### 1.3 Still open: why the session daemon does not stay up
 
 Hypotheses, ranked. Each has the prediction that would confirm it. These
-are for M1a's writer, under the loop-first rules.
+are for M1a's writer, to test with a loop first (`docs/bug-fixing.md`).
 
 1. `posix_spawn` of a guest program from a guest program does not go
    through the loader's spawn path, so the child never becomes a guest
@@ -223,7 +225,7 @@ are for M1a's writer, under the loop-first rules.
    Prediction: `user_main` returns `B_NAME_NOT_FOUND` at
    LaunchDaemon.cpp:2116-2120.
 
-**The owner's decision (2026-12-27): a real user session.** autologin
+**The design: a real user session.** autologin
 must start the user launch_daemon, and that daemon must start app_server,
 as the system does. A system-level app_server job in a HyClone launch
 file would answer `GetData` directly [V LaunchDaemon.cpp:733]. That is
@@ -299,9 +301,9 @@ back-end attaches, the screens the guest sees are the back-end's (§4.1).
   `B_GET_ACCELERANT_SIGNATURE` and refuses every other ioctl.
 - Rejected:
   - `TARGET_SCREEN` for everyone: it is an unauthenticated TCP listener
-    (G2), and it needs the variable in every client's environment. Under
-    the owner's rule it is not a real screen either, because it is
-    neither the bridge nor a display add-on. `RemoteHWInterface` stays as
+    (G2), and it needs the variable in every client's environment. It is
+    not a real screen either, because it is neither the bridge nor a
+    display add-on. `RemoteHWInterface` stays as
     a test fixture of G1 only.
   - A new app_server HWInterface: a system-source patch, and upstream
     work.
@@ -377,7 +379,7 @@ window level.**
     (`BInputServerDevice::EnqueueMessage`)
     [V headers/os/add-ons/input_server/InputServerDevice.h:42-58].
 
-### 3.2 Decision: (B)
+### 3.2 The choice: (B)
 
 | | (A) protocol proxy | (B) window bridge |
 |---|---|---|
@@ -389,9 +391,9 @@ window level.**
 | Guest app_server crashes | n/a | contained in the guest |
 | Cost | none extra | the guest renders, and covered windows are captured [A: capture cost acceptable; measure in M5] |
 
-(B) is the narrower boundary and the one that can be validated. The
-owner's "forward in the same protocol" still holds on the host side: the
-bridge speaks the host app_server protocol, as any host application
+(B) is the narrower boundary and the one that can be validated. On the
+host side, forwarding still uses the host's own protocol: the bridge
+speaks the host app_server protocol, as any host application
 does, through the host's own libbe. Koan only appends codes after the
 system's [G4 spec, verified there].
 
@@ -432,8 +434,8 @@ system's [G4 spec, verified there].
   `TARGET_SCREEN`, is not a supported screen under this design: it is
   neither the bridge nor a display add-on. G2's goal, a guest desktop in
   one host window, becomes a whole-desktop mode of a back-end
-  (one host window showing the guest's desktop) [A: the owner agrees
-  that this replaces G2's remote path].
+  (one host window showing the guest's desktop) [A: this replaces
+  G2's remote path].
 
 **Where the sanitizer runs: in the bridge, a separate process.**
 
@@ -483,8 +485,8 @@ owns the rings, the sanitizer, the limits and the guest's object table.
   - **Not as several HWInterfaces.** `VirtualScreen::AddScreen` keeps
     only the last screen's interface and engine (`TODO: this works only
     for single screen configurations`). `UpdateFrame` just sets screens
-    side by side [V src/servers/app/VirtualScreen.cpp:157, 176-195]. The
-    owner's reading is right: VirtualScreen holds one display interface.
+    side by side [V src/servers/app/VirtualScreen.cpp:157, 176-195].
+    VirtualScreen holds one display interface.
   - **Not as one remote-style interface per back-end screen.** A
     `RemoteHWInterface` is made per *target*, and app_server keeps one
     desktop per user and target [V ScreenManager.cpp:147-163;
@@ -960,7 +962,7 @@ in the host waits on the guest.
 
 - On the host, every guest title is shown as `Title (Sandbox)`: the
   window title, a space, then `(Sandbox)`, with no brackets around the
-  title (the owner's decision). For example `Untitled 1 (Sandbox)`.
+  title. For example `Untitled 1 (Sandbox)`.
 - An empty guest title becomes `Untitled (Sandbox)`.
 - The bridge appends the suffix. The guest never supplies it.
 
@@ -986,7 +988,7 @@ runs off the latency path of §5.
    a right-to-left override, or pad a title with invisible characters.
    Several spaces in a row become one.
 2. **Strip "Sandbox" lookalikes, with an in-tree table and no new
-   crates.** The owner ruled out new crates.
+   crates.**
    - **The table:**
      - a Rust source file generated from a pinned copy of Unicode's
        `confusables.txt` (UTS #39), version 16.0.0 [A: the version is
@@ -1089,7 +1091,7 @@ back-end, so it comes with each back-end.
 | M5 seamless windows | M4 |
 | M6 multi-monitor through the back-end | M5 |
 
-- **M1a: a real user session under HyClone** (the owner's decision).
+- **M1a: a real user session under HyClone.**
   - The problem: no user session survives under HyClone. As a result
     app_server is never started by launch, and media_server crash-loops
     headless (§1.1).
@@ -1213,18 +1215,6 @@ Optional, upstream: a restart throttle in launch_daemon
 service. It does not replace M1.
 
 ## 8. Open questions for the owner
-
-Decided:
-
-- **In revision 2:** the screen sources, clipboard and drag-and-drop
-  consent, window identity, the milestone order, and host areas (Q3 of
-  the first version, settled in §5.3).
-- **On 2026-12-27:**
-  - the title format, `Title (Sandbox)`;
-  - lookalikes from an in-tree table, with no new crates;
-  - a real user session (M1a).
-
-Still open:
 
 1. **Headless default:** with no back-end attached, should the headless
    screen be on for every session? Or only for sessions that start GUI
