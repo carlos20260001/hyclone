@@ -46,10 +46,14 @@ fi
 
 echo "== jam ($(date -u +%FT%TZ))"
 # The glue objects (start_dyn.o, init_term_dyn.o, crti.o, crtn.o) are what
-# the guest test programs link with (tests/guest/kernel/build.sh); their
-# merge targets in src/system/glue build them.
+# the guest test programs link with (tests/guest/kernel/build.sh). They are
+# built one by one: the glue_common.o merge target does not link (its
+# init_term_dyn.o and haiku_version_glue.o define the same version symbols).
+# The arch directory equals the packaging arch on x86_64, the only arch CI
+# builds.
 "$JAM" -q -j"$JOBS" libroot.so runtime_loader kernel_core.o "<build>fs_shell.a" \
-    "<$ARCH>glue_common.o" "<$ARCH>glue_arch_$ARCH.o"
+    "<src!system!glue!$ARCH>start_dyn.o" "<src!system!glue!$ARCH>init_term_dyn.o" \
+    "<src!system!glue!arch!$ARCH!$ARCH>crti.o" "<src!system!glue!arch!$ARCH!$ARCH>crtn.o"
 
 echo "== export ($(date -u +%FT%TZ))"
 "$SCRIPT_DIR/export-objects.sh" "$SRC" "$BUILDTOOLS" "$BUILD" "$EXPORT"
