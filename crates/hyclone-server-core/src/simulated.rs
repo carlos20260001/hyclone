@@ -114,6 +114,8 @@ pub(crate) struct Simulated {
     /// When it was made, in the order of all simulated processes: its
     /// start time.
     born: u64,
+    /// Whether its start time cannot be read (as when `/proc` fails).
+    start_hidden: AtomicBool,
     threads: Mutex<Threads>,
     ids: Ids,
     alive: AtomicBool,
@@ -149,6 +151,7 @@ impl Simulated {
             pid,
             parent,
             born: NEXT_BIRTH.fetch_add(1, Ordering::Relaxed),
+            start_hidden: AtomicBool::new(false),
             threads: Mutex::new(Threads {
                 live: threads.into_iter().map(SimulatedThread::new).collect(),
                 end_after_claim: None,
@@ -169,6 +172,12 @@ impl Simulated {
             .write_hook
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
+
+    /// Its start time cannot be read from now on (`hidden`), or can again.
+    #[cfg(test)]
+    pub(crate) fn hide_start_time(&self, hidden: bool) {
+        self.start_hidden.store(hidden, Ordering::Release);
     }
 
     /// The process dies: every later access to it fails.
@@ -479,7 +488,9 @@ impl Guests {
             Self::Kernel(_) => hyclone_auth::start_time_of(pid),
             Self::Simulated(world) => world
                 .process(pid)
-                .filter(|process| process.is_alive())
+                .filter(|process| {
+                    process.is_alive() && !process.start_hidden.load(Ordering::Acquire)
+                })
                 .map(|process| process.born),
         }
     }

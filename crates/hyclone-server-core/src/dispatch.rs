@@ -412,7 +412,16 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
     // Announced once the lock is released, after what the sweep found.
     let mut notices = Notices::new(server);
     if teams.team(TeamId(pid)).is_none() {
-        let start = lineage::start_locked(server, &teams, pid, origin, ids);
+        let start = match lineage::start_locked(server, &teams, pid, origin, ids) {
+            Ok(start) => start,
+            Err(refused) => {
+                // What the sweep found goes once the lock is released.
+                drop(teams);
+                drop(orphans);
+                drop(notices);
+                return Err(refused);
+            }
+        };
         if teams.add_team(TeamId(pid), start.ids()) {
             notices.push(Event::Team(TeamEvent::Added, pid));
             lineage::begin_locked(server, &mut teams, pid, origin.identity(), start);
@@ -979,6 +988,8 @@ mod tests {
     /// is no team any more (it was reparented, as after a double fork).
     /// The record made at the spawn still gives the child the parent's ids
     /// and root, and no start of its own (team.cpp:load_image_internal).
+    /// The simulated registry stands in for `/proc` (parents and start
+    /// times); the real reads are procfs.rs's unit test's.
     #[test]
     fn a_spawned_child_keeps_its_parents_ids_after_the_parent_ends() {
         let (server, parent, _prefix) = simulated_team_with_vfs("spawned");
@@ -1021,6 +1032,8 @@ mod tests {
 
     /// Only a team's own children can be named: another process's child,
     /// or the caller itself, is refused, and leaves no record.
+    /// The simulated registry stands in for `/proc` (parents and start
+    /// times); the real reads are procfs.rs's unit test's.
     #[test]
     fn a_team_names_only_its_own_children() {
         let (server, parent, _prefix) = simulated_team_with_vfs("names");
@@ -1056,6 +1069,8 @@ mod tests {
     /// The parent is checked again under the teams lock: a process whose
     /// parent's pid now belongs to a team that started after it (the
     /// parent ended and its pid was taken) does not get that team's ids.
+    /// The simulated registry stands in for `/proc` (parents and start
+    /// times); the real reads are procfs.rs's unit test's.
     #[test]
     fn a_child_does_not_inherit_from_a_later_process_with_its_parents_pid() {
         let (server, _old_parent, _prefix) = simulated_team_with_vfs("reused");
@@ -1081,5 +1096,49 @@ mod tests {
         let peer = Peer::Simulated(Arc::clone(&child));
         assert_eq!(call(&server, 3, &peer, Call::Connect, &[600, 600]), 0);
         assert_eq!(call(&server, 3, &peer, Call::Getuid, &[1]), 0);
+    }
+
+    /// The start time of a connecting process cannot be read (`/proc`
+    /// failed, say under load): the connect is refused, as when its ids
+    /// cannot be read, rather than starting a team as the host's (root,
+    /// with the loader's start open). The record kept for it stays, so a
+    /// later connect gets it. The simulated registry stands in for `/proc`
+    /// here; the real reads are procfs.rs's unit test's.
+    #[test]
+    fn a_process_whose_start_time_cannot_be_read_is_refused() {
+        let (server, parent, _prefix) = simulated_team_with_vfs("unreadable");
+        let parent_peer = Peer::Simulated(Arc::clone(&parent));
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::Connect, &[500, 500]),
+            0
+        );
+        assert_eq!(
+            call(
+                &server,
+                1,
+                &parent_peer,
+                Call::Setreuid,
+                &[1000, -1, 1, 0, 0]
+            ),
+            0
+        );
+        let child = simulated_child(&server, 600, 500);
+        assert_eq!(
+            call(&server, 1, &parent_peer, Call::NameSpawnedChild, &[600]),
+            0
+        );
+        assert_eq!(call(&server, 1, &parent_peer, Call::Disconnect, &[]), 0);
+        parent.kill();
+
+        let peer = Peer::Simulated(Arc::clone(&child));
+        child.hide_start_time(true);
+        assert_eq!(
+            call(&server, 3, &peer, Call::Connect, &[600, 600]),
+            NOT_ALLOWED
+        );
+        assert!(server.teams().team(TeamId(600)).is_none());
+        child.hide_start_time(false);
+        assert_eq!(call(&server, 4, &peer, Call::Connect, &[600, 600]), 0);
+        assert_eq!(call(&server, 4, &peer, Call::Getuid, &[1]), 1000);
     }
 }

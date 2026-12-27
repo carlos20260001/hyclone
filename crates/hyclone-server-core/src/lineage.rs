@@ -32,6 +32,9 @@
 //! system is read before the lock is taken, and checked against these
 //! identities under it.
 //!
+//! A process whose start time cannot be read is refused at connect (its
+//! records stay for a retry), never started as the host's.
+//!
 //! A process started by guest code with raw system calls (a double fork,
 //! say) whose parent ended counts as started by the host: a known gap
 //! (ARCHITECTURE.md §6.4).
@@ -45,9 +48,9 @@
 //!
 //! Locks: the table is a leaf, taken under the teams lock or alone.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
-use hyclone_kernel::{GuestIds, Status, TeamId, Teams};
+use hyclone_kernel::{GuestIds, RateLimit, Status, TeamId, Teams};
 use hyclone_vfs::VfsPath;
 
 use crate::{guest, server::Server};
@@ -147,25 +150,40 @@ pub(crate) fn of_locked(server: &Server, teams: &Teams, pid: i32) -> Option<Inhe
     })
 }
 
+/// Connects refused because the process's start time could not be read.
+static UNREADABLE: RateLimit =
+    RateLimit::new("unreadable start times", 8, 4, Duration::from_secs(60));
+
 /// How the new team of process `pid` starts (see the module's notes):
 /// `origin` was read before the teams lock was taken, and is checked here
 /// against the teams' identities; `host` are the host credentials' ids.
+///
+/// # Errors
+///
+/// `B_NOT_ALLOWED` when the process's start time could not be read: it
+/// cannot be matched to a record, and starting it as the host's would give
+/// a team that dropped its ids, or its child, the guest's root. Its
+/// records stay for a later connect, as `connect` refuses a process whose
+/// ids cannot be read.
 pub(crate) fn start_locked(
     server: &Server,
     teams: &Teams,
     pid: i32,
     origin: Origin,
     host: GuestIds,
-) -> Start {
+) -> Result<Start, Status> {
+    let Some(identity) = origin.identity else {
+        UNREADABLE.log(format_args!(
+            "Process {pid}: its start time could not be read; connect refused"
+        ));
+        return Err(Status::NOT_ALLOWED);
+    };
     let mut lineage = server.lineage();
     let named = lineage.named.remove(&pid);
     let retired = lineage.retired.remove(&pid);
-    let Some(identity) = origin.identity else {
-        return Start::Host(host);
-    };
     for record in [named, retired].into_iter().flatten() {
         if record.identity == identity {
-            return Start::Inherited(record.had);
+            return Ok(Start::Inherited(record.had));
         }
     }
     // The parent read before the lock is the team with that pid only if
@@ -177,10 +195,10 @@ pub(crate) fn start_locked(
     {
         drop(lineage);
         if let Some(had) = of_locked(server, teams, parent) {
-            return Start::Inherited(had);
+            return Ok(Start::Inherited(had));
         }
     }
-    Start::Host(host)
+    Ok(Start::Host(host))
 }
 
 /// Gives the new team `pid`, whose process started at `identity`, what
