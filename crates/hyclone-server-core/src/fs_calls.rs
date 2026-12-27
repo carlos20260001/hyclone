@@ -143,6 +143,7 @@ impl Server {
 /// Removes team `pid`'s I/O context; the caller holds the teams lock.
 pub(crate) fn team_removed_locked(server: &Server, pid: i32) {
     server.io().remove(&pid);
+    crate::lineage::removed_locked(server, pid);
 }
 
 /// A new team started by the host was filed by its first `connect` (see

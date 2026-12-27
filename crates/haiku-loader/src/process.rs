@@ -181,6 +181,12 @@ pub extern "C" fn spawn(
     );
     match proc::spawn(&loader, &argv, &flat.env, &signals::guest_mask(), priority) {
         Ok(pid) => {
+            // The server keeps this team's ids, groups, root and working
+            // directory for the child, so it has them even if this team
+            // ends before the child connects (team.cpp:load_image_internal).
+            // This runs before the guest's code does again. Should it fail,
+            // the child still finds this team as its parent while it lives.
+            servercalls::call(ServercallId::NameSpawnedChild, &[pid.into()]);
             debugger::team_created(pid);
             pid
         }
