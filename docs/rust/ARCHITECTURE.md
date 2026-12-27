@@ -488,7 +488,9 @@ Through servercalls, a team that dropped its ids cannot take them back:
 
 - `setreuid` and `setregid` allow only its real, effective and saved ids
   (`ids.rs`);
-- a child it starts with `load_image` gets its ids (`lineage.rs`);
+- a child it starts with `load_image` gets its ids, even if the team
+  ends before the child connects: the loader names the child to the
+  server right after spawning it (`name_spawned_child`, `lineage.rs`);
 - connecting again after its last connection ended does not start it
   over (`lineage.rs`);
 - the loader's root and working directory, set without `respectChroot`,
@@ -501,7 +503,12 @@ several known ways:
 - **Exec of host binaries.** The loader's `test_executable` hook lets a
   guest exec a host program. A guest can also exec the host loader with
   its own `--root`, and the child starts as a process started by the host.
-  The same holds for a child whose parent ended before it connected.
+- **Raw double forks.** Guest code can fork twice with raw system calls
+  and let the middle process end. The grandchild is reparented, nobody
+  names it to the server, and it starts as a process started by the host,
+  with the guest's root. The same holds for any process guest code starts
+  without the loader's `load_image` and whose parent ended before it
+  connected.
 - **Raw Linux system calls from guest code.** Guest code can make them
   directly, past monika and the server. It can open host files, start
   processes, and change the host ids within what the host user may do.
