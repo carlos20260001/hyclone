@@ -749,13 +749,26 @@ token, team, port or area.
   - it can use the host's IPC (Nexus) directly, as a native host client
     [A: the Nexus device is reachable by that user].
 - **Until guests are confined, the sanitizer protects against buggy
-  guests, not against hostile ones.** Confinement is M6, which extends
-  the shared-folder plan:
+  guests, not against hostile ones.** Confinement is M4, and it comes
+  before seamless windows (M5). It is shared with the shared-folder plan
+  (`docs/rust/architecture-shared-folder.md`, to be written):
+  - guests see one shared folder instead of `/SystemRoot`, the host's
+    whole tree;
+  - it closes the escapes that §6.4 lists:
+    - the exec of host binaries, including the host loader with its own
+      `--root`;
+    - raw double forks, whose grandchild starts as a process started by
+      the host;
+    - raw Linux system calls from guest code;
+  - the direct unchecked `change_root` escape is already closed: the
+    loader's `change_root` is accepted only while a new team starts
+    [V commit `0660df1`, "fs calls: the loader's change_root only while a
+    new team starts", on `pfix-misc` and `d0-server`, not yet on `koan`];
   - a separate user namespace;
   - seccomp that denies `ptrace`, `process_vm_*`, `pidfd_getfd` and raw
     access to host IPC devices;
-  - no `/SystemRoot`;
-  - no exec of host binaries.
+  - the host's configuration, including the sandbox policy store (§6.3),
+    out of the guest's reach.
 
 ### 6.2 Threats and mitigations (with B)
 
@@ -768,25 +781,117 @@ token, team, port or area.
 | Fonts and shapes | Never leave the guest (rendered by the guest app_server) |
 | Floods | Token buckets, fixed rings, guest-side backpressure (§5.4) |
 | Window counts, nesting, cursor data | 256 windows; no views cross, so there is nothing to nest; cursor ≤ 256×256, scoped to its own window |
+| Posing as a host window, dialog or app (spoofing) | Every guest title ends in ` (Sandbox)`, appended by the bridge; lookalikes are stripped from guest titles; tabless looks are limited (§6.5) |
 | Focus and input stealing | Activation only on a user action in that session's window, or rate-limited to one request per second while the session already has focus; input goes only to the guest window under the pointer or with focus; the guest never sends input |
-| Clipboard injection or snooping | §6.3 |
-| Drag-and-drop injection | Drops are rebuilt by the bridge from allow-listed MIME types; `entry_ref`s are refused, and file drops go through the shared folder only (Q5) |
+| Clipboard injection or snooping | User consent per direction, with a host dialog or the sandbox command; the default is ask, and fail closed where no dialog can be shown (§6.3) |
+| Drag-and-drop injection | The same consent; drops are rebuilt by the bridge from allow-listed MIME types; file drops only inside the shared folder (§6.3) |
 | Holding host locks, blocking replies | The guest never takes a host lock; the bridge never waits on the guest while holding a host `BWindow` lock; guest replies (`Pong`, close acknowledgement) have deadlines of 2 s; past one, the windows are marked unresponsive, and past 10 s the session is dropped |
 | Access to other apps' windows, tokens or ports | The bridge holds only its own windows; guest ids are indices into the bridge's per-session table; there is no API to enumerate or address host windows |
 | Bridge bug | Rust, with `unsafe` fenced to the ring and mapping module (`rules/unsafe-fenced-and-documented.md`); parser fuzzed; one process per session; a crash only drops that session's windows |
 
-### 6.3 Clipboard and drag-and-drop policy (proposed; Q4)
+### 6.3 Clipboard and drag-and-drop: consent and policy
+
+**What crosses, and in which direction.**
 
 - The guest's clipboard lives in the guest registrar
   [V src/servers/registrar/ClipboardHandler.cpp:67,161]. It is never
-  shared directly with the host.
-- **Host to guest:** when a guest window gains host focus, the bridge
-  offers the current host clipboard's allowed types (`text/plain`,
-  `image/png`) up to 4 MiB.
-- **Guest to host:** a guest clipboard change is taken only while a guest
-  window has host focus, and within 1 s of a key or pointer event the
-  bridge delivered.
-- Both directions can be switched off per session. The default is Q4.
+  shared directly with the host. The bridge moves data between the two
+  clipboards. Each transfer is one of four directions, and each has its
+  own policy:
+  - `clipboard.to-guest`: the host clipboard delivered to the guest.
+    It happens when a guest window gains host focus and the host
+    clipboard changed since the last delivery.
+  - `clipboard.to-host`: a guest clipboard change taken to the host.
+    It happens only while a guest window has host focus, and within 1 s
+    of a key or pointer event the bridge delivered.
+  - `drop.to-guest`: a host drag dropped on a guest window.
+  - `drop.to-host`: a guest drag dropped on a host window.
+- **Types:** `text/plain` and `image/png` only, up to 4 MiB each. The
+  data is parsed off the latency path, and the transfer fails closed
+  (§5.4).
+- **File drops are limited to the shared folder,** in both directions:
+  - a host file drop is delivered only for files inside the host's shared
+    folder, translated to the guest's path for that folder; any other
+    file in the drop is left out;
+  - a guest file drop is taken only for files inside the guest's view of
+    the shared folder, translated to the host path;
+  - nothing else is ever turned into a path on the other side;
+  - with no shared folder configured, file drops are refused.
+
+**Policy values,** per direction: `on`, `off` or `ask`.
+
+**Defaults until the user chooses:**
+
+| Host | All four directions |
+|---|---|
+| Koan, Vitruvian (the `host-app-server` back-end) | `ask`: a dialog on the first attempt |
+| Other Linux hosts (Wayland and X11 add-ons, or no desktop) | `off`, until set with the sandbox command |
+
+Where no dialog can be shown, `ask` behaves as `off`. The first refused
+attempt in each direction gives one notice per session on stderr, which
+names the command (bounded logging, `rules/bounded-logging.md`).
+
+**The dialog on Koan and Vitruvian.**
+
+- It is shown by the bridge, which is a host application: an ordinary
+  host alert, owned by the bridge, never drawn by the guest. Its title is
+  "HyClone sandbox". A guest window cannot look the same, because every
+  guest title ends in ` (Sandbox)` (§6.5).
+- It is shown on the first attempt in each direction while the policy is
+  `ask`. It explains the security choice for that direction:
+  - **to the guest:** "A program in the sandbox wants to read your
+    clipboard. Whatever you copied, including passwords, becomes
+    readable by sandboxed programs.";
+  - **to the host:** "A program in the sandbox wants to put data on
+    your clipboard. Data from the sandbox may be crafted to mislead
+    you."
+  - The drag-and-drop dialogs say the same for drops, and add that files
+    only cross inside the shared folder.
+- **Buttons:**
+  - "Allow always" stores `on`;
+  - "Allow once" allows this transfer and keeps `ask`;
+  - "Deny" denies this transfer and keeps `ask`;
+  - "Never" stores `off`.
+- **While the dialog is open,** the transfer is held in the bridge, never
+  in the host app_server. The guest is not blocked. With no answer in
+  60 s, the transfer is denied.
+- **At most one dialog per session at a time.** After "Deny", the same
+  direction asks again at most once a minute, so that a guest cannot
+  flood the user with dialogs.
+
+**The command on other hosts** (it works on Koan and Vitruvian too):
+
+```
+hyclone sandbox clipboard [to-guest|to-host|both] on|off|ask
+hyclone sandbox drop      [to-guest|to-host|both] on|off|ask
+hyclone sandbox show
+```
+
+The direction defaults to `both`. The command takes the prefix from
+`HPREFIX`, as the other tools do [A: the `hyclone` command-line tool
+gains a `sandbox` subcommand].
+
+**The policy store.**
+
+- One file per prefix, on the host:
+  `$XDG_CONFIG_HOME/hyclone/sandbox/<prefix id>.conf`, with
+  `~/.config` when the variable is unset.
+  - `<prefix id>` is a hash of the prefix's canonical path.
+  - The file holds `key = value` lines: `clipboard.to-guest`,
+    `clipboard.to-host`, `drop.to-guest`, `drop.to-host`.
+  - A missing key means the host's default.
+- **Who writes it:** the command, and the dialog's "Allow always" and
+  "Never".
+  - It is written only when a value changes (`rules/disk-wear.md`), to a
+    temporary file then renamed, so that a reader never sees half a
+    file.
+- **Who reads it:** the bridge, at session start, and again on an
+  inotify event for the file. It never polls.
+- **Trust:**
+  - Before confinement (M4), a guest runs as the host user and can edit
+    this file. The policy then only guards against buggy guests, as
+    §6.1 says of the sanitizer.
+  - After M4, the host's configuration is out of the guest's reach.
 
 ### 6.4 Failure isolation
 
@@ -800,6 +905,79 @@ of these cases:
 
 In each case the host app_server sees one client end normally. Nothing
 in the host waits on the guest.
+
+### 6.5 Window identity: the ` (Sandbox)` suffix
+
+**The format.**
+
+- On the host, every guest title is shown as `<guest title> (Sandbox)`,
+  for example `Untitled 1 (Sandbox)`.
+- An empty guest title becomes `Untitled (Sandbox)`.
+- The brief writes it `[Window-Title] (Sandbox)`, which this document
+  reads as a placeholder for the title [A: if the brackets are meant
+  literally, only the format constant changes].
+- The bridge appends the suffix. The guest never supplies it.
+
+**Sanitizing the guest's title, before the suffix is appended.** Titles
+change rarely and are limited to 20 changes a second per window, so this
+runs off the latency path of §5.
+
+1. Check that it is UTF-8 (§4.2), and remove the characters that can
+   hide or reorder text:
+   - C0 and C1 controls;
+   - all format characters (category Cf): the bidirectional embeddings,
+     overrides and isolates (U+202A–U+202E, U+2066–U+2069), LRM and RLM,
+     ZWSP, ZWJ and ZWNJ, U+FEFF;
+   - variation selectors, and tag characters.
+
+   Without this, a guest could move the suffix visually, for example with
+   a right-to-left override.
+2. **Strip "Sandbox" lookalikes.** Compute the title's skeleton: NFKC,
+   case folding, then the confusable mapping of Unicode TR39 (UTS #39).
+   Remove every span whose skeleton is the skeleton of `sandbox`, with or
+   without brackets around it. Repeat until nothing changes, because a
+   removal can join two pieces into a new match (`SandSandboxbox`).
+   - This fails closed: a guest title cannot contain the word at all,
+     even innocently.
+   - It needs the Unicode normalization and confusable tables. That
+     means vendoring a normalization crate and a TR39 crate, reviewed
+     under `cargo deny` and recorded in `docs/rust/DEPENDENCIES.md`
+     [A: dependency approval]. Only `unicode-ident` is vendored today
+     [V vendor/].
+3. Cap the guest's part at 64 characters, cutting at a character
+   boundary, then append ` (Sandbox)`.
+
+**Every title-bearing surface:**
+
+- **Window titles:** the host window's title is always the sanitized
+  title plus the suffix. That includes alerts: a guest alert is a guest
+  window like any other.
+- **Tab and stack labels:** the host's native window stacking labels
+  tabs with window titles, so the suffix shows there too. The bridge
+  sends no separate label.
+- **Window lists** (Deskbar and the like) show the same title. The
+  application shown is the bridge, named "HyClone Sandbox".
+- **Windows without a title tab** would hide the suffix:
+  - guest windows with a bordered, modal or tabless look are given a
+    titled look on the host;
+  - a borderless window is allowed only as a menu or tooltip that
+    belongs to a guest window with host focus, and only up to 640×480
+    [A: limit to be tuned]; any other borderless window gets a titled
+    look.
+
+**A host limitation, plainly stated.** Host decorators shorten long
+titles:
+
+- in the middle, or at the end in narrow stacked tabs
+  [V Vitruvian src/servers/app/decorator/TabDecorator.cpp:1043-1046];
+- at the end in other decorators [V Vitruvian
+  src/add-ons/decorators/ModernTabDecorator/ModernTabDecorator.cpp:556;
+  MacDecorator.cpp:638; WinDecorator.cpp:370].
+
+Shortening at the end can hide the suffix. The 64-character cap makes
+that rarer but cannot prevent it in narrow tabs. The fix is a host
+change in M5: the bridge marks its windows, and decorators shorten only
+the part before the suffix.
 
 ## 7. Milestones
 
