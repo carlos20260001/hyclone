@@ -485,10 +485,20 @@ pub trait Memory {
 /// `B_READ_AREA`.
 const B_READ_AREA: u32 = 1;
 
+/// What `set_area_protection` takes: the user's access (`B_USER_PROTECTION`)
+/// and `B_CLONEABLE_AREA`; other bits are `B_BAD_VALUE`
+/// (`vm/vm.cpp:_user_set_area_protection`). An area's protection as
+/// `get_area_info` gives it to root also has kernel bits.
+const SETTABLE: u32 = 0xf | 0x100;
+
 /// The reply to `B_DEBUG_MESSAGE_READ_MEMORY` (`debug_nub_read_memory_reply`,
 /// cut after the data read, as the kernel sends it): `size` must be 1 to
 /// [`MAX_READ_WRITE`], else `B_BAD_VALUE`; areas without read access are
 /// read by giving them read access for the copy, as the C++ loader did.
+/// The memory is read as it is first: an area whose pages have their own
+/// protections (`set_memory_protection`) has no access bits of its own,
+/// and changing its protection would give every page the same one
+/// (`vm/vm.cpp:vm_set_area_protection` drops the per-page protections).
 pub fn read_memory<M: Memory>(memory: &mut M, address: usize, size: i32) -> Vec<u8> {
     let mut data = Vec::new();
     let mut error = haiku_abi::B_OK;
@@ -521,18 +531,16 @@ pub fn read_memory<M: Memory>(memory: &mut M, address: usize, size: i32) -> Vec<
                     error = haiku_abi::B_BAD_ADDRESS;
                     break;
                 }
-                let readable = protection & B_READ_AREA != 0;
-                if !readable {
-                    let status = memory.set_protection(id, protection | B_READ_AREA);
+                let copy_end = area_end.min(end);
+                let mut copied = memory.copy(at, copy_end.saturating_sub(at));
+                if copied.is_none() && protection & B_READ_AREA == 0 {
+                    let status = memory.set_protection(id, (protection | B_READ_AREA) & SETTABLE);
                     if status != haiku_abi::B_OK {
                         error = status;
                         break;
                     }
-                }
-                let copy_end = area_end.min(end);
-                let copied = memory.copy(at, copy_end.saturating_sub(at));
-                if !readable {
-                    memory.set_protection(id, protection);
+                    copied = memory.copy(at, copy_end.saturating_sub(at));
+                    memory.set_protection(id, protection & SETTABLE);
                 }
                 match copied {
                     Some(bytes) => data.extend(bytes),
@@ -668,6 +676,9 @@ mod tests {
         mem: Vec<u8>,
         protection: u32,
         changes: u32,
+        /// Whether the pages are readable whatever the area's protection
+        /// says (they have their own).
+        own_pages: bool,
     }
 
     impl Memory for Fake {
@@ -683,6 +694,9 @@ mod tests {
             0
         }
         fn copy(&mut self, a: usize, l: usize) -> Option<Vec<u8>> {
+            if self.protection & B_READ_AREA == 0 && !self.own_pages {
+                return None;
+            }
             self.mem.get(a..a + l).map(<[u8]>::to_vec)
         }
     }
@@ -693,6 +707,7 @@ mod tests {
             mem: (0..=255).cycle().take(8192).collect(),
             protection: 0,
             changes: 0,
+            own_pages: false,
         };
         let r = read_memory(&mut f, 8190, 4);
         // Two bytes read, then the address past the area: still B_OK.
@@ -712,5 +727,26 @@ mod tests {
             i32_at(&read_memory(&mut f, 9000, 4), 0),
             haiku_abi::B_BAD_ADDRESS
         );
+    }
+
+    /// The protection is given back as set_area_protection takes it, the
+    /// kernel bits get_area_info shows root left out; an area whose pages
+    /// can be read is not changed at all.
+    #[test]
+    fn read_memory_keeps_page_protections() {
+        let mut f = Fake {
+            mem: vec![7; 8192],
+            protection: 0x2022,
+            changes: 0,
+            own_pages: false,
+        };
+        let r = read_memory(&mut f, 0, 4);
+        assert_eq!((i32_at(&r, 0), &r[8..]), (0, &[7u8; 4][..]));
+        assert_eq!((f.protection, f.changes), (0x2, 2));
+        f.protection = 0;
+        f.own_pages = true;
+        let r = read_memory(&mut f, 4096, 4);
+        assert_eq!((i32_at(&r, 0), &r[8..]), (0, &[7u8; 4][..]));
+        assert_eq!((f.protection, f.changes), (0, 2));
     }
 }

@@ -27,6 +27,7 @@ mod ids;
 mod image;
 mod ipc;
 mod kmessage;
+mod lineage;
 mod messaging;
 mod node_monitor;
 mod notify;

@@ -15,8 +15,8 @@ use std::{
 };
 
 use haiku_abi::{
-    B_ABSOLUTE_TIMEOUT, B_BAD_PORT_ID, B_BAD_SEM_ID, B_BAD_TEAM_ID, B_BAD_VALUE, B_NAME_NOT_FOUND,
-    B_RELATIVE_TIMEOUT, B_TIMED_OUT, B_TIMEOUT, B_WOULD_BLOCK, haiku_port_info,
+    B_ABSOLUTE_TIMEOUT, B_BAD_ADDRESS, B_BAD_PORT_ID, B_BAD_SEM_ID, B_BAD_TEAM_ID, B_BAD_VALUE,
+    B_NAME_NOT_FOUND, B_RELATIVE_TIMEOUT, B_TIMED_OUT, B_TIMEOUT, B_WOULD_BLOCK, haiku_port_info,
     haiku_port_message_info,
 };
 use hyclone_proto::{REPLY_SIZE, Request, ServercallId as Call, decode_reply};
@@ -347,7 +347,16 @@ fn a_port_carries_messages_and_describes_itself() {
 
     let timeout = B_TIMEOUT;
     assert_eq!(guest.write_port(port, 7, b"hello", 0, 0), 0);
-    assert_eq!(guest.write_port(port, 8, b"", 0, 0), 0);
+    // An empty message from a real buffer: an empty literal's address is
+    // dangling (1), below any user address, which port.cpp:_user_write_port_etc
+    // refuses with B_BAD_ADDRESS whatever the size.
+    assert_eq!(guest.write_port(port, 8, &b"hello"[..0], 0, 0), 0);
+    // write_port from address 1 with size 0: not NULL, so it must be a
+    // user address (port.cpp:_user_write_port_etc), and is not.
+    assert_eq!(
+        guest.call(Call::WritePortEtc, &[port, 8, 1, 0, 0, 0]),
+        err(B_BAD_ADDRESS)
+    );
     // Full: no wait, then a short one.
     assert_eq!(
         guest.write_port(port, 9, b"x", timeout, 0),
@@ -526,9 +535,12 @@ fn a_negative_port_timeout_would_block() {
         guest.call(Call::PortBufferSizeEtc, &[port, i64::from(B_TIMEOUT), -5]),
         err(B_WOULD_BLOCK)
     );
-    assert_eq!(guest.write_port(port, 1, b"", 0, 0), 0);
+    // Empty messages from a real buffer (an empty literal's address is
+    // dangling, below any user address: port.cpp:_user_write_port_etc).
+    let empty = &b"x"[..0];
+    assert_eq!(guest.write_port(port, 1, empty, 0, 0), 0);
     assert_eq!(
-        guest.write_port(port, 1, b"", B_TIMEOUT, -5),
+        guest.write_port(port, 1, empty, B_TIMEOUT, -5),
         err(B_WOULD_BLOCK)
     );
 }
@@ -539,15 +551,26 @@ fn an_oversized_message_is_refused_before_it_is_read() {
     let mut guest = harness.client();
     let port = guest.create_port(1, b"big");
     let too_big = i64::try_from(MAX_MESSAGE_SIZE + 1).unwrap();
-    // The buffer address is bad too: the size is refused first, nothing is
-    // allocated or read.
+    // A real buffer far smaller than the size: the size is refused before
+    // anything is allocated or read (port.cpp:writev_port_etc checks
+    // PORT_MAX_MESSAGE_SIZE before it copies).
+    let small = [0u8; 16];
     assert_eq!(
-        guest.call(Call::WritePortEtc, &[port, 1, 8, too_big, 0, 0]),
+        guest.call(
+            Call::WritePortEtc,
+            &[port, 1, address(&small), too_big, 0, 0]
+        ),
         err(B_BAD_VALUE)
     );
     assert_eq!(
-        guest.call(Call::WritePortEtc, &[port, 1, 8, -1, 0, 0]),
+        guest.call(Call::WritePortEtc, &[port, 1, address(&small), -1, 0, 0]),
         err(B_BAD_VALUE)
+    );
+    // Address 8 is below any user address: port.cpp:_user_write_port_etc answers
+    // B_BAD_ADDRESS before writev_port_etc looks at the size.
+    assert_eq!(
+        guest.call(Call::WritePortEtc, &[port, 1, 8, too_big, 0, 0]),
+        err(B_BAD_ADDRESS)
     );
 }
 
@@ -592,6 +615,92 @@ fn a_blocked_reader_wakes_on_write_and_on_delete() {
     assert_eq!(reader.join().unwrap(), (2, 42, err(B_BAD_PORT_ID)));
 }
 
+/// The highest address the system's kernel takes from userland
+/// (`USER_TOP`, arch/x86/arch_kernel.h), which a host's main-thread stack
+/// can lie above.
+const SYSTEM_USER_TOP: usize = 0x7fff_ffdf_ffff;
+
+/// Set in the child that [`a_port_message_can_come_from_the_main_stack`]
+/// runs without address randomisation.
+const STACK_CHILD: &str = "HYCLONE_IPC_STACK_CHILD";
+
+/// Set to 1 where `setarch -R` cannot run, to accept
+/// [`a_port_message_can_come_from_the_main_stack`] without its child.
+const NO_PERSONALITY: &str = "HYCLONE_NO_PERSONALITY";
+
+/// The end of this process's main-thread stack (`[stack]` in
+/// /proc/self/maps).
+fn main_stack_end() -> usize {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    let line = maps.lines().find(|line| line.ends_with("[stack]")).unwrap();
+    let range = line.split(' ').next().unwrap();
+    let (_, end) = range.split_once('-').unwrap();
+    usize::from_str_radix(end, 16).unwrap()
+}
+
+/// Writes a message from the last bytes of the main thread's stack (the
+/// environment strings, readable): the guest's memory is laid out by
+/// Linux, so its user addresses go up to TASK_SIZE, past the system's
+/// USER_TOP. Returns the stack's end.
+fn write_from_the_main_stack() -> usize {
+    let harness = Harness::new();
+    let mut guest = harness.client();
+    let port = guest.create_port(1, b"stack");
+    let end = main_stack_end();
+    let buffer = i64::try_from(end - 8).unwrap();
+    assert_eq!(
+        guest.call(Call::WritePortEtc, &[port, 1, buffer, 8, 0, 0]),
+        0,
+        "a buffer at {:#x}",
+        end - 8
+    );
+    end
+}
+
+/// A buffer on the main thread's stack is accepted, here and in a child
+/// without address randomisation (`setarch -R`), whose stack ends at
+/// TASK_SIZE, above the system's USER_TOP.
+///
+/// Where `setarch -R` cannot run (podman's default seccomp profile refuses
+/// `personality(ADDR_NO_RANDOMIZE)`), the test fails: the case it is for
+/// did not run. `tools/run-checks.sh stack` runs it with a profile that
+/// allows the call. Setting [`NO_PERSONALITY`] to 1 accepts the shorter
+/// test, this process's own stack only; nothing sets it for the gates or
+/// CI.
+#[test]
+fn a_port_message_can_come_from_the_main_stack() {
+    let end = write_from_the_main_stack();
+    if std::env::var_os(STACK_CHILD).is_some() {
+        assert!(end > SYSTEM_USER_TOP, "stack end {end:#x}, randomised?");
+        return;
+    }
+    let setarch = std::process::Command::new("setarch")
+        .args(["-R", "true"])
+        .status();
+    if !setarch.is_ok_and(|status| status.success()) {
+        assert!(
+            std::env::var_os(NO_PERSONALITY).is_some_and(|value| value == "1"),
+            "setarch -R cannot run here (is personality(ADDR_NO_RANDOMIZE) refused \
+             by a seccomp profile?), so a stack above the system's USER_TOP was not \
+             tried. Run tools/run-checks.sh stack, or set {NO_PERSONALITY}=1 to try \
+             this process's own stack only."
+        );
+        return;
+    }
+    let child = std::process::Command::new("setarch")
+        .arg("-R")
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_port_message_can_come_from_the_main_stack",
+            "--test-threads=1",
+        ])
+        .env(STACK_CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(child.success(), "the child without randomisation: {child}");
+}
+
 #[test]
 fn next_port_info_walks_every_port_of_a_team() {
     let harness = Harness::new();
@@ -611,8 +720,10 @@ fn next_port_info_walks_every_port_of_a_team() {
             &[pid(), address_mut(&mut cookie), address_mut(&mut info)],
         );
         if status != 0 {
-            assert_eq!(status, err(B_BAD_VALUE));
-            assert_eq!(cookie, -1);
+            // port.cpp:_get_next_port_info: past the last port is
+            // B_BAD_PORT_ID, and the cookie, an index, is left at 3.
+            assert_eq!(status, err(B_BAD_PORT_ID));
+            assert_eq!(cookie, 3);
             break;
         }
         seen.push(i64::from(info.port));

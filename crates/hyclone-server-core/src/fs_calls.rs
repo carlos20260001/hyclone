@@ -92,6 +92,10 @@ pub(crate) struct IoContext {
     cwd: Option<VfsPath>,
     fds: HashMap<i32, VfsPath>,
     locked: HashMap<i32, NodeKey>,
+    /// Set from a new team's first `connect` until its first `setcwd`:
+    /// while only its loader runs, which may set the root and working
+    /// directory as it was told on the host (see [`change_root`]).
+    starting: bool,
 }
 
 impl Default for IoContext {
@@ -101,6 +105,7 @@ impl Default for IoContext {
             cwd: None,
             fds: HashMap::new(),
             locked: HashMap::new(),
+            starting: false,
         }
     }
 }
@@ -138,6 +143,38 @@ impl Server {
 /// Removes team `pid`'s I/O context; the caller holds the teams lock.
 pub(crate) fn team_removed_locked(server: &Server, pid: i32) {
     server.io().remove(&pid);
+    crate::lineage::removed_locked(server, pid);
+}
+
+/// A new team started by the host was filed by its first `connect` (see
+/// `lineage`): its loader may set its root and working directory until
+/// its first `setcwd`. The caller holds the teams lock.
+pub(crate) fn team_started_locked(server: &Server, pid: i32) {
+    server.io().entry(pid).or_default().starting = true;
+}
+
+/// A new team that inherits `root` and `cwd` (from its parent, or from its
+/// own process's earlier team) was filed: no start of its own. The caller
+/// holds the teams lock.
+pub(crate) fn team_inherited_locked(
+    server: &Server,
+    pid: i32,
+    root: VfsPath,
+    cwd: Option<VfsPath>,
+) {
+    let mut io = server.io();
+    let context = io.entry(pid).or_default();
+    context.root = root;
+    context.cwd = cwd;
+    context.starting = false;
+}
+
+/// Team `pid`'s root and working directory (`/` and none if it has no I/O
+/// context yet).
+pub(crate) fn root_and_cwd(server: &Server, pid: i32) -> (VfsPath, Option<VfsPath>) {
+    server.io().get(&pid).map_or((VfsPath::root(), None), |io| {
+        (io.root.clone(), io.cwd.clone())
+    })
 }
 
 /// Gives a forked child a copy of its parent's I/O context (descriptors,
@@ -146,8 +183,10 @@ pub(crate) fn team_removed_locked(server: &Server, pid: i32) {
 pub(crate) fn forked_locked(server: &Server, parent: i32, child: i32) {
     let mut io = server.io();
     if let Some(mut context) = io.get(&parent).cloned() {
-        // The locks stay the parent's (see `lock_node`).
+        // The locks stay the parent's (see `lock_node`); a child runs the
+        // parent's code at once, so it is never starting.
         context.locked.clear();
+        context.starting = false;
         io.insert(child, context);
     }
 }
@@ -580,6 +619,23 @@ fn next_device(server: &Server, pid: i32, address: i64) -> Result<i64, Status> {
     Ok(i64::from(id))
 }
 
+/// `B_NOT_ALLOWED` unless the caller's effective user is the guest's
+/// root: the check `fs/vfs.cpp:_user_mount`, `_user_unmount` and
+/// `_user_change_root` make before anything else (`geteuid() != 0`).
+fn require_root(server: &Server, pid: i32) -> Result<(), Status> {
+    let euid = server
+        .teams()
+        .team(TeamId(pid))
+        .ok_or(Status::NOT_ALLOWED)?
+        .ids
+        .euid;
+    if euid == 0 {
+        Ok(())
+    } else {
+        Err(Status::NOT_ALLOWED)
+    }
+}
+
 fn mount(
     server: &Server,
     pid: i32,
@@ -587,6 +643,7 @@ fn mount(
     args: i64,
     args_size: usize,
 ) -> Result<i64, Status> {
+    require_root(server, pid)?;
     let process = caller(server, pid)?;
     let path = read_pair_string(&process, path)?;
     // The device is read (an error if unreadable) and, as in the C++
@@ -606,6 +663,7 @@ fn mount(
 }
 
 fn unmount(server: &Server, pid: i32, path: i64, length: usize) -> Result<(), Status> {
+    require_root(server, pid)?;
     let path = read_string(&caller(server, pid)?, path, length)?;
     let (root, path) = guest_path(server, pid, HAIKU_AT_FDCWD, &path, true)?;
     let device = server.vfs()?.unmount(&root, path)?;
@@ -885,13 +943,23 @@ fn setcwd(
     let cwd = if respect_chroot {
         guest_path(server, pid, fd, &input, true)?.1
     } else {
-        // Only the loader, at start-up.
+        // The loader's, at start-up: a VFS path as it is.
         if fd != HAIKU_AT_FDCWD {
             return Err(Status::BAD_VALUE);
         }
         VfsPath::parse(&input)?
     };
-    server.with_io(pid, |io| io.cwd = Some(cwd))
+    server.with_io(pid, |io| {
+        // Outside a new team's start, a path taken as it is must be inside
+        // the team's root: a working directory outside it would let
+        // relative paths leave a chroot.
+        if !respect_chroot && !io.starting && !cwd.starts_with(&io.root) {
+            return Err(Status::NOT_ALLOWED);
+        }
+        io.starting = false;
+        io.cwd = Some(cwd);
+        Ok(())
+    })?
 }
 
 fn getcwd(
@@ -922,6 +990,17 @@ fn change_root(
     (path, length): (i64, usize),
     respect_chroot: bool,
 ) -> Result<(), Status> {
+    // With `respectChroot`, the guest's chroot: `_user_change_root`, root
+    // only, the path inside the current root. Without it, the loader's own
+    // call, which sets a new team's root as it was told on the host: taken
+    // as it is only while the new team starts (see `team_started_locked`),
+    // before any guest code runs. After that, as when an `exec` hands the
+    // root over, it may only name the root the team has (else
+    // B_NOT_ALLOWED): the flag is the caller's, and any VFS path would
+    // leave a chroot.
+    if respect_chroot {
+        require_root(server, pid)?;
+    }
     let input = read_string(&caller(server, pid)?, path, length)?;
     if respect_chroot {
         let (_, root) = guest_path(server, pid, HAIKU_AT_FDCWD, &input, true)?;
@@ -931,7 +1010,13 @@ fn change_root(
         })
     } else {
         let root = VfsPath::parse(&input)?;
-        server.with_io(pid, |io| io.root = root)
+        server.with_io(pid, |io| {
+            if !io.starting && root != io.root {
+                return Err(Status::NOT_ALLOWED);
+            }
+            io.root = root;
+            Ok(())
+        })?
     }
 }
 

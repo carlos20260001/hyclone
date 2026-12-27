@@ -1,0 +1,26 @@
+# The Rust server's transcript of the sequence `team_info`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+setcwd: /boot/system => 0x0
+#
+# team.cpp:_user_get_extended_team_info: id, name, process group, session,
+# the four ids, cwd device and directory, in that order.
+get_extended_team_info: basic => 352 needed: id=self, name=\"\\0\", process group=self\'s, session=self\'s, uid=0, gid=0, euid=0, egid=0, cwd device=4, cwd directory=node0
+#
+# The same fields as the KMessage holds them, padding zeroed. C++ server:
+# left the padding after names as its heap held it.
+get_extended_team_info: basic, bytes => 47734d6b6001000000000000ffffffffffffffffffffffffffffffff474e4f4c04000000010000001c0000001800696400000000<id: self>52545343ffffffff010000001d00000018006e616d6500000100000000000000474e4f4c040000000100000028000000240070726f636573732067726f75700000000000<process group: self\'s>474e4f4c0400000001000000200000001c0073657373696f6e000000<session: self\'s>474e4f4c04000000010000001c000000180075696400000000000000474e4f4c04000000010000001c000000180067696400000000000000474e4f4c04000000010000001c000000180065756964000000000000474e4f4c04000000010000001c000000180065676964000000000000474e4f4c0400000001000000240000002000637764206465766963650000000004000000474e4c4c08000000010000002c0000002400637764206469726563746f72790000000000<cwd directory: node0>
+get_extended_team_info: by id => 352 needed: id=self, name=\"\\0\", process group=self\'s, session=self\'s, uid=0, gid=0, euid=0, egid=0, cwd device=4, cwd directory=node0
+get_extended_team_info: no flags => 28 needed: 
+get_extended_team_info: no flags, bytes => 47734d6b1c00000000000000ffffffffffffffffffffffffffffffff
+#
+# _user_get_extended_team_info writes the size needed, then
+# B_BUFFER_OVERFLOW.
+get_extended_team_info: too small => 0xffffffff80007029 (352 needed)
+#
+# _user_get_extended_team_info: Team::Get fails, B_BAD_TEAM_ID, before the
+# size is written.
+get_extended_team_info: no such team => 0xffffffff80001103 (0 needed)

@@ -1,0 +1,30 @@
+# The Rust server's transcript of the sequence `exec_and_fork`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+register_team_info: the old image => 0x0
+register_image: the old image => image0
+create_port: the old image => port0
+exec: starting => 0x0
+exec: failed => 0x0
+connect: after a failed exec => answered
+exec: again => 0x0
+connect: during exec => waiting
+disconnect: the old image => 0x0
+#
+# WRONG: team.cpp:exec_team drops the old images, and
+# image.cpp:_get_next_image_info ends with B_ENTRY_NOT_FOUND. The Rust
+# server: B_BAD_VALUE.
+get_next_image_info: the new image => 0xffffffff80006003
+find_port: the new image => error 0xffffffff80000007
+get_team_info: the new image => 0x0 argc 4
+wait_for_fork_unlock: the child, before fork => waiting
+fork: the waiting child => 0x0
+wait_for_fork_unlock: the child, after fork => 0x0
+#
+# No kernel call: team.cpp:fork_team copies the team before the child
+# runs, so no child waits. That no answer comes has no event to wait on:
+# the step is bounded by the harness's REPLY_WAIT (5 s).
+wait_for_fork_unlock: no fork => no reply in 5 s

@@ -1,10 +1,10 @@
-//! R2f's servercalls against the C++ and the Rust server (ARCHITECTURE.md
-//! §23): the messaging service, system notifications, node monitoring and
-//! the debugger calls, from this test process as the guest and, for the
-//! messaging service, as the registrar, which reads the commands each
-//! server writes into the first messaging area's file. Every step must
-//! give the same result from both servers, except those listed in each
-//! test's expected differences, each tied to a deliberate difference.
+//! R2f's servercalls (ARCHITECTURE.md §23): the messaging service, system
+//! notifications, node monitoring and the debugger calls, from this test
+//! process as the guest and, for the messaging service, as the registrar,
+//! which reads the commands the server writes into the first messaging
+//! area's file. Each transcript must equal its golden file in
+//! `tests/fixtures/transcripts/` (see `harness/mod.rs`); each sequence's
+//! notes cite the kernel.
 //!
 //! Areas, ports and semaphores are named by order of appearance; a
 //! notification is shown as its opcode and what it names (`self`, `the
@@ -14,17 +14,14 @@ mod harness;
 
 use std::{
     os::unix::fs::FileExt,
-    path::Path,
     thread,
     time::{Duration, Instant},
 };
 
-use harness::{Client, Context, Transcript, address, address_mut, elsewhere, length, pid, tid};
+use harness::{
+    Client, Context, Note, Transcript, address, address_mut, elsewhere, length, pid, tid,
+};
 use hyclone_proto::ServercallId as Call;
-
-fn rust_server() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_hyclone_server"))
-}
 
 fn word(bytes: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
@@ -204,14 +201,56 @@ fn system(ctx: &Context) -> Transcript {
     t
 }
 
-/// The C++ server passes a thread event's team and thread swapped, so
-/// the listener of this team's threads hears nothing (the events go to
-/// the listeners of a team whose id is the thread's), and the listener of
-/// every team hears the team named as the thread; and it sends every
-/// system notification twice (ARCHITECTURE.md §23).
-const SYSTEM_EXPECTED: &[&str] = &[
-    "the thread notifications",
-    "the creation seen by every team's listener",
+/// The steps of [`system`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+const SYSTEM_NOTES: &[Note] = &[
+    Note {
+        step: "register_messaging_service with a bad semaphore",
+        kernel: "messaging/MessagingService.cpp:MessagingService::RegisterService: the\n\
+                 semaphore's get_sem_info fails, B_BAD_SEM_ID.",
+    },
+    Note {
+        step: "register_messaging_service again",
+        kernel: "MessagingService::RegisterService: a registered service is B_BAD_VALUE.",
+    },
+    Note {
+        step: "start_watching_system, bad port",
+        kernel: "system_info.cpp:SystemNotificationService::StartListening checks\n\
+                 only that the port id is not negative: B_OK.",
+    },
+    Note {
+        step: "start_watching_system, bad object",
+        kernel: "StartListening: an object below -1 is B_BAD_VALUE.",
+    },
+    Note {
+        step: "start_watching_system, bad flags",
+        kernel: "StartListening: a flag outside B_WATCH_SYSTEM_ALL is B_BAD_VALUE.",
+    },
+    Note {
+        step: "the thread notifications",
+        kernel: "system_info.cpp:SystemNotificationService::EventOccurred turns\n\
+                 THREAD_ADDED, THREAD_NAME_CHANGED and THREAD_REMOVED into opcodes 3, 5\n\
+                 and 4 for the listeners of the thread's team, once each. C++ server: team\n\
+                 and thread swapped (nothing heard), and each sent twice.",
+    },
+    Note {
+        step: "the creation seen by every team's listener",
+        kernel: "EventOccurred also adds the listeners of object -1, which asked for\n\
+                 creations only; the deletion is the team listener's. C++ server: the team\n\
+                 named as the thread, twice.",
+    },
+    Note {
+        step: "stop_watching_system, another token",
+        kernel: "SystemNotificationService::StopListening: no such listener,\n\
+                 B_ENTRY_NOT_FOUND.",
+    },
+    Note {
+        step: "unregister_messaging_service again",
+        kernel: "MessagingService::UnregisterService: the caller is no longer the\n\
+                 server team, B_BAD_VALUE.",
+    },
 ];
 
 fn nodes(ctx: &Context) -> Transcript {
@@ -303,7 +342,21 @@ fn nodes(ctx: &Context) -> Transcript {
     t
 }
 
-const NODES_EXPECTED: &[&str] = &[];
+/// The steps of [`nodes`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+const NODES_NOTES: &[Note] = &[
+    Note {
+        step: "stop_notifying with nothing watched",
+        kernel: "fs/node_monitor.cpp:NodeMonitorService::RemoveUserListeners: no listener\n\
+                 removed, B_ENTRY_NOT_FOUND.",
+    },
+    Note {
+        step: "stop_notifying again",
+        kernel: "As above: B_ENTRY_NOT_FOUND.",
+    },
+];
 
 fn debugger(ctx: &Context) -> Transcript {
     let mut t = Transcript::new();
@@ -339,19 +392,27 @@ fn debugger(ctx: &Context) -> Transcript {
     t
 }
 
-const DEBUGGER_EXPECTED: &[&str] = &[];
+/// The steps of [`debugger`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+const DEBUGGER_NOTES: &[Note] = &[Note {
+    step: "install_team_debugger of no team",
+    kernel: "debug/user_debugger.cpp:install_team_debugger: prepare_debugger_change\n\
+                 finds no team, B_BAD_TEAM_ID.",
+}];
 
 #[test]
-fn both_servers_announce_teams_and_threads_alike() {
-    harness::compare(rust_server(), system, SYSTEM_EXPECTED);
+fn the_system_notifications_transcript_matches_its_golden() {
+    harness::check("system_notifications", system, SYSTEM_NOTES);
 }
 
 #[test]
-fn both_servers_monitor_nodes_alike() {
-    harness::compare(rust_server(), nodes, NODES_EXPECTED);
+fn the_node_monitoring_transcript_matches_its_golden() {
+    harness::check("node_monitoring", nodes, NODES_NOTES);
 }
 
 #[test]
-fn both_servers_answer_the_debugger_calls_alike() {
-    harness::compare(rust_server(), debugger, DEBUGGER_EXPECTED);
+fn the_debugger_calls_transcript_matches_its_golden() {
+    harness::check("debugger_calls", debugger, DEBUGGER_NOTES);
 }

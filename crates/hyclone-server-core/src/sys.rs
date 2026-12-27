@@ -50,10 +50,27 @@ pub(crate) fn realtime_micros() -> i64 {
     clock_micros(libc::CLOCK_REALTIME)
 }
 
-/// Now on the boot-time clock (the monotonic clock plus the time suspended),
-/// in microseconds: the base of `/proc/<pid>/stat`'s `starttime`.
-pub(crate) fn boottime_micros() -> i64 {
-    clock_micros(libc::CLOCK_BOOTTIME)
+/// How far the boot-time clock (the base of `/proc/<pid>/stat`'s
+/// `starttime`) is ahead of the monotonic one, in microseconds: the time
+/// the system spent suspended.
+///
+/// The two clocks are read one after the other, so a fresh difference
+/// varies by the time between the reads, and a start time moved by it
+/// would differ by a microsecond from one call to the next. Linux keeps
+/// the difference fixed between suspends (`offs_boot`), so the first one
+/// read is kept until a fresh one is more than a millisecond away from it,
+/// which only a suspend does.
+pub(crate) fn suspended_micros() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    /// The difference kept; `i64::MIN` until the first read.
+    static KEPT: AtomicI64 = AtomicI64::new(i64::MIN);
+    let fresh = clock_micros(libc::CLOCK_BOOTTIME).saturating_sub(monotonic_micros());
+    let kept = KEPT.load(Ordering::Relaxed);
+    if kept != i64::MIN && fresh.abs_diff(kept) <= 1000 {
+        return kept;
+    }
+    KEPT.store(fresh, Ordering::Relaxed);
+    fresh
 }
 
 /// A Linux scheduling policy [`set_scheduler`] can set.
@@ -82,6 +99,24 @@ pub(crate) fn set_scheduler(tid: i32, policy: Policy) -> io::Result<()> {
     // user's processes is allowed by the kernel; the caller must check the
     // tid names a thread it means, see HARDENING.md R2c.)
     check(unsafe { libc::sched_setscheduler(tid, policy, &raw const param) }).map(drop)
+}
+
+/// The soft `RLIMIT_RTPRIO` of thread `tid`'s process (`prlimit`, which
+/// only reads it): the highest real-time priority Linux lets that process
+/// set without `CAP_SYS_NICE`. 0 when it cannot be read (another user's
+/// process), so nothing real-time is asked for it.
+pub(crate) fn rt_priority_limit(tid: i32) -> u64 {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: prlimit with no new limit only writes the old one into the
+    // local `limit`, which outlives the call.
+    let read = unsafe { libc::prlimit(tid, libc::RLIMIT_RTPRIO, std::ptr::null(), &raw mut limit) };
+    if read != 0 {
+        return 0;
+    }
+    limit.rlim_cur
 }
 
 /// Raises this process's soft limit on open files (`RLIMIT_NOFILE`) to its
@@ -476,6 +511,13 @@ pub(crate) fn clock_ticks() -> u64 {
     u64::try_from(ticks).ok().filter(|&t| t > 0).unwrap_or(100)
 }
 
+/// The host's page size, or `None` if the system does not say.
+pub(crate) fn page_size() -> Option<usize> {
+    // SAFETY: sysconf has no preconditions.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(size).ok().filter(|&s| s > 0)
+}
+
 /// A file mapped shared into the server (a messaging area), `len` bytes,
 /// read and written word by word with atomic operations, since the guest
 /// that maps the same file (the registrar) reads and writes it at the same
@@ -672,9 +714,9 @@ pub(crate) fn read_some(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> io::Result<usi
     usize::try_from(n).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
 }
 
-/// The bytes of a plain value: for simulated guests' memory (see
-/// `simulated`), and for a guest that asked for only the first part of a
-/// structure (an older, smaller `image_info`).
+/// The bytes of a plain value, for simulated guests' memory (only in the
+/// crate's tests and fuzz builds, see `simulated`).
+#[cfg(any(test, fuzzing))]
 pub(crate) fn plain_bytes<T: hyclone_auth::Plain>(value: &T) -> &[u8] {
     // SAFETY: `value` is a valid T of size_of::<T>() bytes, borrowed for
     // the slice's lifetime, and `T: Plain` has no padding, so every byte

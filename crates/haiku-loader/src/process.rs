@@ -181,6 +181,12 @@ pub extern "C" fn spawn(
     );
     match proc::spawn(&loader, &argv, &flat.env, &signals::guest_mask(), priority) {
         Ok(pid) => {
+            // The server keeps this team's ids, groups, root and working
+            // directory for the child, so it has them even if this team
+            // ends before the child connects (team.cpp:load_image_internal).
+            // This runs before the guest's code does again. Should it fail,
+            // the child still finds this team as its parent while it lives.
+            servercalls::call(ServercallId::NameSpawnedChild, &[pid.into()]);
             debugger::team_created(pid);
             pid
         }
@@ -236,17 +242,8 @@ fn remap_shared_areas() {
         else {
             continue;
         };
-        let mut prot = 0;
-        if info.protection & haiku_abi::B_READ_AREA.cast_unsigned() != 0 {
-            prot |= libc::PROT_READ;
-        }
-        if info.protection & haiku_abi::B_WRITE_AREA.cast_unsigned() != 0 {
-            prot |= libc::PROT_WRITE;
-        }
-        if info.protection & haiku_abi::B_EXECUTE_AREA.cast_unsigned() != 0 {
-            prot |= libc::PROT_EXEC;
-        }
-        mem::map_file_over(info.address.addr(), info.size, prot, &file, &maps);
+        // The pages keep the protections they have now, the parent's.
+        mem::map_file_over(info.address.addr(), info.size, &file, &maps);
     }
 }
 

@@ -42,6 +42,109 @@ pub(crate) fn pidfd_send_signal(
     Ok(())
 }
 
+/// The head of the kernel's `siginfo_t` for a queued signal (`SI_QUEUE`,
+/// the `_rt` member of its `_sifields` union): `repr(C)` puts the union at
+/// the alignment of a pointer, as the C layout does.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QueuedHead {
+    signo: i32,
+    errno: i32,
+    code: i32,
+    rt: QueuedFields,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QueuedFields {
+    pid: i32,
+    uid: u32,
+    value: usize,
+}
+
+/// A whole `siginfo_t` (128 bytes on Linux) holding a [`QueuedHead`].
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QueuedInfo {
+    head: QueuedHead,
+    tail: [u8; 128 - size_of::<QueuedHead>()],
+}
+
+const _: () = assert!(size_of::<QueuedInfo>() == size_of::<libc::siginfo_t>());
+
+impl QueuedInfo {
+    /// What `sigqueue(3)` would send: `SI_QUEUE` from this process, with
+    /// `value` as the signal's `sival_ptr`.
+    fn new(signal: i32, value: usize) -> Self {
+        Self {
+            head: QueuedHead {
+                signo: signal,
+                errno: 0,
+                code: libc::SI_QUEUE,
+                rt: QueuedFields {
+                    pid: i32::try_from(std::process::id()).unwrap_or(0),
+                    // SAFETY: getuid has no preconditions and cannot fail.
+                    uid: unsafe { libc::getuid() },
+                    value,
+                },
+            },
+            tail: [0; 128 - size_of::<QueuedHead>()],
+        }
+    }
+}
+
+/// `pidfd_send_signal(2)` of `signal` with `value` (`SI_QUEUE`, as
+/// `sigqueue(3)`): the receiver's `SA_SIGINFO` handler reads `value` from
+/// `si_value`. Linux lets a process send another one a siginfo whose
+/// `si_code` is negative only (`SI_QUEUE` is -1), and checks the same
+/// permissions as for a plain signal.
+pub(crate) fn pidfd_send_signal_value(
+    fd: BorrowedFd<'_>,
+    signal: i32,
+    value: usize,
+    flags: u32,
+) -> Result<(), AuthError> {
+    let info = QueuedInfo::new(signal, value);
+    // SAFETY: pidfd_send_signal takes a descriptor, open for the borrow, a
+    // signal number, a siginfo it only reads (a live local of the size of
+    // `siginfo_t`) and flags.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            signal,
+            (&raw const info).cast::<libc::siginfo_t>(),
+            flags,
+        )
+    };
+    if result != 0 {
+        return Err(AuthError::last_os("pidfd_send_signal"));
+    }
+    Ok(())
+}
+
+/// `rt_tgsigqueueinfo(2)` of `signal` with `value` to thread `tid` of
+/// process `pid`: [`pidfd_send_signal_value`] for kernels without thread
+/// pidfds.
+fn tgsigqueue(pid: i32, tid: i32, signal: i32, value: usize) -> Result<(), AuthError> {
+    let info = QueuedInfo::new(signal, value);
+    // SAFETY: rt_tgsigqueueinfo takes two ids, a signal number and a
+    // siginfo it only reads (a live local of the size of `siginfo_t`).
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_rt_tgsigqueueinfo,
+            pid,
+            tid,
+            signal,
+            (&raw const info).cast::<libc::siginfo_t>(),
+        )
+    };
+    if result != 0 {
+        return Err(AuthError::last_os("rt_tgsigqueueinfo"));
+    }
+    Ok(())
+}
+
 /// Waits up to `timeout` (not at all for [`Duration::ZERO`]) for a pidfd
 /// to become readable, and returns whether it did. `POLLERR` or `POLLNVAL`
 /// is an error, never "not readable". A pidfd is readable once
@@ -186,6 +289,30 @@ impl PidFd {
                     return Err(AuthError::last_os("tgkill"));
                 }
                 Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// [`send_thread_signal`](Self::send_thread_signal) with `value` as
+    /// the signal's `si_value` (`SI_QUEUE`).
+    ///
+    /// # Errors
+    ///
+    /// As [`send_thread_signal`](Self::send_thread_signal).
+    pub fn send_thread_signal_value(
+        &self,
+        tid: i32,
+        signal: i32,
+        value: usize,
+    ) -> Result<(), AuthError> {
+        match ThreadHandle::open(self, tid) {
+            Ok(thread) => thread.send_signal_value(signal, value),
+            Err(error) if is_unsupported(&error) => {
+                if !procfs::has_thread(self.pid, tid) || !self.is_alive() {
+                    return Err(AuthError::Refused("not a thread of the process"));
+                }
+                tgsigqueue(self.pid, tid, signal, value)
             }
             Err(error) => Err(error),
         }

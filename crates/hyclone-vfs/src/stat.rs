@@ -60,6 +60,22 @@ pub fn host_inode(dev: u64, ino: u64) -> i64 {
     result
 }
 
+/// The id of a node an extraction made, with the serial number of its
+/// creation (`packages::NodeIds`): [`host_inode`]'s hash continued over
+/// the serial's bytes, so the same host inode made again has another id.
+#[must_use]
+pub(crate) fn made_inode(dev: u64, ino: u64, serial: u64) -> i64 {
+    let mut result = host_inode(dev, ino);
+    for byte in serial.to_ne_bytes() {
+        let byte = i64::from(i8::from_ne_bytes([byte]));
+        result = byte
+            .wrapping_add(result.wrapping_shl(6))
+            .wrapping_add(result.wrapping_shl(16))
+            .wrapping_sub(result);
+    }
+    result
+}
+
 /// Saturating conversion of a host count to the guest's `int64`.
 fn wide(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)

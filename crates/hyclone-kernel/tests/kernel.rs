@@ -177,6 +177,34 @@ fn blocked_reader_and_writer_wake() {
     assert_eq!(port.read(Timeout::Immediate, &workers).unwrap().code, 2);
 }
 
+/// A reserved place counts against the capacity until it is filled or
+/// given back (port.cpp:writev_port_etc: `write_count--` before the copy,
+/// `write_count++` on its error path), and a writer waiting for room gets
+/// the place a dropped slot gives back.
+#[test]
+fn a_reserved_place_is_held_until_filled_or_dropped() {
+    let workers = Workers::new(4);
+    let port = Arc::new(Port::new(1, 1, "r").unwrap());
+    let slot = port.reserve(Timeout::Immediate, &workers).unwrap();
+    assert_eq!(
+        port.reserve(Timeout::Immediate, &workers).err(),
+        Some(Status::WOULD_BLOCK)
+    );
+    assert_eq!(port.info().queue_count, 0);
+    // A copy that failed: the place is free again.
+    drop(slot);
+    let slot = port.reserve(Timeout::Immediate, &workers).unwrap();
+    slot.fill(message(3, b"x")).unwrap();
+    assert_eq!(port.info().queue_count, 1);
+
+    // Closed while a writer copies: its message is refused.
+    let other = Arc::new(Port::new(1, 2, "c").unwrap());
+    let slot = other.reserve(Timeout::Immediate, &workers).unwrap();
+    other.close().unwrap();
+    assert_eq!(slot.fill(message(4, b"y")), Err(Status::BAD_PORT_ID));
+    assert_eq!(other.info().queue_count, 0);
+}
+
 #[test]
 fn closed_port_keeps_its_messages() {
     let workers = Workers::new(4);
@@ -451,6 +479,8 @@ fn teams_and_threads() {
         gid: 0,
         euid: 0,
         egid: 0,
+        suid: 0,
+        sgid: 0,
     };
     assert!(
         !teams.add_thread(TeamId(10), ThreadId(11)),

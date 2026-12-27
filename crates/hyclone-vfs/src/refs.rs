@@ -94,6 +94,18 @@ impl EntryRefs {
         Some(key)
     }
 
+    /// Forgets the ref of `key` (its node is gone); the path's index
+    /// goes too if it names this node.
+    pub(crate) fn remove(&mut self, key: RefKey) {
+        let Some(path) = self.paths.remove(&key) else {
+            return;
+        };
+        self.bytes = self.bytes.saturating_sub(path.as_bytes().len() * 2);
+        self.unindex(&path, key);
+        // Its place in the eviction order goes with the next compaction.
+        self.compact();
+    }
+
     /// The path recorded for `key`.
     pub(crate) fn get(&self, key: RefKey) -> Option<&VfsPath> {
         self.paths.get(&key)

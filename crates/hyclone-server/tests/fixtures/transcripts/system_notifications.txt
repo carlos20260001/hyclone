@@ -1,0 +1,47 @@
+# The Rust server's transcript of the sequence `system_notifications`, reviewed
+# against the kernel sources (hyclone-deps/airos/src/system/kernel).
+# Each step is `label => result`; ids are named by order of
+# appearance. The notes come from the test's source. Rewrite with
+# HYCLONE_UPDATE_GOLDEN=1 (crates/hyclone-server/tests/harness/mod.rs), then
+# review the diff against the kernel before committing it.
+#
+# messaging/MessagingService.cpp:MessagingService::RegisterService: the
+# semaphore's get_sem_info fails, B_BAD_SEM_ID.
+register_messaging_service with a bad semaphore => 0xffffffff80001000
+register_messaging_service => area0
+#
+# MessagingService::RegisterService: a registered service is B_BAD_VALUE.
+register_messaging_service again => 0xffffffff80000005
+#
+# system_info.cpp:SystemNotificationService::StartListening checks
+# only that the port id is not negative: B_OK.
+start_watching_system, bad port => 0x0
+#
+# StartListening: an object below -1 is B_BAD_VALUE.
+start_watching_system, bad object => 0xffffffff80000005
+#
+# StartListening: a flag outside B_WATCH_SYSTEM_ALL is B_BAD_VALUE.
+start_watching_system, bad flags => 0xffffffff80000005
+start_watching_system, this team's threads => 0x0
+#
+# system_info.cpp:SystemNotificationService::EventOccurred turns
+# THREAD_ADDED, THREAD_NAME_CHANGED and THREAD_REMOVED into opcodes 3, 5
+# and 4 for the listeners of the thread's team, once each. C++ server: team
+# and thread swapped (nothing heard), and each sent twice.
+the thread notifications => [opcode=3 thread=the other thread; opcode=5 thread=the other thread; opcode=4 thread=the other thread]
+start_watching_system, every team's thread creations => 0x0
+#
+# EventOccurred also adds the listeners of object -1, which asked for
+# creations only; the deletion is the team listener's. C++ server: the team
+# named as the thread, twice.
+the creation seen by every team's listener => [opcode=3 thread=the other thread; opcode=4 thread=the other thread]
+#
+# SystemNotificationService::StopListening: no such listener,
+# B_ENTRY_NOT_FOUND.
+stop_watching_system, another token => 0xffffffff80006003
+stop_watching_system => 0x0
+unregister_messaging_service => 0x0
+#
+# MessagingService::UnregisterService: the caller is no longer the
+# server team, B_BAD_VALUE.
+unregister_messaging_service again => 0xffffffff80000005

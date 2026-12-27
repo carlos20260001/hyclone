@@ -190,6 +190,9 @@ impl Resolution {
     fn stat(&self, users: &UserMap) -> Result<Stat, Status> {
         let node = self.node.as_ref().ok_or(ENTRY_NOT_FOUND)?;
         let mut stat = Stat::from_host(&node.stat, self.mount.id, users);
+        if let Some(volume) = &self.mount.packages {
+            stat.ino = volume.inode(node.stat.st_dev, node.stat.st_ino);
+        }
         for bind in self.binds.iter().rev() {
             stat = stat.through_bind(bind.id);
         }
@@ -683,6 +686,11 @@ impl Vfs {
         self.refs().get(key).cloned()
     }
 
+    /// Forgets the entry ref of a node that is gone.
+    pub(crate) fn forget_ref(&self, key: RefKey) {
+        self.refs().remove(key);
+    }
+
     /// The information of the volume `dev`.
     #[must_use]
     pub fn fs_info(&self, dev: i32) -> Option<FsInfo> {
@@ -793,10 +801,16 @@ impl Vfs {
     ///
     /// # Errors
     ///
-    /// Nothing is mounted there (`B_DEVICE_NOT_FOUND`); `/` (`B_BUSY`:
-    /// the C++ server would unmount it).
+    /// As `fs/vfs.cpp:fs_unmount`: nothing at `path` (its last symlink
+    /// followed) is `B_ENTRY_NOT_FOUND`, whatever the lookup's error; a
+    /// node that is no mount's root is `B_BAD_VALUE` (so is unmounting
+    /// twice); `/` is `B_BUSY` (the kernel finds its vnodes in use; the
+    /// C++ server would unmount it).
     pub fn unmount(&self, root: &VfsPath, path: VfsPath) -> Result<i32, Status> {
         let point = self.real_path(root, path);
+        if self.read_stat(root, point.clone(), true).is_err() {
+            return Err(ENTRY_NOT_FOUND);
+        }
         if point.is_root() {
             return Err(BUSY);
         }
@@ -814,7 +828,10 @@ impl Vfs {
             self.before_unmount(&mount)?;
         }
         let mut mounts = self.mounts_mut();
-        let id = mounts.by_point.remove(&point).ok_or(DEVICE_NOT_FOUND)?;
+        let id = mounts
+            .by_point
+            .remove(&point)
+            .ok_or(Status::from_code(B_BAD_VALUE))?;
         let mount = mounts.by_id.remove(&id);
         drop(mounts);
         self.refs().remove_device(id);

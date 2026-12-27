@@ -1,10 +1,11 @@
 /* The Rust loader's guest checks (docs/rust/LOADER.md §6): descriptors
    near the top of the guest's range, fork while another thread holds
    monika's signal lock, two threads waiting for one thread, the
-   profiler's samples with remove_team_debugger, and a signal handler's
-   servercalls while its thread waits in one, and the team and image
-   info calls at each struct size the kernel accepts. Prints "ok"/"FAIL"
-   per check; exits 0 when all pass. */
+   profiler's samples with remove_team_debugger, a signal handler's
+   servercalls while its thread waits in one, per-page protections
+   enforced on the pages, within a team and between two that share an
+   area, and the team and image info calls at each struct size the
+   kernel accepts. Prints "ok"/"FAIL" per check; exits 0 when all pass. */
 #include <OS.h>
 #include <image.h>
 #include <stddef.h>
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -548,6 +550,194 @@ check_set_area_protection_on_data_areas(void)
    read every millisecond (no deadline: the runner's timeout ends a hang). */
 #define WAIT_UNTIL(ready) do { while (!(ready)) snooze(1000); } while (0)
 
+/* Per-page protections (vm/vm.cpp:_user_set_memory_protection keeps the
+ * area whole and gives the pages their own, allocate_area_page_protections)
+ * are enforced on the pages themselves. */
+static sigjmp_buf sFaultJump;
+static volatile sig_atomic_t sFaulted;
+
+static void
+on_fault(int sig)
+{
+	(void)sig;
+	sFaulted = 1;
+	siglongjmp(sFaultJump, 1);
+}
+
+/* Whether storing `value` at `at` faults (SIGSEGV), the store undone. */
+static int
+store_faults(volatile uint8* at, uint8 value)
+{
+	struct sigaction action, old;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_fault;
+	sigaction(SIGSEGV, &action, &old);
+	sFaulted = 0;
+	if (sigsetjmp(sFaultJump, 1) == 0)
+		*at = value;
+	sigaction(SIGSEGV, &old, NULL);
+	return sFaulted;
+}
+
+/* Whether calling the code at `at` faults. */
+static int
+call_faults(void* at)
+{
+	struct sigaction action, old;
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_fault;
+	sigaction(SIGSEGV, &action, &old);
+	sFaulted = 0;
+	if (sigsetjmp(sFaultJump, 1) == 0)
+		((void (*)(void))at)();
+	sigaction(SIGSEGV, &old, NULL);
+	return sFaulted;
+}
+
+static void
+check_page_protections(void)
+{
+	uint8* pages;
+	area_id area = create_area("loader_checks pages", (void**)&pages, B_ANY_ADDRESS,
+		3 * B_PAGE_SIZE, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA);
+	int set = area >= 0 && mprotect(pages + B_PAGE_SIZE, B_PAGE_SIZE, PROT_READ) == 0;
+	area_info info;
+	int described = get_area_info(area, &info) == B_OK;
+	CHECK("a page made read-only: the area stays whole, without access bits of its own",
+		set && described && info.size == 3 * B_PAGE_SIZE && info.protection == 0
+			&& area_for(pages + 2 * B_PAGE_SIZE) == area);
+	CHECK("a store into the read-only page faults",
+		set && store_faults(pages + B_PAGE_SIZE, 1));
+	CHECK("stores into the pages around it do not",
+		set && !store_faults(pages, 2) && !store_faults(pages + 2 * B_PAGE_SIZE, 3)
+			&& pages[0] == 2 && pages[2 * B_PAGE_SIZE] == 3 && pages[B_PAGE_SIZE] == 0);
+	/* set_area_protection with a bit it does not take is refused before
+	 * any page changes (vm/vm.cpp:_user_set_area_protection). */
+	status_t refused = set_area_protection(area, B_READ_AREA | B_WRITE_AREA | 0x10);
+	CHECK("set_area_protection with a kernel bit: B_BAD_VALUE, the page still read-only",
+		refused == B_BAD_VALUE && store_faults(pages + B_PAGE_SIZE, 4));
+
+	/* A fork's copy keeps the per-page protections (vm/vm.cpp:
+	 * vm_copy_area), also for an area the loader maps again from its file
+	 * after the fork. */
+	uint8* shared;
+	area_id cloneable = create_area("loader_checks cloneable pages", (void**)&shared,
+		B_ANY_ADDRESS, 2 * B_PAGE_SIZE, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
+	int sharedSet = cloneable >= 0
+		&& mprotect(shared + B_PAGE_SIZE, B_PAGE_SIZE, PROT_READ) == 0;
+	if (sharedSet)
+		shared[0] = 'p';
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		int status = 0;
+		if (!store_faults(pages + B_PAGE_SIZE, 5) || store_faults(pages, 6))
+			status |= 1;
+		if (!store_faults(shared + B_PAGE_SIZE, 5) || store_faults(shared, 6))
+			status |= 2;
+		/* Another team's area that is not writable as a whole gives no
+		 * writable clone (vm/vm.cpp:vm_clone_area); a read-only one, whose
+		 * pages cannot be written. */
+		uint8* clone;
+		area_id writable = clone_area("child clone", (void**)&clone, B_ANY_ADDRESS,
+			B_READ_AREA | B_WRITE_AREA, cloneable);
+		if (writable != B_NOT_ALLOWED)
+			status |= 4;
+		area_id readable = clone_area("child clone", (void**)&clone, B_ANY_ADDRESS,
+			B_READ_AREA, cloneable);
+		if (readable < 0 || !store_faults(clone, 7) || clone[0] != 'p')
+			status |= 8;
+		exit(status);
+	}
+	status_t status = -1;
+	status_t waited = child > 0 ? wait_for_thread(child, &status) : B_ERROR;
+	CHECK("a forked child's copies keep the pages' protections",
+		set && sharedSet && waited == B_OK && (status & 3) == 0);
+	CHECK("another team's clone of an area with per-page protections: not writable",
+		sharedSet && waited == B_OK && (status & 12) == 0);
+	if (waited == B_OK && status != 0)
+		printf("     child status %d\n", (int)status);
+	delete_area(cloneable);
+	delete_area(area);
+}
+
+/* Each team sees the protections of its own mapping of a shared area: a
+ * clone's pages made read-only in one team stay writable in the other,
+ * and both see each other's stores (vm/vm.cpp:vm_clone_area gives the
+ * clone its own protection; set_memory_protection changes the caller's
+ * area only). */
+static void
+check_shared_area_protections(void)
+{
+	volatile uint8* source;
+	area_id area = create_area("loader_checks shared pages", (void**)&source, B_ANY_ADDRESS,
+		2 * B_PAGE_SIZE, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA | B_CLONEABLE_AREA);
+	fflush(stdout);
+	pid_t child = fork();
+	if (child == 0) {
+		int status = 0;
+		volatile uint8* clone;
+		area_id cloned = clone_area("child clone", (void**)&clone, B_ANY_ADDRESS,
+			B_READ_AREA | B_WRITE_AREA, area);
+		if (cloned < 0)
+			exit(64);
+		if (mprotect((void*)clone, B_PAGE_SIZE, PROT_READ) != 0)
+			status |= 1;
+		if (!store_faults(clone, 1))
+			status |= 2;
+		if (store_faults(clone + B_PAGE_SIZE + 1, 0x55))
+			status |= 4;
+		/* Ready: the parent stores into its first page, which this team
+		 * sees through its read-only page. */
+		clone[B_PAGE_SIZE] = 1;
+		WAIT_UNTIL(clone[0] == 0x77);
+		exit(status);
+	}
+	WAIT_UNTIL(source[B_PAGE_SIZE] == 1);
+	int writable = !store_faults(source, 0x77);
+	status_t status = -1;
+	status_t waited = child > 0 ? wait_for_thread(child, &status) : B_ERROR;
+	area_info info;
+	CHECK("a page another team made read-only in its clone stays writable here",
+		area >= 0 && writable && source[B_PAGE_SIZE + 1] == 0x55
+			&& get_area_info(area, &info) == B_OK && (info.protection & B_WRITE_AREA));
+	CHECK("the clone's own page is read-only in its team, and sees the stores",
+		waited == B_OK && status == 0);
+	if (waited == B_OK && status != 0)
+		printf("     child status %d\n", (int)status);
+	delete_area(area);
+}
+
+/* A page without execute access does not run: code copied into two pages
+ * of an executable area, the second's execute access taken away. */
+static void
+check_page_execute(void)
+{
+#if defined(__x86_64__)
+	static const uint8 kReturn[] = { 0xc3 };
+#elif defined(__aarch64__)
+	static const uint8 kReturn[] = { 0xc0, 0x03, 0x5f, 0xd6 };
+#else
+	printf("skip page execute: no return instruction for this architecture\n");
+	return;
+#endif
+	uint8* code;
+	area_id area = create_area("loader_checks code", (void**)&code, B_ANY_ADDRESS,
+		2 * B_PAGE_SIZE, B_NO_LOCK, B_READ_AREA | B_WRITE_AREA | B_EXECUTE_AREA);
+	if (area < 0) {
+		CHECK("an executable area", 0);
+		return;
+	}
+	memcpy(code, kReturn, sizeof(kReturn));
+	memcpy(code + B_PAGE_SIZE, kReturn, sizeof(kReturn));
+	__builtin___clear_cache((char*)code, (char*)code + 2 * B_PAGE_SIZE);
+	int set = mprotect(code + B_PAGE_SIZE, B_PAGE_SIZE, PROT_READ | PROT_WRITE) == 0;
+	CHECK("code runs in the executable page", !call_faults(code));
+	CHECK("a call into the page without execute access faults",
+		set && call_faults(code + B_PAGE_SIZE));
+	delete_area(area);
+}
+
 /* Whether `thread` sleeps in the host (its state from /proc). */
 static int
 asleep(thread_id thread)
@@ -1009,6 +1199,9 @@ main(int argc, char** argv)
 	check_realtime_signal();
 	check_child_exit_after_refused_clone();
 	check_set_area_protection_on_data_areas();
+	check_page_protections();
+	check_shared_area_protections();
+	check_page_execute();
 	check_restart_keeps_timeout();
 	check_handler_after_uninterruptible_wait();
 	check_team_info();

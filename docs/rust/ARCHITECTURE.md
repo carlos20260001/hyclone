@@ -475,6 +475,50 @@ test before the loader port starts):
 restarts it, and clients reconnect. That is safer than unwinding through
 locks shared with worker threads.
 
+### 6.4 Security: guest root checks give parity, not a boundary
+
+The server checks a guest's effective user where the kernel does. `mount`,
+`unmount`, the guest's `chroot` and `setgroups` need the guest's root
+(`fs/vfs.cpp:_user_mount`, `_user_unmount`, `_user_change_root`,
+`usergroup.cpp:_user_setgroups`). Id changes follow
+`usergroup.cpp:common_setresuid` and `common_setresgid`. These checks give
+programs the behaviour they expect. Alone they protect nothing.
+
+Through servercalls, a team that dropped its ids cannot take them back:
+
+- `setreuid` and `setregid` allow only its real, effective and saved ids
+  (`ids.rs`);
+- a child it starts with `load_image` gets its ids, even if the team
+  ends before the child connects: the loader names the child to the
+  server right after spawning it (`name_spawned_child`, `lineage.rs`);
+- connecting again after its last connection ended does not start it
+  over (`lineage.rs`);
+- the loader's root and working directory, set without `respectChroot`,
+  are accepted only while a team started by the host starts
+  (`fs_calls.rs`, `change_root`).
+
+These rules cover servercalls only. Guest code can go around them in
+several known ways:
+
+- **Exec of host binaries.** The loader's `test_executable` hook lets a
+  guest exec a host program. A guest can also exec the host loader with
+  its own `--root`, and the child starts as a process started by the host.
+- **Raw double forks.** Guest code can fork twice with raw system calls
+  and let the middle process end. The grandchild is reparented, nobody
+  names it to the server, and it starts as a process started by the host,
+  with the guest's root. The same holds for any process guest code starts
+  without the loader's `load_image` and whose parent ended before it
+  connected.
+- **Raw Linux system calls from guest code.** Guest code can make them
+  directly, past monika and the server. It can open host files, start
+  processes, and change the host ids within what the host user may do.
+
+So the boundary between guests and the host is the host user. Every guest
+team runs as the same host user and can do what that user can.
+`/SystemRoot` shows the host's whole tree to guests. A guest can reach host
+files without any servercall. This stays so until the shared-folder design
+replaces `/SystemRoot` and confines guests.
+
 ## 7. Build integration
 
 ### 7.1 Toolchain
@@ -1014,8 +1058,29 @@ suite passes.
   guest descriptors; beyond them `B_NO_MEMORY`, before anything changes. A
   range whose end does not fit in an address is `B_BAD_VALUE`.
 - `set_memory_protection` over part of an area (its head, middle or tail)
-  registers the changed piece; the C++ loop stops one piece short and
-  drops it (seen in the differential harness for all three).
+  keeps the area whole and gives its pages their own protections, as the
+  system's `vm/vm.cpp:_user_set_memory_protection`
+  (`allocate_area_page_protections`, which clears the area's own access
+  bits); a range with a page in no area is `B_NO_MEMORY` before anything
+  changes. The C++ server split the area and its loop stopped one piece
+  short and dropped it. The per-page protections are runs of pages,
+  bounded at 65536 runs per team and 2²⁰ in total (`B_NO_MEMORY` beyond);
+  cuts, resizes and fork copies keep them (`cut_area`, `vm_resize_area`,
+  `vm_copy_area`). The guest applies them to its pages (`mprotect`) only
+  after the server accepted the call; where the guest maps an area again
+  (sharing an existing area, the loader after `fork`), the pages get the
+  host protections they had back.
+- Protections are stored as `vm/vm.cpp:fix_protection` makes them (the
+  kernel's read and write access along with the user's), and a shared
+  file mapping is `B_SHARED_AREA` (`_vm_map_file`); a caller running as
+  root sees them, others the `B_USER_AREA_FLAGS` only
+  (`_user_get_area_info`). `set_area_protection` refuses other bits than
+  the user's and `B_CLONEABLE_AREA` (`B_BAD_VALUE`) and drops the
+  per-page protections.
+- The walk (`get_next_area_info`) is the kernel's: the area at or above
+  the cookie, the cookie then its base + 1 (`-1` when that does not fit),
+  `B_ENTRY_NOT_FOUND` at the end with the cookie left as it was, and
+  `B_BAD_TEAM_ID` for an unknown team (`vm/vm.cpp:_get_next_area_info`).
 - `share_area` only shares the caller's own areas (the C++ server lets a
   team point another team's area at a fresh, empty file). Sharing an area
   that already has a file releases the old file's reference (the C++
@@ -1138,9 +1203,18 @@ round trip; 5 kernel tests for the events. The security suite passes.
 - Image ids start at 1 and are not reused until they wrap; a team holds
   at most 16 384 images (`B_NO_MEMORY` beyond). So `get_next_image_info`
   lists a team's images in the order they were registered; the C++ server
-  hands a new image the lowest freed id, and lists it before older ones. `unregister_image` and
-  `image_relocated` of an unknown id are `B_BAD_VALUE` (the C++ server
-  indexes its table unchecked).
+  hands a new image the lowest freed id, and lists it before older ones. `get_image_info` and
+  `unregister_image` of an unknown id are `B_ENTRY_NOT_FOUND`, as in the
+  kernel's `image.cpp`, and `image_relocated` of one is `B_BAD_VALUE` (the
+  C++ server indexes its table unchecked). `get_next_image_info`'s cookie
+  is an index, as in `image.cpp:_get_next_image_info`.
+- `get_image_info` finds only the caller's own images. The kernel's
+  `image.cpp:_get_image_info` looks the id up in the global `sImageTable`
+  with no team check, so a team can read another team's image. Here
+  image ids are per team, and another team's id is `B_ENTRY_NOT_FOUND`.
+  This is more restrictive, and matching the kernel would need global
+  image ids, a design decision. On a failure the server writes zeros
+  where the kernel copies an uninitialised buffer, so nothing leaks.
 - `notify_loading_app` passes the failure on to the waiter (the C++
   server always reports `B_OK`). A notification expires after 3 s without
   a polling thread.
@@ -1162,9 +1236,10 @@ round trip; 5 kernel tests for the events. The security suite passes.
   main thread's start, and 0) only without one (antipattern O5).
 - `get_team_info` and `get_next_team_info` write the system's current
   `team_info` (160 bytes) with its R1 fields (`team.cpp:fill_team_info`):
-  the real ids from the server's table, the program's file name, and the
-  Linux parent, process group, session and start (`/proc/<pid>/stat`, the
-  start moved onto the monotonic clock, to clock-tick precision); the
+  the real ids from the server's table, the program's file name, the
+  parent and start the lineage uses (the Linux parent; the process start
+  filed at connect, moved onto the monotonic clock, to clock-tick
+  precision) and the process group and session (`/proc/<pid>/stat`); the
   system team is `kernel_team` with no parent (-1). monika copies only the
   size the caller passed (any size up to 160, `_user_get_team_info`). The
   C++ server leaves the R1 fields as the loader registered them (0).
@@ -1701,6 +1776,12 @@ stay until that call returned, and its debugger never be told.
   team as the team (the C++ server swaps them, so a team's thread
   listener heard nothing: seen in the differential harness); listeners
   are their team's, bounded at 4096 a team.
+- **Listener ports**: `start_watching_system` accepts a port id that
+  does not exist, as `system_info.cpp:StartListening` does (only a
+  negative id is refused). A listener keeps the port it named, not just
+  the id: one on a port that did not exist, or that was deleted, hears
+  nothing, even when a port created later is given that id (in the
+  kernel the registrar would deliver to that later port).
 - **Delivery** is asynchronous through the bounded queue and one thread;
   the C++ server writes in the notifying call, holding the service's
   lock, waiting there for the registrar's benaphore. The area pool is

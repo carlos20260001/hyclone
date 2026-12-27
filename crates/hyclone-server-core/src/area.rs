@@ -84,7 +84,9 @@ use haiku_abi::{
 };
 use hyclone_auth::{Plain, RemotePtr};
 use hyclone_kernel::{
-    AREA_NAME_LENGTH, AreaInfo, Areas, Backing, FileKey, ForkCopy, Status, TeamId, ThreadId,
+    AREA_NAME_LENGTH, AreaInfo, Areas, B_KERNEL_READ_AREA, B_KERNEL_WRITE_AREA, B_USER_AREA_FLAGS,
+    B_USER_PROTECTION, Backing, FileKey, ForkCopy, PAGE_ACCESS, PAGE_SIZE, Status, TeamId,
+    ThreadId,
 };
 use hyclone_proto::ServercallId;
 
@@ -330,7 +332,14 @@ pub(crate) fn create_kernel_area(
         name: area_name,
         size,
         lock: B_FULL_LOCK.cast_unsigned(),
-        protection: haiku_abi::B_CLONEABLE_AREA.cast_unsigned(),
+        // As the kernel creates the messaging area
+        // (messaging/MessagingService.cpp:MessagingArea::Create): the
+        // kernel's read and write access, so a team may clone it writable
+        // (vm/vm.cpp:vm_clone_area refuses a writable clone of an area
+        // without write access).
+        protection: B_KERNEL_READ_AREA
+            | B_KERNEL_WRITE_AREA
+            | haiku_abi::B_CLONEABLE_AREA.cast_unsigned(),
         team: KERNEL_TEAM,
         ram_size: 0,
         copy_count: 0,
@@ -507,7 +516,7 @@ pub(crate) fn dispatch(
         }
         ServercallId::UnregisterArea => done(unregister_area(server, pid, int(a1))),
         ServercallId::SetAreaProtection => {
-            done(server.areas().set_protection(pid, int(a1), uint(a2)))
+            done(set_area_protection(server, pid, int(a1), uint(a2)))
         }
         ServercallId::ResizeArea => {
             done(when_unpinned(server, pid, Taken::Area(int(a1)), |areas| {
@@ -516,7 +525,8 @@ pub(crate) fn dispatch(
         }
         ServercallId::AreaFor => Ok(i64::from(server.areas().area_for(pid, size(a1)))),
         ServercallId::UnmapMemory => done(unmap_memory(server, pid, size(a1), size(a2))),
-        ServercallId::SetMemoryProtection => done(server.areas().protect_range(
+        ServercallId::SetMemoryProtection => done(set_memory_protection(
+            server,
             pid,
             size(a1),
             size(a2),
@@ -561,6 +571,88 @@ fn unmap_memory(server: &Server, pid: i32, address: usize, length: usize) -> Res
     })?;
     drop(server.released(files));
     Ok(())
+}
+
+/// `set_area_protection` (`vm/vm.cpp:_user_set_area_protection`): bits
+/// other than the user's access and `B_CLONEABLE_AREA` are `B_BAD_VALUE`;
+/// then `vm_set_area_protection` (`Areas::set_protection`).
+fn set_area_protection(server: &Server, pid: i32, id: i32, protection: u32) -> Result<(), Status> {
+    if protection & !(B_USER_PROTECTION | haiku_abi::B_CLONEABLE_AREA.cast_unsigned()) != 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    server.areas().set_protection(pid, id, protection)
+}
+
+/// `set_memory_protection` (`vm/vm.cpp:_user_set_memory_protection`):
+/// the length is rounded up to whole pages (`PAGE_ALIGN`, which makes a
+/// length within a page of the largest one 0); an address not on a page
+/// boundary is `B_BAD_VALUE`; a range whose end does not fit in an address
+/// or that is not in user space is `ENOMEM` (`is_user_address_range`;
+/// `ENOMEM` is `B_NO_MEMORY`); bits other than read, write and execute are
+/// `B_BAD_VALUE`. Then the records ([`Areas::protect_range`]): a page in no
+/// area is `B_NO_MEMORY` before anything changes. The guest applies the
+/// protection to its pages after this call succeeds, and only then.
+///
+/// User space is the host's ([`is_user_address`]), not the system's
+/// `USER_BASE..=USER_TOP`: a guest's addresses are host addresses.
+fn set_memory_protection(
+    server: &Server,
+    pid: i32,
+    address: usize,
+    length: usize,
+    protection: u32,
+) -> Result<(), Status> {
+    let length = length.checked_next_multiple_of(PAGE_SIZE).unwrap_or(0);
+    if !address.is_multiple_of(PAGE_SIZE) {
+        return Err(Status::BAD_VALUE);
+    }
+    if !is_user_address_range(address, length) {
+        return Err(NO_MEMORY);
+    }
+    if protection & !PAGE_ACCESS != 0 {
+        return Err(Status::BAD_VALUE);
+    }
+    server
+        .areas()
+        .protect_range(pid, address, length, protection)
+}
+
+/// The lowest address Linux maps for a process when
+/// `/proc/sys/vm/mmap_min_addr` cannot be read: its usual default.
+const DEFAULT_MMAP_MIN_ADDR: usize = 0x1_0000;
+
+/// One past the highest user-space address of an x86_64 host process
+/// (Linux's `TASK_SIZE` with 4-level paging, `TASK_SIZE_MAX`).
+const TASK_SIZE: usize = 0x7fff_ffff_f000;
+
+/// The lowest address a guest can have mapped: the host's
+/// `vm.mmap_min_addr`, read once, never below 1.
+fn mmap_min_addr() -> usize {
+    static MIN: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MIN.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/vm/mmap_min_addr")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(DEFAULT_MMAP_MIN_ADDR)
+            .max(1)
+    })
+}
+
+/// Whether `address` can be a user address of a guest (the kernel's
+/// `IS_USER_ADDRESS`, kernel.h), with the host's layout: at or above
+/// `vm.mmap_min_addr` and below `TASK_SIZE`. The same bounds as the guest
+/// pointer checks of the port calls.
+fn is_user_address(address: usize) -> bool {
+    mmap_min_addr() <= address && address < TASK_SIZE
+}
+
+/// `is_user_address_range` (kernel.h): the range does not wrap, and its
+/// first and last bytes are user addresses (for an empty range, the byte
+/// before it, as the kernel computes `address + size - 1`).
+fn is_user_address_range(address: usize, length: usize) -> bool {
+    address
+        .checked_add(length)
+        .is_some_and(|end| is_user_address(address) && is_user_address(end.wrapping_sub(1)))
 }
 
 fn set_memory_lock(
@@ -846,18 +938,49 @@ fn transfer_area(
     Ok(i64::from(clone))
 }
 
+/// An area's description as the caller sees it (`vm/vm.cpp:
+/// _user_get_area_info`, `_user_get_next_area_info`): whole for a caller
+/// running as root, its protection cut to `B_USER_AREA_FLAGS` (no kernel
+/// access bits, no `B_SHARED_AREA`) otherwise. Guests normally run as
+/// root, so they see the bits `fix_protection` added.
+///
+/// The kernel also refuses a caller that is not root another team's area
+/// whose team runs as another user (`B_NOT_ALLOWED`); here monika itself
+/// asks for the areas it clones, so that check is not made.
+fn as_seen_by(server: &Server, pid: i32, mut info: AreaInfoAbi) -> Result<AreaInfoAbi, Status> {
+    let euid = server
+        .teams()
+        .team(TeamId(pid))
+        .map(|team| team.ids.euid)
+        .ok_or(Status::BAD_VALUE)?;
+    if euid != 0 {
+        info.protection &= B_USER_AREA_FLAGS;
+    }
+    Ok(info)
+}
+
 fn get_area_info(server: &Server, pid: i32, id: i32, address: i64) -> Result<(), Status> {
     let info = {
         let areas = server.areas();
         let area = areas.get(id).ok_or(Status::BAD_VALUE)?;
         AreaInfoAbi::new(id, &area.info)
     };
+    let info = as_seen_by(server, pid, info)?;
     write(&caller(server, pid)?, address, &info)
 }
 
-/// `get_next_area_info`: `team`'s (0: the caller's) area with the lowest
-/// address above the one in the cookie; the cookie gets its address, and
-/// `extended`, unless null, its mapping.
+/// `B_CURRENT_TEAM`.
+const CURRENT_TEAM: i32 = 0;
+
+/// `get_next_area_info` (`vm/vm.cpp:_user_get_next_area_info` and
+/// `_get_next_area_info`): reads the cookie (`B_BAD_ADDRESS`); a cookie of
+/// -1 is `B_ENTRY_NOT_FOUND`; `team` (0: the caller's) must exist
+/// (`B_BAD_TEAM_ID`); its area with the lowest address at or above the
+/// cookie is described, or `B_ENTRY_NOT_FOUND` with the cookie left as it
+/// was (the kernel returns before copying it back). Otherwise the cookie
+/// gets the area's base + 1, the description is written, and `extended`,
+/// unless null, gets the area's mapping (a HyClone addition the loader
+/// uses after `fork`).
 fn get_next_area_info(
     server: &Server,
     pid: i32,
@@ -865,29 +988,34 @@ fn get_next_area_info(
     cookie: i64,
     (address, extended): (i64, i64),
 ) -> Result<(), Status> {
-    let team = if team == 0 { pid } else { team };
-    if server.teams().team(TeamId(team)).is_none() {
-        return Err(Status::BAD_VALUE);
-    }
     let process: Process = caller(server, pid)?;
-    // The cookie is a pointer-sized address.
-    let after: u64 = process
+    // The cookie is an ssize_t holding an address.
+    let from: u64 = process
         .read(RemotePtr::new(size(cookie)))
         .map_err(|_| Status::BAD_ADDRESS)?;
-    let after = usize::try_from(after).unwrap_or(usize::MAX);
+    if from == u64::MAX {
+        return Err(ENTRY_NOT_FOUND);
+    }
+    let team = if team == CURRENT_TEAM { pid } else { team };
+    if server.teams().team(TeamId(team)).is_none() {
+        return Err(Status::BAD_TEAM_ID);
+    }
+    let from = usize::try_from(from).map_err(|_| ENTRY_NOT_FOUND)?;
     let (info, mapping) = {
         let areas = server.areas();
-        let (id, area) = areas
-            .next_by_address(team, after)
-            .ok_or(Status::BAD_VALUE)?;
+        let (id, area) = areas.next_from(team, from).ok_or(ENTRY_NOT_FOUND)?;
         (AreaInfoAbi::new(id, &area.info), area.mapping)
     };
+    let info = as_seen_by(server, pid, info)?;
+    // The base + 1. Only a record at the very last address has none; -1
+    // then ends the walk at the next call.
+    let next = info
+        .address
+        .checked_add(1)
+        .and_then(|next| u64::try_from(next).ok())
+        .unwrap_or(u64::MAX);
+    write(&process, cookie, &next)?;
     write(&process, address, &info)?;
-    write(
-        &process,
-        cookie,
-        &u64::try_from(info.address).unwrap_or(u64::MAX),
-    )?;
     if extended != 0 {
         write(&process, extended, &mapping)?;
     }
@@ -974,7 +1102,28 @@ mod tests {
         os::fd::OwnedFd,
     };
 
-    use super::{AreaTable, Pinned, Pins, Taken, copy_data};
+    use super::{
+        AreaTable, Pinned, Pins, TASK_SIZE, Taken, copy_data, is_user_address_range, mmap_min_addr,
+    };
+
+    /// The host's user space, not the system's USER_BASE..=USER_TOP: a
+    /// range just below TASK_SIZE (where Linux puts the main stack) is
+    /// one; one reaching TASK_SIZE, starting below vm.mmap_min_addr, or
+    /// wrapping, is not.
+    #[test]
+    fn user_ranges_are_the_hosts() {
+        let min = mmap_min_addr();
+        assert!(is_user_address_range(TASK_SIZE - 0x1000, 0x1000));
+        assert!(is_user_address_range(0x7fff_fffd_e000, 0x2_0000));
+        assert!(!is_user_address_range(TASK_SIZE - 0x1000, 0x2000));
+        assert!(!is_user_address_range(TASK_SIZE, 0));
+        assert!(is_user_address_range(min, 0x1000));
+        assert!(!is_user_address_range(min - 1, 0x1000));
+        assert!(!is_user_address_range(0, 0x1000));
+        assert!(!is_user_address_range(0x1000_0000, usize::MAX));
+        assert!(is_user_address_range(0x1000_0000, 0));
+        assert!(!is_user_address_range(min, 0));
+    }
 
     #[test]
     fn a_pin_holds_its_area_and_its_range_for_its_team_only() {

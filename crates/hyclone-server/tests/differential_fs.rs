@@ -1,18 +1,20 @@
-//! The file-system servercalls against the C++ and the Rust server (R2e's
-//! differential harness, ARCHITECTURE.md §22b): the same request sequence,
-//! from this test process as the guest, over each server's own fresh
-//! prefix, must give the same transcript from both, except the steps
-//! listed in each test's expected differences.
+//! The file-system servercalls (R2e, ARCHITECTURE.md §22b): request
+//! sequences, from this test process as the guest, over the server's own
+//! fresh prefix, whose transcripts must equal their golden files in
+//! `tests/fixtures/transcripts/` (see `harness/mod.rs`); each sequence's
+//! notes cite the kernel.
 //!
 //! Devices are named by order of appearance (`dev0`, …) and nodes the same
 //! way (`node0`, …); host paths are shown below `<prefix>`.
 
 mod harness;
 
-use std::{fs, path::Path};
+use std::{fs, ops::Range, path::Path};
 
 use haiku_abi::{HAIKU_AT_FDCWD, haiku_fs_info, haiku_stat};
-use harness::{Client, Context, Transcript, address, address_mut, length, size_word, text, zeroed};
+use harness::{
+    Client, Context, Note, Transcript, address, address_mut, length, size_word, text, zeroed,
+};
 use hyclone_proto::ServercallId as Call;
 
 /// The name of node `ino` (hashed inodes may be negative, which the
@@ -460,8 +462,10 @@ fn mounts(context: &Context) -> Transcript {
 
 /// A flat message's fields as `name=value` (int32, int64 and strings;
 /// the cwd node named), its padding left out.
-fn decode(t: &mut Transcript, message: &[u8]) -> String {
+fn decode(t: &mut Transcript, message: &[u8]) -> (String, Vec<(Range<usize>, String)>) {
     let mut fields = Vec::new();
+    // The bytes of values the host decides, and the names shown for them.
+    let mut host = Vec::new();
     let mut at = 28;
     while at + 20 <= message.len() {
         let kind = &message[at..at + 4];
@@ -472,10 +476,32 @@ fn decode(t: &mut Transcript, message: &[u8]) -> String {
         let data = at + header_size;
         let value = match kind {
             k if k == u32::from_be_bytes(*b"LONG").to_ne_bytes() => {
-                i32::from_ne_bytes(word(message, data)).to_string()
+                let value = i32::from_ne_bytes(word(message, data));
+                // The team's id, its host process group and session: named
+                // after this process's, which they must be.
+                let named = match name.as_str() {
+                    "id" => Some(t.name("team", i64::from(value))),
+                    // SAFETY: getpgid and getsid of this process have no
+                    // preconditions.
+                    "process group" if value == unsafe { libc::getpgid(0) } => {
+                        Some("self's".to_owned())
+                    }
+                    // SAFETY: as above.
+                    "session" if value == unsafe { libc::getsid(0) } => Some("self's".to_owned()),
+                    _ => None,
+                };
+                match named {
+                    Some(named) => {
+                        host.push((data..data + 4, format!("<{name}: {named}>")));
+                        named
+                    }
+                    None => value.to_string(),
+                }
             }
             k if k == u32::from_be_bytes(*b"LLNG").to_ne_bytes() => {
-                node_name(t, i64::from_ne_bytes(word(message, data)))
+                let node = node_name(t, i64::from_ne_bytes(word(message, data)));
+                host.push((data..data + 8, format!("<{name}: {node}>")));
+                node
             }
             _ => {
                 let size = usize::try_from(i32::from_ne_bytes(word(message, data))).unwrap();
@@ -488,7 +514,7 @@ fn decode(t: &mut Transcript, message: &[u8]) -> String {
         fields.push(format!("{name}={value}"));
         at = (at + field_size).next_multiple_of(4);
     }
-    fields.join(", ")
+    (fields.join(", "), host)
 }
 
 /// `get_extended_team_info` of the caller.
@@ -542,46 +568,92 @@ fn team_info(context: &Context) -> Transcript {
             continue;
         }
         let used = usize::try_from(needed).unwrap().min(buffer.len());
-        let fields = decode(&mut t, &buffer[..used]);
+        let (fields, host) = decode(&mut t, &buffer[..used]);
         t.note(label, format!("{needed} needed: {fields}"));
         if !raw.is_empty() {
-            let hex: String = buffer[..used].iter().map(|b| format!("{b:02x}")).collect();
+            // Every byte, except those of a value the host decides, which
+            // are shown by the name `decode` checked them against.
+            let mut hex = String::new();
+            let mut at = 0;
+            for (range, name) in host {
+                hex.extend(buffer[at..range.start].iter().map(|b| format!("{b:02x}")));
+                hex.push_str(&name);
+                at = range.end;
+            }
+            hex.extend(buffer[at..used].iter().map(|b| format!("{b:02x}")));
             t.note(raw, hex);
         }
     }
     t
 }
 
-/// Steps of [`volumes`] whose results differ on purpose (§22b).
-const VOLUMES_EXPECTED: &[&str] = &[];
-/// Steps of [`mounts`] whose results differ on purpose (§22b). None: the
-/// one known difference, the C++ server ending when a packagefs is mounted
-/// on a directory not named `system`, is kept out of the sequence (the
-/// Rust VFS test mounts one on another name).
-const MOUNTS_EXPECTED: &[&str] = &[];
-/// Steps of [`team_info`] whose results differ on purpose (§22b).
-const TEAM_INFO_EXPECTED: &[&str] = &[
-    // The same fields; the C++ `KMessage` leaves the padding after names
-    // and strings as its heap held it (server memory sent to the guest),
-    // the Rust one zeroes it.
-    "get_extended_team_info: basic, bytes",
+/// The steps of [`volumes`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+const VOLUMES_NOTES: &[Note] = &[Note {
+    step: "next_device: after the last",
+    kernel: "fs/vfs.cpp:fs_next_device: past the last mount, B_BAD_VALUE.",
+}];
+
+/// The steps of [`mounts`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+/// The C++ server ended when a packagefs was mounted on a directory not
+/// named `system`, so the sequence mounts none there.
+const MOUNTS_NOTES: &[Note] = &[
+    Note {
+        step: "unmount: twice",
+        kernel: "fs/vfs.cpp:fs_unmount: the path's vnode is no mount's root,\n\
+                     B_BAD_VALUE.",
+    },
+    Note {
+        step: "read_stat: after activation",
+        kernel: "packagefs Volume.cpp:_CreateUnpackingNode gives every node of an\n\
+                 activated package a new id (fNextNodeID++), so the file is a new node,\n\
+                 node7.",
+    },
 ];
 
-fn rust_server() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_hyclone_server"))
+/// The steps of [`team_info`] checked against the kernel sources whose result
+/// is not obvious, or where the C++ server answered otherwise. A note
+/// marked "WRONG" holds the kernel's result in the golden file where the
+/// Rust server answers otherwise: a known bug, failing until it is fixed.
+const TEAM_INFO_NOTES: &[Note] = &[
+    Note {
+        step: "get_extended_team_info: basic",
+        kernel: "team.cpp:_user_get_extended_team_info: id, name, process group, session,\n\
+                 the four ids, cwd device and directory, in that order.",
+    },
+    Note {
+        step: "get_extended_team_info: basic, bytes",
+        kernel: "The same fields as the KMessage holds them, padding zeroed. C++ server:\n\
+                 left the padding after names as its heap held it.",
+    },
+    Note {
+        step: "get_extended_team_info: too small",
+        kernel: "_user_get_extended_team_info writes the size needed, then\n\
+                 B_BUFFER_OVERFLOW.",
+    },
+    Note {
+        step: "get_extended_team_info: no such team",
+        kernel: "_user_get_extended_team_info: Team::Get fails, B_BAD_TEAM_ID, before the\n\
+                 size is written.",
+    },
+];
+
+#[test]
+fn the_volumes_transcript_matches_its_golden() {
+    harness::check("volumes", volumes, VOLUMES_NOTES);
 }
 
 #[test]
-fn both_servers_show_the_volumes_alike() {
-    harness::compare(rust_server(), volumes, VOLUMES_EXPECTED);
+fn the_mounts_transcript_matches_its_golden() {
+    harness::check("mounts", mounts, MOUNTS_NOTES);
 }
 
 #[test]
-fn both_servers_mount_alike() {
-    harness::compare(rust_server(), mounts, MOUNTS_EXPECTED);
-}
-
-#[test]
-fn both_servers_describe_a_team_alike() {
-    harness::compare(rust_server(), team_info, TEAM_INFO_EXPECTED);
+fn the_team_info_transcript_matches_its_golden() {
+    harness::check("team_info", team_info, TEAM_INFO_NOTES);
 }

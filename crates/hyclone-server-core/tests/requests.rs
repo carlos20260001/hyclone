@@ -776,86 +776,137 @@ fn a_dead_client_ends_the_wait() {
     assert!(started.elapsed() < TIMEOUT);
 }
 
-/// The C++ server, named by `HYCLONE_CXX_SERVER`, on its own runtime
-/// directory.
-struct CxxServer {
-    child: std::process::Child,
-    dir: PathBuf,
+/// Set to `1`, the golden transcript is rewritten from this run instead of
+/// compared with it.
+const UPDATE: &str = "HYCLONE_UPDATE_GOLDEN";
+
+/// The golden transcript of [`the_request_protocol_matches_its_golden_transcript`].
+fn golden_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/transcripts/request_protocol.txt")
 }
 
-impl CxxServer {
-    fn start(binary: &Path) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("hcreq-cxx-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("prefix")).unwrap();
-        std::fs::create_dir_all(dir.join("run")).unwrap();
-        std::fs::set_permissions(dir.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let child = std::process::Command::new(binary)
-            .arg("--foreground")
-            .env("HPREFIX", dir.join("prefix"))
-            .env("HYCLONE_RUNTIME_DIR", dir.join("run/hyclone"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        // The server reads this process's memory: name it our tracer, as
-        // the loader does.
-        let server = libc::c_ulong::from(child.id());
-        // SAFETY: PR_SET_PTRACER takes a pid by value; no memory is passed.
-        let named = unsafe { libc::prctl(libc::PR_SET_PTRACER, server, 0, 0, 0) };
-        assert!(
-            named == 0 || errno() == libc::EINVAL,
-            "PR_SET_PTRACER failed"
-        );
-        let running = Self { child, dir };
-        wait_for("the C++ server's socket", || running.socket().exists());
-        running
-    }
-
-    fn socket(&self) -> PathBuf {
-        self.dir.join("run/hyclone/server.sock")
-    }
-}
-
-impl Drop for CxxServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// The handler above against the C++ server: the same acknowledgement,
-/// request bytes, servercall on the secondary connection and reply, so a
-/// handler that works with one works with the other. The C++ server then
-/// returns the answer without writing the address back (ARCHITECTURE.md
-/// §21). Skipped without `HYCLONE_CXX_SERVER`.
+/// The request protocol as a handler sees it, step by step, compared with
+/// a golden transcript first recorded from the Rust server, compared once
+/// with the C++ server (whose only difference was the address written
+/// back), and reviewed against the kernel. `HYCLONE_UPDATE_GOLDEN=1`
+/// rewrites it instead; its diff is then reviewed like the first
+/// recording. Ids are named: `shared`, `base` and `clone`.
 #[test]
-fn the_cxx_server_speaks_the_same_request_protocol() {
-    let Some(binary) = std::env::var_os("HYCLONE_CXX_SERVER") else {
-        eprintln!("HYCLONE_CXX_SERVER is not set: comparison skipped");
-        return;
-    };
-    let server = CxxServer::start(Path::new(&binary));
-    let socket = server.socket();
-    let mut guest = Client(UnixStream::connect(&socket).unwrap());
-    assert_eq!(guest.call(Call::Connect, &[pid(), tid()]), 0);
+fn the_request_protocol_matches_its_golden_transcript() {
+    let harness = Harness::new();
+    let mut guest = harness.client();
     let (shared, base, clone) = guest.areas();
-    let armed = Armed::new(&socket, ANSWER, clone);
+    let armed = Armed::new(&harness.path, ANSWER, clone);
 
     let (reply, at) = guest.transfer((shared, base), tid());
-    assert_eq!(reply, clone);
-    assert_eq!(at, 0x1234, "the C++ server writes no address back");
-    assert_eq!(armed.signals(), 1);
+    let name = |id: i64| match id {
+        id if id == shared => "shared".to_owned(),
+        id if id == base => "base".to_owned(),
+        id if id == clone => "clone".to_owned(),
+        id => format!("{id:#x}"),
+    };
     let slot = armed.0;
-    assert_eq!(slot.size.load(Ordering::Acquire), 24);
-    let words: Vec<i64> = slot
+    let halves: Vec<String> = slot
         .words
         .iter()
-        .map(|w| w.load(Ordering::Acquire))
+        .take(2)
+        .flat_map(|w| {
+            let [a, b, c, d, e, f, g, h] = w.load(Ordering::Acquire).to_ne_bytes();
+            [
+                i64::from(i32::from_ne_bytes([a, b, c, d])),
+                i64::from(i32::from_ne_bytes([e, f, g, h])),
+            ]
+        })
+        .collect::<Vec<i64>>()
+        .chunks(2)
+        .map(|pair| format!("{} {}", name(pair[0]), name(pair[1])))
         .collect();
-    assert_eq!(words, request_words(shared, base, 7, 0x1234));
-    assert_eq!(slot.extra.load(Ordering::Acquire), 0, "get_area_info");
+    let steps = [
+        ("transfer_area: reply", name(reply)),
+        ("transfer_area: address written back", format!("{at:#x}")),
+        ("handler: signals", armed.signals().to_string()),
+        (
+            "handler: request size",
+            slot.size.load(Ordering::Acquire).to_string(),
+        ),
+        (
+            "handler: request words",
+            format!(
+                "{}; address {:#x}",
+                halves.join("; "),
+                slot.words[2].load(Ordering::Acquire)
+            ),
+        ),
+        (
+            "handler: get_area_info as the target thread",
+            format!("{:#x}", slot.extra.load(Ordering::Acquire)),
+        ),
+    ];
+    let notes: &[(&str, &str)] = &[
+        (
+            "transfer_area: reply",
+            "vm.cpp:_user_transfer_area returns the new area's id: here the one the\n\
+             handler answered, the clone.",
+        ),
+        (
+            "transfer_area: address written back",
+            "vm.cpp:_user_transfer_area copies the new area's address back to\n\
+             userAddress. C++ server: left it as the guest passed it (0x1234).",
+        ),
+        (
+            "handler: request words",
+            "No kernel counterpart (the server asks the guest to map the area):\n\
+             0 and the transferred area, the base area and the address spec (7),\n\
+             the address the guest passed.",
+        ),
+    ];
+    let mut ours = String::from(
+        "# The request protocol as a handler sees it, from the Rust server,\n\
+         # reviewed against the kernel sources. Each step is `label => result`.\n\
+         # Rewrite with HYCLONE_UPDATE_GOLDEN=1, then review the diff against the\n\
+         # kernel before committing it.\n",
+    );
+    for (label, result) in &steps {
+        for (_, note) in notes.iter().filter(|(step, _)| step == label) {
+            ours.push_str("#\n");
+            for line in note.lines() {
+                ours.push_str(&format!("# {}\n", line.trim()));
+            }
+        }
+        ours.push_str(&format!("{label} => {result}\n"));
+    }
+    for (step, _) in notes {
+        assert!(
+            steps.iter().any(|(label, _)| label == step),
+            "a note names no step: {step}"
+        );
+    }
+    let path = golden_path();
+    if std::env::var_os(UPDATE).is_some_and(|v| v == "1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &ours).unwrap();
+        return;
+    }
+    let golden = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no golden transcript at {} ({e}); record one with {UPDATE}=1",
+            path.display()
+        )
+    });
+    let differences: Vec<String> = golden
+        .lines()
+        .zip(ours.lines())
+        .filter(|(want, got)| want != got)
+        .map(|(want, got)| format!("  golden {want}\n  now    {got}"))
+        .collect();
+    assert!(
+        golden == ours,
+        "the transcript differs from {}:\n{}",
+        path.display(),
+        if differences.is_empty() {
+            "  (a step or note was added or removed)".to_owned()
+        } else {
+            differences.join("\n")
+        }
+    );
 }
