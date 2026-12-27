@@ -1,6 +1,17 @@
 # Display: an always-present screen, and guest windows on the host desktop
 
-- **Status:** design (2026-12-27). No production code yet.
+- **Status:** design, revision 2 (2026-12-27). No production code yet.
+- **Revision 2** applies the owner's answers to the first version:
+  - the virtual screen is for headless sessions only, and is not the
+    multi-monitor mechanism; real screens come only from a display
+    back-end (§2, §4.1);
+  - clipboard and drag-and-drop consent comes from a host dialog on Koan
+    and Vitruvian, and from a sandbox command elsewhere (§6.3);
+  - guest titles carry a ` (Sandbox)` suffix that the guest cannot remove
+    or imitate (§6.5);
+  - confinement comes before seamless windows (§7);
+  - host areas over a sealed memfd are settled from the host sources
+    (§5.3).
 - **Relates to:** G1 (system servers), G2 (nested desktop), G4 (seamless
   windows), ARCHITECTURE.md §6.4 (the security boundary, on the
   `pfix-misc` branch at the time of writing), the shared-folder plan
@@ -33,11 +44,20 @@ Sources and how claims are marked:
    starts only when `/dev/bluetooth` appears [V package]. The user session
    that should start app_server does not survive under HyClone. Its cause
    is not yet found (§1.3).
-2. **The always-present screen** is still justified on its own merits,
-   and it fixes the loop. It is a guest accelerant add-on, loaded by
-   app_server's own accelerant mechanism [V], on a virtual graphics
-   device that the HyClone server provides. It has N display outputs, so
-   multi-monitor setups and hot-plug come for free [V].
+2. **The headless screen** fixes the loop, and it is justified on its
+   own merits. It is a guest accelerant add-on, loaded by app_server's
+   own accelerant mechanism [V], on a virtual graphics device that the
+   HyClone server provides. It has one fixed output, and it exists only
+   so that GUI services start when no host display is attached. It is
+   not a real screen, and not the multi-monitor mechanism.
+   **Real screens come only from a display back-end:**
+   - the sanitized app_server bridge, to a host with a compatible
+     app_server (Koan, Vitruvian);
+   - a display add-on, for other hosts (Wayland, X11).
+
+   The back-end reports the host's screens (count, layout, modes, scale,
+   hot-plug) to the guest. That is where multi-monitor support lives
+   (§4.1).
 3. **Seamless windows.** The guest keeps its own app_server. A host-side
    **bridge** process forwards *windows*, not protocol: surfaces, damage,
    geometry and titles go out, and input comes back. The bridge is an
@@ -57,7 +77,14 @@ Sources and how claims are marked:
    guest. Against a *malicious* guest it is only effective once guests are
    confined. Today a guest runs as the host user and can ptrace or open
    anything that user can (§6.4), including the host app_server's
-   process. Confinement is a prerequisite milestone (M6).
+   process. Confinement is a prerequisite milestone (M4), and it comes
+   before seamless windows (M5).
+6. **Consent and identity:**
+   - the clipboard and drag and drop need the user's consent, per
+     direction (§6.3);
+   - file drops are limited to the shared folder;
+   - every guest title on the host ends in ` (Sandbox)`, appended by the
+     bridge (§6.5).
 
 ## 1. Diagnosis of the crash loop
 
@@ -235,6 +262,12 @@ initialises without hardware and offers a mode. Input can be absent:
 EventDispatcher works without input_server, and the desktop only tries to
 launch it [A: no input_server under HyClone is harmless; check in M1b].
 
+**The headless screen, and only that.** It is used when no display
+back-end is attached, so that GUI services start and stay up. It is one
+output in a fixed mode (1024×768 at 100 percent). Nothing is shown
+anywhere. There is no input, no hot-plug and no layout. As soon as a
+back-end attaches, the screens the guest sees are the back-end's (§4.1).
+
 **Mechanism chosen: an accelerant add-on, not a patched app_server.**
 
 - `AccelerantHWInterface` scans `/dev/graphics/*`, asks the device for
@@ -244,10 +277,9 @@ launch it [A: no input_server under HyClone is harmless; check in M1b].
   A HyClone package can therefore ship one.
 - It needs the hooks for mode count, mode list, frame-buffer config,
   set/get display mode and pixel-clock limits [V AccelerantHWInterface.cpp:426-445].
-- It can also report display outputs, their modes and layout, and a port
-  for monitor changes [V AccelerantHWInterface.cpp:486-540]:
-  `display_output` has a position, a size, `scale` and `render_scale`
-  [V headers/os/add-ons/graphics/Accelerant.h:229-264].
+- The headless screen uses none of the optional display-output hooks.
+  §4.1 explains why the same add-on is still the place where a back-end's
+  screens enter the guest.
 - The device node needs new work in the server. The guest's `/dev` is
   the host's `/dev` today (`DevfsDevice` is a `HostfsDevice("/dev")`
   [V hyclone_server/fs/devfs.cpp:8-10]). HyClone must provide one
@@ -255,7 +287,10 @@ launch it [A: no input_server under HyClone is harmless; check in M1b].
   `B_GET_ACCELERANT_SIGNATURE` and refuses every other ioctl.
 - Rejected:
   - `TARGET_SCREEN` for everyone: it is an unauthenticated TCP listener
-    (G2), and it needs the variable in every client's environment.
+    (G2), and it needs the variable in every client's environment. Under
+    the owner's rule it is not a real screen either, because it is
+    neither the bridge nor a display add-on. `RemoteHWInterface` stays as
+    a test fixture of G1 only.
   - A new app_server HWInterface: a system-source patch, and upstream
     work.
 
@@ -368,17 +403,25 @@ system's [G4 spec, verified there].
   - creates the session's sealed memory and passes it out;
   - provides the `/dev/graphics/hyclone_display` node (§2);
   - starts the bridge for a session, if a back-end is configured.
-- **Bridge:** one host-native process per guest session. Its back-ends
-  are add-ons behind one Rust trait, `DisplayBackend` (§4.1):
-  - `virtual` (the default): no host display; outputs from the
-    configuration; surfaces accepted and discarded; the always-present
-    case;
+- **Bridge:** one host-native process per guest session. It starts only
+  when a display back-end is configured. Its back-ends are add-ons behind
+  one Rust trait, `DisplayBackend` (§4.1):
   - `host-app-server`: Koan and Vitruvian; the primary seamless
     back-end;
-  - `wayland` and `x11`: later, secondary; same trait.
-- **The remote-desktop screen (G2)** stays what it is: a
-  `RemoteHWInterface` selected by `TARGET_SCREEN`, outside the bridge.
-  It is a whole-desktop path, not seamless.
+  - `wayland` and `x11`: display add-ons for other hosts; later; the
+    same trait.
+
+  Every back-end sits behind the same sanitizer. The ring is validated
+  before any back-end sees a record.
+- **No bridge, headless:** with no back-end attached, the guest
+  accelerant serves the headless screen of §2 on its own. No process is
+  started and nothing leaves the guest.
+- **The remote-desktop screen (G2),** a `RemoteHWInterface` selected by
+  `TARGET_SCREEN`, is not a supported screen under this design: it is
+  neither the bridge nor a display add-on. G2's goal, a guest desktop in
+  one host window, becomes a whole-desktop mode of a back-end
+  (one host window showing the guest's desktop) [A: the owner agrees
+  that this replaces G2's remote path].
 
 **Where the sanitizer runs: in the bridge, a separate process.**
 
@@ -395,29 +438,69 @@ system's [G4 spec, verified there].
 `DisplayBackend` has one implementation per back-end. The bridge core
 owns the rings, the sanitizer, the limits and the guest's object table.
 
-- **Screens and multi-monitor:**
-  - `outputs()` returns a list of outputs. Each has an id that stays
-    stable while the output exists, a name, a position in logical pixels,
-    a size, `scale` and `render_scale` in percent, and a mode list. These
-    map 1:1 onto `display_output` and `display_output_config`
-    [V Accelerant.h:229-264].
-  - `on_outputs_changed` is a push for hot-plug. The guest accelerant
-    forwards it to app_server's display change port
+- **Screens and multi-monitor: the back-end's job.** The back-end is the
+  only source of real screens.
+  - `outputs()` returns the host's screens. Each has an id that stays
+    stable while the screen exists, a name, a position in logical pixels,
+    a size, a mode list, and a scale in percent.
+  - `on_outputs_changed` pushes hot-plug, layout and scale changes.
+  - The `Outputs` record (h→g, §4.2) carries the list to the guest. That
+    record is the one interface that carries the screen list.
+- **Where each back-end reads the host's screens:**
+  - **Koan host:** `get_display_layout`, the public call over
+    `AS_GET_DISPLAY_LAYOUT` [V airos-haiku-master
+    src/kits/interface/InterfaceDefs.cpp:1691-1694]. It gives outputs
+    with a position and a scale.
+  - **Vitruvian host (0.7.0):**
+    - It has no `get_display_layout` [V: not in Vitruvian
+      src/kits/interface/InterfaceDefs.cpp]. Its multi-monitor support is
+      several HWInterfaces, each with an origin in one VirtualScreen
+      [V Vitruvian src/servers/app/VirtualScreen.cpp:113-175, 211-290].
+    - The back-end enumerates the screens with `BScreen::SetToNext`
+      (`AS_GET_NEXT_SCREEN_ID`) and `Frame()`
+      [V Vitruvian src/kits/interface/Screen.cpp:48-58;
+      src/servers/app/ServerApp.cpp:3039-3066].
+    - The scale is always 1.0 (`DeviceScale()` returns `1.0f`)
+      [V Vitruvian Screen.cpp:89-93].
+    - Changes arrive as `B_SCREEN_CHANGED` / `BWindow::ScreenChanged`
+      [V Vitruvian headers/os/interface/Window.h:131].
+  - **Wayland and X11 add-ons:** the host's output list from that
+    protocol [A: designed with those add-ons].
+- **How the guest's app_server represents several host screens**
+  (re-checked against the guest sources, `12ad0480dc`):
+  - **Not as several HWInterfaces.** `VirtualScreen::AddScreen` keeps
+    only the last screen's interface and engine (`TODO: this works only
+    for single screen configurations`). `UpdateFrame` just sets screens
+    side by side [V src/servers/app/VirtualScreen.cpp:157, 176-195]. The
+    owner's reading is right: VirtualScreen holds one display interface.
+  - **Not as one remote-style interface per back-end screen.** A
+    `RemoteHWInterface` is made per *target*, and app_server keeps one
+    desktop per user and target [V ScreenManager.cpp:147-163;
+    AppServer.cpp:212-229]. N targets would be N separate desktops, not
+    one desktop across N screens. `RemoteHWInterface` has no display
+    layout either: only `AccelerantHWInterface` overrides
+    `HasDisplayLayout` [V drawing/HWInterface.h:100;
+    drawing/interface/local/AccelerantHWInterface.h:52].
+  - **So, in the unpatched guest app_server, several screens are the
+    display outputs of one HWInterface**, and the only HWInterface with
+    outputs is the accelerant one [V HWInterface.h:97-135;
+    AccelerantHWInterface.cpp:486-540; Desktop.cpp:538-548].
+- **The guest accelerant is therefore the back-end's guest-side adapter,
+  not a source of screens.**
+  - With a back-end attached, it answers `B_GET_DISPLAY_OUTPUT_COUNT`,
+    `B_GET_DISPLAY_OUTPUTS` and `B_SET_DISPLAY_LAYOUT` from the latest
+    `Outputs` record. It maps each host screen onto a `display_output`
+    (position, size, `scale`, `render_scale`) [V Accelerant.h:229-264].
+  - It writes each `Outputs` change to app_server's display change port
     [V AccelerantHWInterface.cpp:495, 540].
-  - The host back-end reads the host layout with `get_display_layout`
-    [V src/kits/interface/InterfaceDefs.cpp:1694-1700; ServerApp.cpp:3212].
-    On the host this is a public call; on the guest it is the same
-    accelerant mechanism.
-- **Why one HWInterface with N outputs, not N HWInterfaces:**
-  `VirtualScreen::AddScreen` keeps only the last screen's interface and
-  engine (`TODO: this works only for single screen configurations`), and
-  `UpdateFrame` sets screens side by side
-  [V src/servers/app/VirtualScreen.cpp:113-163, 176-195]. Multi-monitor
-  support in this app_server is the display layout of *one* interface
-  [V drawing/HWInterface.h:97-135; Desktop.cpp:538-548].
-- **Per-output scale:** the guest mirrors the host's scale for each
-  output. That keeps logical sizes equal on both sides, so geometry
-  crosses without rescaling.
+  - It never adds or invents a screen. With no back-end, it serves the
+    headless screen of §2, and nothing else.
+  - Patching the guest app_server with a bridge HWInterface is the
+    alternative. It is kept as a later option, if the accelerant's
+    vertical-blank and flush model does not fit [A].
+- **Per-screen scale:** the guest takes each host screen's scale. That
+  keeps logical sizes equal on both sides, so geometry crosses without
+  rescaling. On a Vitruvian host every scale is 100.
 - **Windows:**
   - `create(id, frame, look, feel, flags, title)`, `destroy`, `move`,
     `resize`, `show`/`hide`, `minimize`, `activate_request`,
@@ -469,7 +552,7 @@ token, team, port or area.
 | `Present` | g→h | surface id, generation, count n ≤ 64, n rects |
 | `Cursor` | g→h | window id, surface id (≤ 256×256), hotspot |
 | `ClipboardOffer` / `DragOffer` | g→h | MIME list (allow-list), size, heap offset |
-| `Outputs` | h→g | n ≤ 16 `display_output`-shaped records |
+| `Outputs` | h→g | the back-end's screen list: n ≤ 16 records (id, name, x, y, width, height, scale, mode list), sent whole on every change |
 | `Input` | h→g | window id, kind, position, buttons, key, modifiers, time |
 | `WindowEvent` | h→g | id, close, frame, activated, minimized |
 | `ClipboardData` / `DropData` | h→g | as offered by the host, after the same parser |
