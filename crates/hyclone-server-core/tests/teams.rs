@@ -465,8 +465,11 @@ fn team_info_reports_the_effective_ids() {
     info.gid = 0;
     assert_eq!(guest.call(Call::RegisterTeamInfo, &[address(&info)]), 0);
     // Recorded only: no host addresses, so no host ids are asked for.
-    assert_eq!(guest.call(Call::Setreuid, &[-1, 1000, 0, 0, 0]), 0);
+    // The group first: once the effective user is 1000 the team is not
+    // privileged, and usergroup.cpp:common_setresgid refuses it another
+    // group (EPERM).
     assert_eq!(guest.call(Call::Setregid, &[-1, 1001, 0, 0, 0]), 0);
+    assert_eq!(guest.call(Call::Setreuid, &[-1, 1000, 0, 0, 0]), 0);
     let (status, seen) = guest.team_info(0);
     assert_eq!((status, seen.uid, seen.gid), (0, 1000, 1001));
 }
