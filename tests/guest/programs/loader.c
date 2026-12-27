@@ -1022,6 +1022,19 @@ check_handler_after_uninterruptible_wait(void)
 	delete_port(sReport);
 }
 
+/* A team's parent in team_info: always a team (team.cpp:team_remove_team
+   moves the children of a team that ends to the kernel team). The Linux
+   parent (what monika's getppid reports) when that is a team, else the
+   system team, as this runner's parent is a host process. */
+static team_id
+expected_parent(void)
+{
+	team_info parent;
+	if (get_team_info(getppid(), &parent) == B_OK)
+		return getppid();
+	return get_team_info(B_SYSTEM_TEAM, &parent) == B_OK ? parent.team : -1;
+}
+
 /* The team_info fields the kernel fills (team.cpp:fill_team_info) that
    this team can check against its own calls. */
 static int
@@ -1033,7 +1046,7 @@ team_info_is_mine(const team_info* info, size_t size, const char* what)
 	if (size > offsetof(team_info, real_uid)) {
 		ok = ok && info->real_uid == getuid() && info->real_gid == getgid()
 			&& info->group_id == getpgid(0) && info->session_id == getsid(0)
-			&& info->parent == getppid()
+			&& info->parent == expected_parent()
 			&& strcmp(info->name, "loader_checks") == 0
 			&& info->start_time > 0 && info->start_time <= system_time();
 	}

@@ -361,17 +361,18 @@ impl TeamInfoAbi {
         }
     }
 
-    /// Fills the parent of a registered team: its Linux parent
-    /// ([`guest::parent_of`], the lineage's source), which is what monika's
-    /// getppid reports, as the kernel's getppid and `fill_team_info` both
-    /// report `team->parent`. With no parent known (the process is gone),
-    /// the kernel team's id: the kernel gives every team but its own a
-    /// parent, and moves the children of a team that ends to the kernel
-    /// team (`team.cpp:team_remove_team`, "move the team's children to the
-    /// kernel team"); here the system team is the server's process. With
-    /// no lock held.
+    /// Fills the parent of a registered team. In the kernel a team's
+    /// parent is always a team: the one that made it, or the kernel team
+    /// once that one ended (`team.cpp:team_remove_team`, "move the team's
+    /// children to the kernel team"); only the kernel team has none. So it
+    /// is the team's Linux parent ([`guest::parent_of`], the lineage's
+    /// source) when that is a filed team, and otherwise (a parent the host
+    /// started, such as its shell, or none known) the system team, here the
+    /// server's process. With no lock held; takes the teams lock.
     fn fill_parent(&mut self, server: &Server) {
-        self.parent = guest::parent_of(server, self.team).unwrap_or_else(system_team_id);
+        self.parent = guest::parent_of(server, self.team)
+            .filter(|&parent| server.teams().team(TeamId(parent)).is_some())
+            .unwrap_or_else(system_team_id);
     }
 }
 
@@ -421,11 +422,18 @@ fn start_time_of(identity: Option<u64>) -> u64 {
 }
 
 /// Team `pid` was just filed (by `connect` or `fork`), its process
-/// started at `identity`: sets its start time, once (see
-/// [`start_time_of`]). With the teams lock held; reads no file.
-pub(crate) fn started_locked(teams: &mut Teams, pid: i32, identity: Option<u64>) {
+/// started at `identity`: sets its start time, once. `kept` is the start
+/// time of the team this one continues (the same process connecting
+/// again), which stays; otherwise it is [`start_time_of`] the process.
+/// With the teams lock held; reads no file.
+pub(crate) fn started_locked(
+    teams: &mut Teams,
+    pid: i32,
+    identity: Option<u64>,
+    kept: Option<u64>,
+) {
     if let Some(team) = teams.team_mut(TeamId(pid)) {
-        team.start_time = Some(start_time_of(identity));
+        team.start_time = Some(kept.unwrap_or_else(|| start_time_of(identity)));
     }
 }
 

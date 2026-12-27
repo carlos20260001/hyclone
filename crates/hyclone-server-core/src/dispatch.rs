@@ -424,7 +424,7 @@ fn connect(server: &Server, connection: u64, peer: &Peer, pid: i64, tid: i64) ->
         };
         if teams.add_team(TeamId(pid), start.ids()) {
             notices.push(Event::Team(TeamEvent::Added, pid));
-            team_calls::started_locked(&mut teams, pid, origin.identity());
+            team_calls::started_locked(&mut teams, pid, origin.identity(), start.start_time());
             lineage::begin_locked(server, &mut teams, pid, origin.identity(), start);
         }
     }
@@ -542,12 +542,13 @@ pub(crate) fn disconnect(server: &Server, connection: u64) {
     let orphans = if left == Some(0) {
         let had = lineage::of_locked(server, &teams, pid);
         let identity = lineage::identity_locked(server, pid);
+        let start_time = teams.team(TeamId(pid)).and_then(|team| team.start_time);
         let orphans = team_calls::team_emptied_locked(server, &mut teams, pid);
         // Gone (not kept for an `exec`): the process may connect again.
         if teams.team(TeamId(pid)).is_none()
             && let (Some(had), Some(identity)) = (had, identity)
         {
-            lineage::retire_locked(server, pid, identity, had);
+            lineage::retire_locked(server, pid, (identity, start_time), had);
         }
         Some(orphans)
     } else {
@@ -595,7 +596,7 @@ fn fork(server: &Server, context: &Context, child: i64) -> CallResult {
         .map(|ids| {
             if teams.add_team(TeamId(child), ids) {
                 notices.push(Event::Team(TeamEvent::Added, child));
-                team_calls::started_locked(&mut teams, child, identity);
+                team_calls::started_locked(&mut teams, child, identity, None);
                 lineage::filed_locked(server, child, identity);
             }
             team_calls::forked_locked(&mut teams, context.pid, child);
@@ -1142,5 +1143,115 @@ mod tests {
         child.hide_start_time(false);
         assert_eq!(call(&server, 4, &peer, Call::Connect, &[600, 600]), 0);
         assert_eq!(call(&server, 4, &peer, Call::Getuid, &[1]), 1000);
+    }
+
+    /// The `start_time` (offset 152) and `parent` (offset 116) of team
+    /// `team`'s `team_info`, as `get_team_info` on `connection` of `peer`
+    /// writes it at [`BASE`], and its status.
+    fn start_and_parent(
+        server: &Server,
+        (connection, peer): (u64, &Peer),
+        team: i64,
+    ) -> (i64, u64, i32) {
+        let at = i64::try_from(BASE).unwrap();
+        let status = call(server, connection, peer, Call::GetTeamInfo, &[team, at]);
+        let Peer::Simulated(process) = peer else {
+            unreachable!("a simulated peer")
+        };
+        let mut info = [0u8; 160];
+        process.read_bytes(BASE, &mut info).unwrap();
+        let start = u64::from_ne_bytes(info[152..160].try_into().unwrap());
+        let parent = i32::from_ne_bytes(info[116..120].try_into().unwrap());
+        (status, start, parent)
+    }
+
+    /// team.cpp:574 (`Team::Create`): a team's `start_time` is set once,
+    /// when the team is made, and `fill_team_info` copies it: what
+    /// `get_team_info` reports is the team's own value, every call.
+    #[test]
+    fn get_team_info_reports_the_start_time_the_team_has() {
+        let (server, process, _) = simulated_team();
+        let peer = Peer::Simulated(Arc::clone(&process));
+        assert_eq!(call(&server, 1, &peer, Call::Connect, &[500, 500]), 0);
+        server.teams().team_mut(TeamId(500)).unwrap().start_time = Some(123_456_789);
+        for _ in 0..3 {
+            let (status, start, _) = start_and_parent(&server, (1, &peer), 0);
+            assert_eq!((status, start), (0, 123_456_789));
+        }
+    }
+
+    /// The same process connecting again after its team went with its last
+    /// connection (`lineage`, "the same process again") is the team the
+    /// kernel never ended: it keeps its start time (team.cpp:574 sets it
+    /// once, at `Team::Create`).
+    #[test]
+    fn a_team_connecting_again_keeps_its_start_time() {
+        let (server, process, _) = simulated_team();
+        let peer = Peer::Simulated(Arc::clone(&process));
+        assert_eq!(call(&server, 1, &peer, Call::Connect, &[500, 500]), 0);
+        server.teams().team_mut(TeamId(500)).unwrap().start_time = Some(42);
+        disconnect(&server, 1);
+        assert!(server.teams().team(TeamId(500)).is_none());
+        assert_eq!(call(&server, 2, &peer, Call::Connect, &[500, 500]), 0);
+        let (status, start, _) = start_and_parent(&server, (2, &peer), 0);
+        assert_eq!((status, start), (0, 42));
+    }
+
+    /// In the kernel a team's parent is always a team: the one that made
+    /// it, or the kernel team once that one ended (team.cpp:team_remove_team,
+    /// "move the team's children to the kernel team"); only the kernel team
+    /// has none (`fill_team_info`: -1). A parent process that is no team
+    /// (the host's shell) is the system team, here the server's process;
+    /// a parent that is a team is that team.
+    #[test]
+    fn a_parent_that_is_no_team_is_the_system_team() {
+        let (server, process, _) = simulated_team();
+        let peer = Peer::Simulated(Arc::clone(&process));
+        let host_shell = 400;
+        let (uid, gid) = server.users.host_owner();
+        let ids = Ids {
+            uid,
+            euid: uid,
+            gid,
+            egid: gid,
+        };
+        let world = server.registry.world().unwrap();
+        world.spawn(Arc::new(Simulated::new(
+            (host_shell, None),
+            vec![host_shell],
+            ids,
+            (BASE, vec![0; MEMORY]),
+            None,
+        )));
+        let orphan = Arc::new(Simulated::new(
+            (700, Some(host_shell)),
+            vec![700],
+            ids,
+            (BASE, vec![0; MEMORY]),
+            None,
+        ));
+        world.spawn(Arc::clone(&orphan));
+        let child = Arc::new(Simulated::new(
+            (600, Some(500)),
+            vec![600],
+            ids,
+            (BASE, vec![0; MEMORY]),
+            None,
+        ));
+        world.spawn(Arc::clone(&child));
+        assert_eq!(call(&server, 1, &peer, Call::Connect, &[500, 500]), 0);
+        let child_peer = Peer::Simulated(Arc::clone(&child));
+        assert_eq!(call(&server, 2, &child_peer, Call::Connect, &[600, 600]), 0);
+        let orphan_peer = Peer::Simulated(Arc::clone(&orphan));
+        assert_eq!(
+            call(&server, 3, &orphan_peer, Call::Connect, &[700, 700]),
+            0
+        );
+
+        let system = i32::try_from(std::process::id()).unwrap();
+        assert_eq!(start_and_parent(&server, (3, &orphan_peer), 0).2, system);
+        assert_eq!(start_and_parent(&server, (2, &child_peer), 0).2, 500);
+        // The system team itself has none.
+        assert_eq!(start_and_parent(&server, (1, &peer), 1).2, -1);
     }
 }

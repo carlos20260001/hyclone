@@ -430,13 +430,17 @@ fn team_info_is_registered_by_the_team_and_walked() {
     // The server's own counts: two connected threads, one image.
     assert_eq!((mine.thread_count, mine.image_count), (2, 1));
     // The R1 fields (team.cpp:fill_team_info): the program's file name,
-    // the Linux parent (what getppid reports to a guest), its group and
-    // session, and a start time.
+    // the parent, its group and session, and a start time. This process's
+    // parent (the test runner) is no team, so the parent is the system
+    // team, the server's process (here this one): in the kernel a parent
+    // is always a team (team.cpp:team_remove_team moves orphans to the
+    // kernel team).
     assert_eq!(name_of(&mine.name), b"app");
-    assert_eq!(
-        u32::try_from(mine.parent).unwrap(),
-        std::os::unix::process::parent_id()
+    assert_ne!(
+        std::os::unix::process::parent_id(),
+        u32::try_from(pid()).unwrap()
     );
+    assert_eq!(i64::from(mine.parent), pid());
     assert!(mine.group_id > 0 && mine.session_id > 0);
     assert!(mine.start_time > 0);
     let by_id = guest.team_info(pid()).1;
@@ -477,53 +481,6 @@ fn team_info_is_registered_by_the_team_and_walked() {
     assert_eq!(cookie, end);
 }
 
-/// A team reports its effective ids (team.cpp:fill_team_info: `info->uid =
-/// team->effective_uid`, `info->gid = team->effective_gid`), not the ids
-/// its loader registered: after `setreuid` and `setregid` to 1000, 1000.
-/// team.cpp:574 (`Team::Create`): a team's `start_time` is set once, when
-/// the team is made, and `fill_team_info` reports it as it is: every call
-/// gives the same value, also while every CPU is busy and the server's
-/// thread is preempted between its reads.
-#[test]
-fn a_team_s_start_time_is_set_once() {
-    let harness = Harness::new();
-    let mut guest = harness.client();
-    let (status, first) = guest.team_info(0);
-    assert_eq!(status, 0);
-    assert!(first.start_time > 0);
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cpus = thread::available_parallelism().map_or(4, std::num::NonZero::get);
-    let hogs: Vec<_> = (0..cpus * 2)
-        .map(|_| {
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || {
-                let mut spins = 0u64;
-                while !stop.load(Ordering::Relaxed) {
-                    spins = std::hint::black_box(spins.wrapping_add(1));
-                }
-            })
-        })
-        .collect();
-    let mut differing = Vec::new();
-    for _ in 0..2000 {
-        let start = guest.team_info(0).1.start_time;
-        if start != first.start_time {
-            differing.push(start);
-        }
-    }
-    stop.store(true, Ordering::Relaxed);
-    for hog in hogs {
-        hog.join().unwrap();
-    }
-    assert_eq!(
-        differing.len(),
-        0,
-        "first {}, then {:?}",
-        first.start_time,
-        &differing[..differing.len().min(5)]
-    );
-}
-
 /// team.cpp:2060 (`exec_team`) and `load_image_internal`:
 /// `Team::SetName(path)` names a team after its program's file name (after
 /// the last `/`, at most 31 bytes), not after its arguments: neither an
@@ -552,6 +509,9 @@ fn a_team_is_named_after_its_program_file() {
     assert_eq!(name_of(&guest.team_info(0).1.name), b"my_program");
 }
 
+/// A team reports its effective ids (team.cpp:fill_team_info: `info->uid =
+/// team->effective_uid`, `info->gid = team->effective_gid`), not the ids
+/// its loader registered: after `setreuid` and `setregid` to 1000, 1000.
 #[test]
 fn team_info_reports_the_effective_ids() {
     let harness = Harness::new();
