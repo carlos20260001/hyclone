@@ -31,7 +31,7 @@ jobs:
       - name: Build the host side
         run: |
           # The default build uses the Rust server and package reader.
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component clippy,rustfmt
           cmake -S . -B build-host -G Ninja -DHYCLONE_BUILD_GUEST=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
           ninja -C build-host
 
@@ -69,7 +69,7 @@ jobs:
 
       - name: Tests with the Rust server installed as hyclone_server
         run: |
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component clippy,rustfmt
           cmake -S . -B build-host-rust-server -G Ninja -DHYCLONE_BUILD_GUEST=OFF \
             -DHYCLONE_RUST_SERVER=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_INSTALL_PREFIX=$PWD/install-host-rust-server
@@ -209,7 +209,7 @@ jobs:
       - name: Build HyClone
         run: |
           # The default build installs the Rust loader (HYCLONE_RUST_LOADER).
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component clippy,rustfmt
           cmake -S . -B build -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
             -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DCMAKE_INSTALL_PREFIX=$PWD/install
           make -C build -j$(nproc) install
@@ -258,7 +258,7 @@ jobs:
 
       - name: The Rust server (HYCLONE_RUST_SERVER) runs bash, G1 and the security suite
         run: |
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component clippy,rustfmt
           cmake -S . -B build-rust-server -DHYCLONE_HAIKU_OBJECTS=$PWD/objects \
             -DHYCLONE_EXPECTED_SOURCE_COMMIT=$SOURCE_COMMIT -DHYCLONE_RUST_SERVER=ON \
             -DCMAKE_INSTALL_PREFIX=$PWD/install-rust-server
@@ -379,7 +379,7 @@ jobs:
 
       - name: The Rust package reader reads every prefix package as libhpkg did (frozen dumps)
         run: |
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal --component clippy,rustfmt
           cargo build --release --locked --offline -p hpkg --example hpkg-dump
           TMPDIR=/tmp sh tests/hpkg/parity.sh target/release/examples/hpkg-dump \
             crates/hpkg/tests/fixtures/tipster-1.1.1-1-x86_64.hpkg hprefix/boot/system/packages
